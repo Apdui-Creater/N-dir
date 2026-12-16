@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['rust/**']
+    paths: ['src/**', 'Cargo.*', '.github/workflows/rust.yml']
 jobs:
   build:
     runs-on: windows-latest
@@ -11,11 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build
-        working-directory: rust
         run: cargo build --release
       - name: Upload result
         uses: actions/upload-artifact@v4
         with:
           name: N-dir-rust-test-windows
-          path: rust/target/release/ndir.exe
+          path: target/release/ndir.exe
           if-no-files-found: error
