@@ -132,7 +132,7 @@
   var $ = function (id) { return document.getElementById(id); };
   $('dl-win').href = latest + 'N-dir_Setup.exe';
   $('dl-zip').href = latest + 'N-dir_windows.zip';
-  $('dl-mac').href = latest + 'N-dir_mac.dmg';
+  $('dl-mac').href = base + '/releases/latest';   // 파일이 있는지 확인되기 전에는 릴리스 페이지로
   $('all').href = base + '/releases';
   $('repo').href = base;
   $('lic').href = base + '/tree/main/licenses';
@@ -147,7 +147,8 @@
       if (names.indexOf('N-dir_Setup.exe') < 0) off('dl-win', 'dl-win-sub', '준비 중입니다');
       var has = function (n) { return names.indexOf(n) >= 0; };
       var intel = has('N-dir_mac_intel.dmg') ? 'N-dir_mac_intel.dmg' : has('N-dir_mac_intel.zip') ? 'N-dir_mac_intel.zip' : '';
-      if (!has('N-dir_mac.dmg')) {
+      if (has('N-dir_mac.dmg')) $('dl-mac').href = latest + 'N-dir_mac.dmg';
+      else {
         if (has('N-dir_mac.zip')) { $('dl-mac').href = latest + 'N-dir_mac.zip'; $('dl-mac-sub').textContent = '압축 파일 (.zip) · Apple Silicon (M1 이후)'; }
         else if (intel) { $('dl-mac').href = latest + intel; $('dl-mac-sub').textContent = 'Intel Mac용 · Apple Silicon 은 Rosetta 로 실행'; intel = ''; }
         else off('dl-mac', 'dl-mac-sub', '준비 중입니다');
@@ -155,7 +156,7 @@
       if (intel) { $('dl-intel').href = latest + intel; $('dl-intel-wrap').style.display = ''; }
       if (names.indexOf('N-dir_windows.zip') < 0) $('dl-zip').style.display = 'none';
     })
-    .catch(function () { $('ver').textContent = '아래 버튼으로 최신 버전을 받습니다'; });
+    .catch(function () { $('ver').textContent = '아래 버튼으로 최신 버전을 받습니다'; $('dl-mac-sub').textContent = 'GitHub 릴리스 페이지에서 Mac용 파일 선택'; });
 })();
 </script>
 </body>
