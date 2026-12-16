@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -31,7 +31,7 @@ jobs:
       - name: Upload result
         uses: actions/upload-artifact@v4
         with:
-          name: N-dir-${{ runner.os }}
+          name: N-dir-${{ matrix.os }}
           path: _배포/
           if-no-files-found: error
 
@@ -59,8 +59,10 @@ jobs:
           pick() { ls dl/$1 2>/dev/null | grep -v "$3" | head -1 | while read -r f; do cp "$f" "out/$2"; done; }
           pick '*Setup*.exe' N-dir_Setup.exe   '__none__'
           pick '*.zip'       N-dir_windows.zip 'mac'
-          pick '*mac*.dmg'   N-dir_mac.dmg     '__none__'
-          pick '*mac*.zip'   N-dir_mac.zip     '__none__'
+          pick '*mac_AppleSilicon*.dmg' N-dir_mac.dmg       '__none__'
+          pick '*mac_AppleSilicon*.zip' N-dir_mac.zip       '__none__'
+          pick '*mac_Intel*.dmg'        N-dir_mac_intel.dmg '__none__'
+          pick '*mac_Intel*.zip'        N-dir_mac_intel.zip '__none__'
           ls -la out
           if [ -z "$(ls -A out)" ]; then echo "no installer files were built"; exit 1; fi
           if gh release view "v$VER" >/dev/null 2>&1; then
