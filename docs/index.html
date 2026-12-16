@@ -55,17 +55,17 @@
     <a class="btn" id="dl-mac" href="#">맥용 내려받기<small id="dl-mac-sub">디스크 이미지 (.dmg) · 애플 실리콘(M1 이후)</small></a>
   </div>
   <p class="sub">무료 · 광고 없음 · 설치에 관리자 권한이 필요 없습니다 ·
-    <a id="dl-zip" href="#">윈도우용 Zip</a> · <a id="all" href="#">모든 버전 보기</a></p>
+    <a id="dl-zip" href="#">윈도우용 Zip</a> · <span id="dl-intel-wrap" style="display:none"><a id="dl-intel" href="#">인텔 맥용</a> · </span><a id="all" href="#">모든 버전 보기</a></p>
 </header>
 
 <section>
   <h2>무엇이 다른가요</h2>
   <div class="grid">
-    <div class="card"><h3>창을 마음대로 이어 붙이기</h3><p>2창·4창으로 정해져 있지 않습니다. 어느 창에서든 위·아래·왼쪽·오른쪽으로 계속 붙이고, 끌어서 자리를 옮기거나 서로 바꿀 수 있습니다.</p></div>
+    <div class="card"><h3>창을 마음대로 이어 붙이기</h3><p>2창·4창으로 정해져 있지 않습니다. 어느 창에서든 위·아래·왼쪽·오른쪽으로 원하는 만큼 계속 붙일 수 있습니다.</p></div>
+    <div class="card"><h3>끌어서 다시 배치</h3><p>창 왼쪽 위의 손잡이를 잡고 끌면 됩니다. 다른 창 옆에 놓으면 그 자리로 옮겨지고, 가운데에 놓으면 서로 자리를 바꾸며, 화면 맨 끝에 놓으면 길게 붙습니다. <kbd>Ctrl</kbd>+<kbd>Z</kbd> 로 되돌립니다.</p></div>
     <div class="card"><h3>내가 정한 대로만 정렬</h3><p>"오늘 / 어제 / 지난주" 같은 묶음이 끼어들지 않습니다. 고른 순서 그대로 보이고, 폴더를 옮겨도 정렬이 바뀌지 않습니다.</p></div>
     <div class="card"><h3>끌 때 모습 그대로 다시</h3><p>창 배치, 각 창의 폴더와 탭, 정렬이 다음 실행 때 그대로 돌아옵니다. 자주 쓰는 배치는 이름을 붙여 저장해 둘 수 있습니다.</p></div>
-    <div class="card"><h3>탭과 익숙한 단축키</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> 으로 다룹니다. <kbd>Tab</kbd> 한 번이면 다음 창으로 넘어갑니다.</p></div>
-    <div class="card"><h3>찾기·필터·폴더 크기</h3><p>하위 폴더까지 이름으로 찾고, 지금 폴더 안에서는 필터로 걸러 봅니다. 폴더별 용량도 한 번에 계산합니다.</p></div>
+    <div class="card"><h3>탭·찾기·필터</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> 으로 다룹니다. 하위 폴더까지 이름으로 찾고, 폴더별 용량도 한 번에 계산합니다.</p></div>
     <div class="card"><h3>가볍고 단순하게</h3><p>광고도, 계정도, 인터넷 연결도 필요 없습니다. 설정은 내 컴퓨터에만 저장됩니다.</p></div>
   </div>
 </section>
@@ -101,6 +101,7 @@
     <tr><td>Ctrl + Tab</td><td>다음 탭 (Shift 를 함께 누르면 이전 탭)</td></tr>
     <tr><td>Tab</td><td>다음 창으로 이동</td></tr>
     <tr><td>Ctrl + 1 ~ 4</td><td>1창 / 2창 / 3창 / 4창 배치</td></tr>
+    <tr><td>손잡이 끌기</td><td>창을 다른 자리로 옮기기 · 자리 바꾸기 · 화면 끝에 길게 붙이기</td></tr>
     <tr><td>Ctrl + Z</td><td>창 옮기기·창 닫기 되돌리기</td></tr>
     <tr><td>F3 / Ctrl + F</td><td>찾기 / 지금 폴더에서 필터</td></tr>
     <tr><td>Ctrl + Enter</td><td>고른 폴더를 기본 탐색기(Finder) 창으로 열기</td></tr>
@@ -141,10 +142,14 @@
       $('ver').textContent = '최신 버전 ' + String(rel.tag_name || '').replace(/^v/, '') + ' · ' + d.getFullYear() + '.' + (d.getMonth() + 1) + '.' + d.getDate();
       var names = (rel.assets || []).map(function (a) { return a.name; });
       if (names.indexOf('N-dir_Setup.exe') < 0) off('dl-win', 'dl-win-sub', '준비 중입니다');
-      if (names.indexOf('N-dir_mac.dmg') < 0) {
-        if (names.indexOf('N-dir_mac.zip') >= 0) { $('dl-mac').href = latest + 'N-dir_mac.zip'; $('dl-mac-sub').textContent = '압축 파일 (.zip) · 애플 실리콘(M1 이후)'; }
+      var has = function (n) { return names.indexOf(n) >= 0; };
+      var intel = has('N-dir_mac_intel.dmg') ? 'N-dir_mac_intel.dmg' : has('N-dir_mac_intel.zip') ? 'N-dir_mac_intel.zip' : '';
+      if (!has('N-dir_mac.dmg')) {
+        if (has('N-dir_mac.zip')) { $('dl-mac').href = latest + 'N-dir_mac.zip'; $('dl-mac-sub').textContent = '압축 파일 (.zip) · 애플 실리콘(M1 이후)'; }
+        else if (intel) { $('dl-mac').href = latest + intel; $('dl-mac-sub').textContent = '인텔 맥용 · 애플 실리콘 맥에서는 Rosetta 로 실행'; intel = ''; }
         else off('dl-mac', 'dl-mac-sub', '준비 중입니다');
       }
+      if (intel) { $('dl-intel').href = latest + intel; $('dl-intel-wrap').style.display = ''; }
       if (names.indexOf('N-dir_windows.zip') < 0) $('dl-zip').style.display = 'none';
     })
     .catch(function () { $('ver').textContent = '최신 버전은 아래 단추로 받을 수 있습니다'; });
