@@ -6,7 +6,22 @@ use std::time::SystemTime;
 #[derive(Clone, Debug)]
 pub struct Entry { pub name: String, pub path: PathBuf, pub dir: bool, pub size: u64, pub mtime: Option<SystemTime>, pub ext: String, pub hidden: bool }
 
+/// 드라이브 목록을 보여 주는 가상 폴더
+pub const PC: &str = "내 PC";
+
+fn drives() -> Vec<Entry> {
+    let mk = |name: String, path: PathBuf| Entry { name, path, dir: true, size: 0, mtime: None, ext: String::new(), hidden: false };
+    if cfg!(windows) {
+        (b'A'..=b'Z').map(|c| c as char).filter_map(|c| { let p = PathBuf::from(format!("{c}:\\")); p.exists().then(|| mk(format!("로컬 디스크 ({c}:)"), p)) }).collect()
+    } else {
+        let mut v = vec![mk("/".into(), PathBuf::from("/"))];
+        for d in ["/Volumes", "/mnt", "/media"] { if let Ok(rd) = std::fs::read_dir(d) { for e in rd.flatten() { if e.path().is_dir() { v.push(mk(e.file_name().to_string_lossy().into_owned(), e.path())); } } } }
+        v
+    }
+}
+
 pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
+    if dir == Path::new(PC) { return Ok(drives()); }
     let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     let mut v = Vec::new();
     for e in rd.flatten() {

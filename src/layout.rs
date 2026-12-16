@@ -192,6 +192,56 @@ pub fn fill(nat: &[f32], room: f32, floor: f32) -> Option<f32> {
     None
 }
 
+/// 창을 끌어다 놓을 자리
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drop { Side { dst: PaneId, side: bool, before: bool }, Swap(PaneId), Edge { side: bool, before: bool } }
+pub const EDGE: f32 = 30.0;
+
+/// (x, y) 에 놓으면 어디에 붙는지. 화면 끝이면 그쪽 전체에 길게, 창의 가장자리면 그 옆, 가운데면 자리 바꾸기
+pub fn drop_at(rects: &[(PaneId, R)], area: R, src: PaneId, x: f32, y: f32) -> Option<Drop> {
+    if rects.len() < 2 { return None; }
+    if x < area.x + EDGE { return Some(Drop::Edge { side: true, before: true }); }
+    if x > area.x + area.w - EDGE { return Some(Drop::Edge { side: true, before: false }); }
+    if y < area.y + EDGE { return Some(Drop::Edge { side: false, before: true }); }
+    if y > area.y + area.h - EDGE { return Some(Drop::Edge { side: false, before: false }); }
+    let (dst, r) = rects.iter().find(|(_, r)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)?;
+    if *dst == src { return None; }
+    let (fx, fy) = ((x - r.x) / r.w, (y - r.y) / r.h);
+    Some(if fx < 0.25 { Drop::Side { dst: *dst, side: true, before: true } } else if fx > 0.75 { Drop::Side { dst: *dst, side: true, before: false } }
+        else if fy < 0.25 { Drop::Side { dst: *dst, side: false, before: true } } else if fy > 0.75 { Drop::Side { dst: *dst, side: false, before: false } }
+        else { Drop::Swap(*dst) })
+}
+/// 놓을 자리를 화면에 표시할 영역
+pub fn drop_rect(rects: &[(PaneId, R)], area: R, d: Drop) -> R {
+    let half = |r: R, side: bool, before: bool, f: f32| if side { R { x: if before { r.x } else { r.x + r.w * (1.0 - f) }, y: r.y, w: r.w * f, h: r.h } } else { R { x: r.x, y: if before { r.y } else { r.y + r.h * (1.0 - f) }, w: r.w, h: r.h * f } };
+    match d {
+        Drop::Edge { side, before } => half(area, side, before, 0.25),
+        Drop::Swap(p) => rects.iter().find(|(q, _)| *q == p).map(|x| x.1).unwrap_or(area),
+        Drop::Side { dst, side, before } => half(rects.iter().find(|(q, _)| *q == dst).map(|x| x.1).unwrap_or(area), side, before, 0.5),
+    }
+}
+impl Node {
+    /// 화면 한쪽 끝 전체에 창 p 를 붙임
+    pub fn add_edge(&mut self, p: PaneId, side: bool, before: bool) {
+        if let Node::Split { side: s, kids, fr } = self {
+            if *s == side { let f = fr.iter().sum::<f32>() / fr.len() as f32; if before { kids.insert(0, Node::Pane(p)); fr.insert(0, f); } else { kids.push(Node::Pane(p)); fr.push(f); } return; }
+        }
+        let old = std::mem::replace(self, Node::Pane(p));
+        *self = if before { Node::Split { side, kids: vec![Node::Pane(p), old], fr: vec![1.0, 3.0] } } else { Node::Split { side, kids: vec![old, Node::Pane(p)], fr: vec![3.0, 1.0] } };
+    }
+    fn swap_ids(&mut self, a: PaneId, b: PaneId) {
+        match self { Node::Pane(p) => { if *p == a { *p = b } else if *p == b { *p = a } } Node::Split { kids, .. } => kids.iter_mut().for_each(|k| k.swap_ids(a, b)) }
+    }
+    /// 창 src 를 d 자리로 옮김
+    pub fn apply_drop(&mut self, src: PaneId, d: Drop) {
+        match d {
+            Drop::Swap(dst) => self.swap_ids(src, dst),
+            Drop::Side { dst, side, before } => { if dst != src && self.remove(src) { self.split(dst, src, side, before); } }
+            Drop::Edge { side, before } => { if self.remove(src) { self.add_edge(src, side, before); } }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +306,24 @@ mod tests {
         assert_eq!(fill(&[100.0, 100.0], 300.0, 20.0), None);
         assert_eq!(fill(&[40.0, 200.0, 200.0], 300.0, 20.0), Some(130.0));
         assert_eq!(fill(&[200.0; 20], 300.0, 26.0), Some(26.0));
+    }
+    #[test] fn drag_rearrange() {
+        let area = R { x: 0.0, y: 0.0, w: 1000.0, h: 900.0 };
+        let mut n = preset(&[1, 2, 3, 4]);
+        let (rc, _) = all(&n);
+        assert_eq!(drop_at(&rc, area, 1, 250.0, 200.0), None, "제자리");
+        assert_eq!(drop_at(&rc, area, 1, 750.0, 650.0), Some(Drop::Swap(4)));
+        assert_eq!(drop_at(&rc, area, 1, 520.0, 650.0), Some(Drop::Side { dst: 4, side: true, before: true }));
+        assert_eq!(drop_at(&rc, area, 1, 750.0, 480.0), Some(Drop::Side { dst: 4, side: false, before: true }));
+        assert_eq!(drop_at(&rc, area, 1, 995.0, 400.0), Some(Drop::Edge { side: true, before: false }));
+        n.apply_drop(1, Drop::Swap(4)); assert_eq!(n.pane_list(), vec![4, 2, 3, 1]);
+        n.apply_drop(4, Drop::Side { dst: 1, side: true, before: false }); assert_eq!(n.pane_list(), vec![2, 3, 1, 4]);
+        n.apply_drop(2, Drop::Edge { side: true, before: false }); assert_eq!(n.pane_list(), vec![3, 1, 4, 2]);
+        let (rc, _) = all(&n); let r2 = rc.iter().find(|x| x.0 == 2).unwrap().1;
+        assert!((r2.h - 900.0).abs() < 0.1 && r2.x > 500.0, "화면 끝에 위아래로 긴 창: {r2:?}");
+        n.apply_drop(2, Drop::Edge { side: true, before: true }); assert_eq!(n.pane_list(), vec![2, 3, 1, 4]);
+        let (rc, _) = all(&n); let r2 = rc.iter().find(|x| x.0 == 2).unwrap().1; assert!((r2.h - 900.0).abs() < 0.1 && r2.x < 1.0, "길이를 유지한 채 왼쪽으로");
+        let mut one = Node::Pane(1); one.add_edge(2, false, false); assert_eq!(one, Node::Split { side: false, kids: vec![Node::Pane(1), Node::Pane(2)], fr: vec![3.0, 1.0] });
+        one.add_edge(3, false, false); assert_eq!(one.pane_list(), vec![1, 2, 3]);
     }
 }

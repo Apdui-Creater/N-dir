@@ -11,15 +11,15 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-const VERSION: &str = "3.0.0-a1";
+const VERSION: &str = "3.0.0-a2";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
 const ORANGE: Color32 = Color32::from_rgb(240, 140, 0);
 const HEAD: Color32 = Color32::from_rgb(214, 220, 227);
 const LINE: Color32 = Color32::from_rgb(169, 179, 190);
 const SEL: Color32 = Color32::from_rgb(204, 232, 255);
-const ROW_H: f32 = 20.0;
-const FONT: f32 = 13.0;
+const ROW_H: f32 = 18.0;
+const FONT: f32 = 12.0;
 
 struct Tab {
     id: u64,
@@ -55,7 +55,7 @@ struct Notice { text: String, bad: bool, retry: Option<(Vec<PathBuf>, PathBuf, b
 pub struct Rename { path: PathBuf, text: String, focus: bool }
 struct ScanMsg { tab: u64, seq: u64, path: PathBuf, record: bool, res: Result<Vec<Entry>, String> }
 
-enum Act { Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
+enum Act { Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
 
 #[derive(Serialize, Deserialize)]
 struct SavedPane { id: PaneId, cur: usize, tabs: Vec<(PathBuf, Sort)> }
@@ -75,6 +75,7 @@ struct App {
     tx: Sender<ScanMsg>,
     rx: Receiver<ScanMsg>,
     drag: Option<Vec<usize>>, // 끌고 있는 구분선 묶음
+    pane_drag: Option<PaneId>, // 손잡이로 끌고 있는 창
     clip: Option<Clip>,
     clip_seq: u64,
     op_tx: Sender<OpDone>,
@@ -95,14 +96,14 @@ fn data_dir() -> PathBuf {
 }
 fn start_dirs() -> Vec<PathBuf> {
     let h = home();
-    ["Desktop", "Documents", "Downloads"].iter().map(|d| h.join(d)).map(|p| if p.is_dir() { p } else { h.clone() }).chain(std::iter::once(h.clone())).collect()
+    ["Desktop", "Documents", "Downloads"].iter().map(|d| h.join(d)).map(|p| if p.is_dir() { p } else { h.clone() }).chain(std::iter::once(PathBuf::from(fsx::PC))).collect()
 }
 
 impl App {
     fn new() -> Self {
         let (tx, rx) = channel();
         let (op_tx, op_rx) = channel();
-        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
+        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
         if !a.load() {
             let ids: Vec<PaneId> = start_dirs().into_iter().map(|d| a.new_pane(vec![(d, Sort::default())], 0)).collect();
             a.tree = layout::preset(&ids); a.active = ids[0];
@@ -213,15 +214,18 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, a: Act) {
         match a {
+            Act::Split(p, side) => { if let Some(path) = self.cur_dir(p) { self.push_undo(); let id = self.new_pane(vec![(path, Sort::default())], 0); self.tree.split(p, id, side, false); self.saved_tree = None; self.active = id; } }
+            Act::AddEdge(side) => { self.push_undo(); let id = self.new_pane(vec![(PathBuf::from(fsx::PC), Sort::default())], 0); self.tree.add_edge(id, side, false); self.saved_tree = None; self.active = id; }
+            Act::DragPane(p) => { self.pane_drag = Some(p); self.active = p; }
             Act::Copy(cut) => { let v = self.selection(self.active); if !v.is_empty() { self.clip_seq += 1; let n = v.len(); self.clip = Some(Clip { paths: v, cut, seq: self.clip_seq }); self.notice = Some(Notice { text: format!("{n}개 {}", if cut { "잘라냄 — 붙여 넣을 곳에서 Ctrl+V" } else { "복사함" }), bad: false, retry: None }); } }
-            Act::Paste => { if let (Some(dest), Some(c)) = (self.cur_dir(self.active), &self.clip) { let (srcs, cut, seq) = (c.paths.clone(), c.cut, c.seq); self.run_transfer(ctx, srcs, dest, cut, Some(seq)); } }
+            Act::Paste => { if let (Some(dest), Some(c)) = (self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)), &self.clip) { let (srcs, cut, seq) = (c.paths.clone(), c.cut, c.seq); self.run_transfer(ctx, srcs, dest, cut, Some(seq)); } }
             Act::Retry => { if let Some(Notice { retry: Some((srcs, dest, cut)), .. }) = self.notice.take() { let seq = self.clip.as_ref().map(|c| c.seq); self.run_transfer(ctx, srcs, dest, cut, seq); } }
             Act::Delete => { let v = self.selection(self.active); if !v.is_empty() { let (tx, c2) = (self.op_tx.clone(), ctx.clone()); self.running += 1; std::thread::spawn(move || { let out = ops::to_trash(&v); let _ = tx.send(OpDone { cut: None, what: "삭제", dest: None, out }); c2.request_repaint(); }); } }
             Act::StartRename => { if let Some(p) = self.selection(self.active).first() { let text = p.file_name().unwrap_or_default().to_string_lossy().into_owned(); self.rename = Some(Rename { path: p.clone(), text, focus: true }); } }
             Act::CommitRename(path, name) => { self.rename = None; match ops::rename(&path, &name) {
                 Ok(to) => { if let Some(par) = to.parent() { self.reload_dirs(ctx, &[par.to_path_buf()], &[to.clone()]); } }
                 Err(e) => self.notice = Some(Notice { text: format!("이름을 바꾸지 못했습니다: {e}"), bad: true, retry: None }) } }
-            Act::NewFolder => { if let Some(dir) = self.cur_dir(self.active) { match ops::new_folder(&dir) {
+            Act::NewFolder => { if let Some(dir) = self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)) { match ops::new_folder(&dir) {
                 Ok(p) => { self.reload_dirs(ctx, &[dir], &[p.clone()]); self.rename = Some(Rename { text: p.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: p, focus: true }); }
                 Err(e) => self.notice = Some(Notice { text: format!("폴더를 만들지 못했습니다: {e}"), bad: true, retry: None }) } } }
             Act::SelectAll => { if let Some(pp) = self.panes.get_mut(&self.active) { let t = pp.tab(); t.sel = t.shown.iter().map(|&i| t.entries[i].path.clone()).collect(); } }
@@ -229,7 +233,7 @@ impl App {
             Act::Activate(p) => self.active = p,
             Act::Nav(p, path) => { self.active = p; self.nav(ctx, p, path, true); }
             Act::Reload(p) => { if let Some(pp) = self.panes.get_mut(&p) { let path = pp.tab().path.clone(); self.nav(ctx, p, path, false); } }
-            Act::Up(p) => { if let Some(pp) = self.panes.get_mut(&p) { if let Some(up) = pp.tab().path.parent().map(Path::to_path_buf) { self.nav(ctx, p, up, true); } } }
+            Act::Up(p) => { if let Some(pp) = self.panes.get_mut(&p) { let cur = pp.tab().path.clone(); if cur != Path::new(fsx::PC) { let up = cur.parent().filter(|u| !u.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(fsx::PC)); self.nav(ctx, p, up, true); } } }
             Act::Back(p) | Act::Fwd(p) => {
                 let back = matches!(a, Act::Back(_));
                 if let Some(pp) = self.panes.get_mut(&p) {
@@ -302,7 +306,33 @@ impl App {
 
 fn to_rect(r: R) -> Rect { Rect::from_min_size(Pos2::new(r.x, r.y), vec2(r.w, r.h)) }
 fn text(ui: &egui::Ui, clip: Rect, pos: Pos2, anchor: Align2, s: &str, color: Color32) { ui.painter().with_clip_rect(clip).text(pos, anchor, s, FontId::proportional(FONT), color); }
-fn small_btn(ui: &mut egui::Ui, label: &str, tip: &str, on: bool) -> bool { ui.add_enabled(on, egui::Button::new(label).frame(false).min_size(vec2(22.0, 22.0))).on_hover_text(tip).clicked() }
+fn small_btn(ui: &mut egui::Ui, label: &str, tip: &str, on: bool) -> bool { ui.add_enabled(on, egui::Button::new(label).frame(false).min_size(vec2(20.0, 20.0))).on_hover_text(tip).clicked() }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ic { Grip, SplitR, SplitD, Close, NewFolder, Cut, Copy, Paste, Delete }
+/// 직접 그린 아이콘 단추 (글꼴에 없는 기호에 기대지 않음)
+fn icon(ui: &mut egui::Ui, kind: Ic, tip: &str, sense: Sense) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), sense);
+    let resp = resp.on_hover_text(tip);
+    let p = ui.painter();
+    if resp.hovered() && kind != Ic::Grip { p.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 28)); }
+    let (c, ink) = (r.center(), Color32::from_rgb(70, 78, 88));
+    let st = Stroke::new(1.3, ink);
+    let b = Rect::from_center_size(c, vec2(13.0, 11.0));
+    match kind {
+        Ic::Grip => { for dx in [-2.5f32, 2.5] { for dy in [-4.0f32, 0.0, 4.0] { p.circle_filled(c + vec2(dx, dy), 1.2, Color32::from_rgb(110, 118, 128)); } } }
+        Ic::SplitR => { p.rect_stroke(b, 1.0, st, StrokeKind::Inside); p.vline(c.x, b.y_range(), st); p.rect_filled(Rect::from_min_max(Pos2::new(c.x, b.min.y), b.max).shrink(1.3), 0.0, GREEN.gamma_multiply(0.45)); }
+        Ic::SplitD => { p.rect_stroke(b, 1.0, st, StrokeKind::Inside); p.hline(b.x_range(), c.y, st); p.rect_filled(Rect::from_min_max(Pos2::new(b.min.x, c.y), b.max).shrink(1.3), 0.0, GREEN.gamma_multiply(0.45)); }
+        Ic::Close => { let s = Stroke::new(1.4, ink); p.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], s); p.line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], s); }
+        Ic::Delete => { let s = Stroke::new(2.2, Color32::from_rgb(214, 40, 40)); p.line_segment([c + vec2(-4.5, -4.5), c + vec2(4.5, 4.5)], s); p.line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], s); }
+        Ic::NewFolder => { let f = Rect::from_center_size(c + vec2(-1.0, 1.0), vec2(12.0, 9.0)); p.rect_filled(Rect::from_min_size(f.min + vec2(0.0, -2.0), vec2(5.0, 3.0)), 1.0, Color32::from_rgb(231, 174, 48)); p.rect_filled(f, 1.5, Color32::from_rgb(245, 196, 81));
+            let q = c + vec2(5.0, -4.0); let s = Stroke::new(1.8, Color32::from_rgb(0, 140, 70)); p.line_segment([q + vec2(-3.0, 0.0), q + vec2(3.0, 0.0)], s); p.line_segment([q + vec2(0.0, -3.0), q + vec2(0.0, 3.0)], s); }
+        Ic::Cut => { p.line_segment([c + vec2(-3.5, -6.0), c + vec2(2.5, 3.0)], st); p.line_segment([c + vec2(3.5, -6.0), c + vec2(-2.5, 3.0)], st); let rs = Stroke::new(1.3, Color32::from_rgb(200, 50, 50)); p.circle_stroke(c + vec2(-3.5, 4.5), 2.2, rs); p.circle_stroke(c + vec2(3.5, 4.5), 2.2, rs); }
+        Ic::Copy => { let a = Rect::from_min_size(c + vec2(-5.5, -6.0), vec2(8.0, 9.5)); p.rect_stroke(a, 1.0, st, StrokeKind::Inside); let b2 = a.translate(vec2(3.5, 3.0)); p.rect_filled(b2, 1.0, Color32::WHITE); p.rect_stroke(b2, 1.0, st, StrokeKind::Inside); }
+        Ic::Paste => { let a = Rect::from_center_size(c + vec2(0.0, 0.5), vec2(11.0, 12.0)); p.rect_filled(a, 1.5, Color32::from_rgb(196, 160, 110)); p.rect_filled(a.shrink2(vec2(2.0, 2.5)).translate(vec2(0.0, 1.0)), 0.5, Color32::WHITE); p.rect_filled(Rect::from_center_size(Pos2::new(c.x, a.min.y + 0.5), vec2(5.0, 3.0)), 1.0, ink); }
+    }
+    resp
+}
 
 impl eframe::App for App {
     fn on_exit(&mut self) { self.save_state(); }
@@ -317,7 +347,7 @@ impl eframe::App for App {
         // 맨 위 줄: 배치 단추
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, Color32::from_rgb(205, 210, 216));
-        let top = Rect::from_min_size(full.min, vec2(full.width(), 26.0));
+        let top = Rect::from_min_size(full.min, vec2(full.width(), 24.0));
         ui.painter().rect_filled(top, 0.0, Color32::from_rgb(243, 243, 243));
         let mut bar = ui.new_child(UiBuilder::new().max_rect(top.shrink2(vec2(6.0, 1.0))).layout(Layout::right_to_left(Align::Center)).id_salt("top"));
         for (k, label) in [(4, "4창"), (3, "3창"), (2, "2창"), (1, "1창")] { if bar.button(label).on_hover_text(format!("{k}창 배치 (Ctrl+{k})")).clicked() { acts.push(Act::Preset(k)); } }
@@ -331,7 +361,15 @@ impl eframe::App for App {
         });
 
         // 배치 계산
-        let area = Rect::from_min_max(Pos2::new(full.min.x, top.max.y), full.max).shrink(3.0);
+        let outer = Rect::from_min_max(Pos2::new(full.min.x, top.max.y), full.max).shrink(3.0);
+        let area = Rect::from_min_max(outer.min, outer.max - vec2(15.0, 15.0));
+        // 오른쪽·아래쪽 끝의 "창 추가" 띠
+        for (side, r, tip) in [(true, Rect::from_min_max(Pos2::new(area.max.x + 2.0, area.min.y), Pos2::new(outer.max.x, area.max.y)), "오른쪽 끝에 창 추가"), (false, Rect::from_min_max(Pos2::new(area.min.x, area.max.y + 2.0), Pos2::new(area.max.x, outer.max.y)), "아래쪽 끝에 창 추가")] {
+            let resp = ui.interact(r, ui.scope_id().with(("addstrip", side)), Sense::click()).on_hover_text(tip);
+            ui.painter().rect_filled(r, 2.0, if resp.hovered() { GREEN.gamma_multiply(0.35) } else { Color32::from_rgb(219, 223, 228) });
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "+", FontId::proportional(13.0), Color32::from_rgb(70, 70, 70));
+            if resp.clicked() { acts.push(Act::AddEdge(side)); }
+        }
         let (mut rects, mut divs): (Vec<(PaneId, R)>, Vec<Div>) = (vec![], vec![]);
         self.tree.place(R { x: area.min.x, y: area.min.y, w: area.width(), h: area.height() }, &mut vec![], &mut rects, &mut divs);
 
@@ -351,6 +389,26 @@ impl eframe::App for App {
             if resp.drag_stopped() { self.drag = None; }
             let hot = self.drag.as_ref().map_or(resp.hovered(), |g| g.contains(&i));
             if hot { ui.painter().rect_filled(r, 0.0, GREEN.gamma_multiply(0.55)); }
+        }
+
+        // 창을 끌어 옮기는 중: 놓일 자리를 보여 주고, 놓으면 옮김
+        if let Some(src) = self.pane_drag {
+            let ar = R { x: area.min.x, y: area.min.y, w: area.width(), h: area.height() };
+            let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+            let d = pos.and_then(|p| layout::drop_at(&rects, ar, src, p.x, p.y));
+            if down {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some(d) = d {
+                    let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
+                    let r = to_rect(layout::drop_rect(&rects, ar, d));
+                    lp.rect_filled(r, 2.0, GREEN.gamma_multiply(0.28)); lp.rect_stroke(r, 2.0, Stroke::new(2.0, GREEN), StrokeKind::Inside);
+                    let label = match d { layout::Drop::Swap(_) => "자리 바꾸기", layout::Drop::Edge { .. } => "이쪽 끝에 길게 붙이기", _ => "여기에 붙이기" };
+                    lp.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.0), Color32::from_rgb(0, 80, 66));
+                }
+            } else {
+                if let Some(d) = d { self.push_undo(); self.tree.apply_drop(src, d); self.saved_tree = None; }
+                self.pane_drag = None;
+            }
         }
 
         for (pid, r) in rects {
@@ -385,6 +443,16 @@ impl eframe::App for App {
                     "selall" => { if let Some(p) = self.panes.get_mut(&a) { let t = p.tab(); t.sel = t.shown.iter().map(|&i| t.entries[i].path.clone()).collect(); } }
                     "sort" => self.apply(&ctx, Act::SortBy(a, arg.parse().unwrap_or(0))),
                     "undo" => self.apply(&ctx, Act::Undo),
+                    "split" => self.apply(&ctx, Act::Split(a, arg == "r")),
+                    "addedge" => self.apply(&ctx, Act::AddEdge(arg == "r")),
+                    "up" => self.apply(&ctx, Act::Up(a)),
+                    "drop" => { // drop <옮길 창 번호> <x> <y>
+                        let w: Vec<f32> = arg.split(' ').filter_map(|x| x.parse().ok()).collect();
+                        let (mut rc, mut dv) = (vec![], vec![]); let ar = R { x: 3.0, y: 27.0, w: 1179.0, h: 715.0 };
+                        self.tree.place(ar, &mut vec![], &mut rc, &mut dv);
+                        let src = self.tree.pane_list()[w[0] as usize];
+                        if let Some(d) = layout::drop_at(&rc, ar, src, w[1], w[2]) { self.push_undo(); self.tree.apply_drop(src, d); }
+                    }
                     "sel" => { if let Some(p) = self.panes.get_mut(&a) { let t = p.tab(); t.sel = t.entries.iter().filter(|e| arg.split(',').any(|n| n == e.name)).map(|e| e.path.clone()).collect(); } }
                     "copy" => self.apply(&ctx, Act::Copy(false)),
                     "cut" => self.apply(&ctx, Act::Copy(true)),
@@ -422,17 +490,25 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     let mut row = |h: f32| { let r = Rect::from_min_size(Pos2::new(inner.min.x, y), vec2(inner.width(), h)); y += h; r };
 
     // 1) 머리줄: 이동 단추 + 주소
-    let head = row(26.0);
+    let head = row(24.0);
     p.rect_filled(head, 0.0, if active { PALE } else { HEAD });
     let (path, can_back, can_fwd, busy) = { let t = pane.tab(); (t.path.clone(), t.hpos > 0, t.hpos + 1 < t.hist.len(), t.pending.is_some()) };
     let mut h = ui.new_child(UiBuilder::new().max_rect(head.shrink2(vec2(3.0, 1.0))).layout(Layout::left_to_right(Align::Center)).id_salt((pid, "head")));
     h.spacing_mut().item_spacing.x = 1.0;
+    let wide = head.width() >= 250.0; // 좁으면 덜 쓰는 단추부터 숨김
+    let grip = icon(&mut h, Ic::Grip, "끌어서 이 창을 다른 자리로 옮기기 (되돌리기 Ctrl+Z)", Sense::drag());
+    if grip.hovered() || grip.dragged() { h.ctx().set_cursor_icon(egui::CursorIcon::Grab); }
+    if grip.drag_started() { acts.push(Act::DragPane(pid)); }
     if small_btn(&mut h, "←", "뒤로 (Alt+←)", can_back) { acts.push(Act::Back(pid)); }
-    if small_btn(&mut h, "→", "앞으로 (Alt+→)", can_fwd) { acts.push(Act::Fwd(pid)); }
-    if small_btn(&mut h, "↑", "위 폴더 (Alt+↑)", path.parent().is_some()) { acts.push(Act::Up(pid)); }
-    if small_btn(&mut h, "⟳", "새로 고침 (F5)", true) { acts.push(Act::Reload(pid)); }
+    if wide && small_btn(&mut h, "→", "앞으로 (Alt+→)", can_fwd) { acts.push(Act::Fwd(pid)); }
+    if small_btn(&mut h, "↑", "위 폴더 (Alt+↑)", path != Path::new(fsx::PC)) { acts.push(Act::Up(pid)); }
+    if wide && small_btn(&mut h, "⟳", "새로 고침 (F5)", true) { acts.push(Act::Reload(pid)); }
     h.with_layout(Layout::right_to_left(Align::Center), |h| {
-        if small_btn(h, "✕", "이 탐색창 닫기", true) { acts.push(Act::ClosePane(pid)); }
+        if icon(h, Ic::Close, "이 탐색창 닫기", Sense::click()).clicked() { acts.push(Act::ClosePane(pid)); }
+        if wide {
+            if icon(h, Ic::SplitD, "아래에 새 창 붙이기", Sense::click()).clicked() { acts.push(Act::Split(pid, false)); }
+            if icon(h, Ic::SplitR, "오른쪽에 새 창 붙이기", Sense::click()).clicked() { acts.push(Act::Split(pid, true)); }
+        }
         if !pane.addr_edit { pane.addr = path.to_string_lossy().into_owned(); }
         let r = h.add(egui::TextEdit::singleline(&mut pane.addr).desired_width(f32::INFINITY).font(FontId::proportional(FONT)));
         pane.addr_edit = r.has_focus();
@@ -440,7 +516,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     });
 
     // 2) 탭줄: 많아지면 긴 탭부터 폭을 줄여 전부 보이게
-    let tabs = row(24.0);
+    let tabs = row(22.0);
     p.rect_filled(tabs, 0.0, Color32::from_rgb(236, 236, 236));
     let names: Vec<String> = pane.tabs.iter().map(|t| t.name()).collect();
     let labels: Vec<String> = pane.tabs.iter().enumerate().map(|(i, t)| {
@@ -498,7 +574,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     }
 
     // 4) 목록 (맨 아래 상태줄 자리를 먼저 뺌)
-    let foot = Rect::from_min_max(Pos2::new(inner.min.x, inner.max.y - 24.0), inner.max);
+    let foot = Rect::from_min_max(Pos2::new(inner.min.x, inner.max.y - 22.0), inner.max);
     let hdr = row(ROW_H + 2.0);
     let list = Rect::from_min_max(Pos2::new(inner.min.x, y), Pos2::new(inner.max.x, foot.min.y));
     // 열: 이름 | 수정한 날짜 | 종류 | 크기 — 좁으면 종류, 날짜, 크기 순으로 숨김
@@ -572,10 +648,18 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     p.hline(foot.x_range(), foot.min.y, Stroke::new(1.0, LINE));
     let (total, nsel, size) = { let t = pane.tab(); (t.shown.len(), t.sel.len(), t.entries.iter().filter(|e| t.sel.contains(&e.path)).map(|e| e.size).sum::<u64>()) };
     let mut f = ui.new_child(UiBuilder::new().max_rect(foot.shrink2(vec2(4.0, 1.0))).layout(Layout::right_to_left(Align::Center)).id_salt((pid, "foot")));
-    let fr = f.add(egui::TextEdit::singleline(&mut pane.filter).hint_text("필터").desired_width(100.0).font(FontId::proportional(FONT))).on_hover_text("이름에 들어간 글자로 걸러 보기 (*.pdf;*.docx 처럼 여러 개도 됨)");
-    if fr.changed() { acts.push(Act::Refilter(pid)); }
+    f.spacing_mut().item_spacing.x = 1.0;
+    if foot.width() >= 250.0 {
+        for (k, tip, act) in [(Ic::Delete, "삭제 — 휴지통으로 (Del)", Act::Delete), (Ic::Paste, "붙여넣기 (Ctrl+V)", Act::Paste), (Ic::Copy, "복사 (Ctrl+C)", Act::Copy(false)), (Ic::Cut, "잘라내기 (Ctrl+X)", Act::Copy(true)), (Ic::NewFolder, "새 폴더 (Ctrl+Shift+N)", Act::NewFolder)] {
+            if icon(&mut f, k, tip, Sense::click()).clicked() { acts.push(Act::Activate(pid)); acts.push(act); }
+        }
+    }
+    if foot.width() >= 160.0 {
+        let fr = f.add(egui::TextEdit::singleline(&mut pane.filter).hint_text("필터").desired_width(if foot.width() >= 330.0 { 90.0 } else { 56.0 }).font(FontId::proportional(FONT))).on_hover_text("이름에 들어간 글자로 걸러 보기 (*.pdf;*.docx 처럼 여러 개도 됨)");
+        if fr.changed() { acts.push(Act::Refilter(pid)); }
+    }
     let status = if busy { "읽는 중…".to_string() } else if nsel > 0 { format!("{total}개 항목 · {nsel}개 선택 ({})", fsx::human(size)) } else { format!("{total}개 항목") };
-    f.with_layout(Layout::left_to_right(Align::Center), |f| { f.add(egui::Label::new(egui::RichText::new(status).size(12.0).color(Color32::from_rgb(50, 50, 50))).truncate()); });
+    f.with_layout(Layout::left_to_right(Align::Center), |f| { f.add(egui::Label::new(egui::RichText::new(status).size(11.5).color(Color32::from_rgb(50, 50, 50))).truncate()); });
 
     p.rect_stroke(rect, 0.0, Stroke::new(if active { 2.0 } else { 1.0 }, if active { GREEN } else { LINE }), StrokeKind::Inside);
 }
