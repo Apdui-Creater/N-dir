@@ -1,0 +1,70 @@
+name: N-dir build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install libraries
+        run: python -m pip install --upgrade pip PySide6-Essentials pyinstaller
+      - name: Windows only library
+        if: runner.os == 'Windows'
+        run: python -m pip install pywin32
+      - name: Build
+        run: python build_ndir.py
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: N-dir-${{ runner.os }}
+          path: _배포/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: dl
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep -m1 "^VERSION = " ib_explorer.pyw | sed -E "s/.*'([^']+)'.*/\1/")
+          echo "version: $VER"
+          mkdir -p out dl
+          ls -la dl || true
+          pick() { ls dl/$1 2>/dev/null | grep -v "$3" | head -1 | while read -r f; do cp "$f" "out/$2"; done; }
+          pick '*Setup*.exe' N-dir_Setup.exe   '__none__'
+          pick '*.zip'       N-dir_windows.zip 'mac'
+          pick '*mac*.dmg'   N-dir_mac.dmg     '__none__'
+          pick '*mac*.zip'   N-dir_mac.zip     '__none__'
+          ls -la out
+          if [ -z "$(ls -A out)" ]; then echo "no installer files were built"; exit 1; fi
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" out/* --clobber
+          else
+            gh release create "v$VER" out/* --title "N-dir $VER" --notes "N-dir $VER" --latest
+          fi
