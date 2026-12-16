@@ -46,7 +46,7 @@ ICON = RES / 'ndir.ico'
 ICON_PNG = RES / 'ndir.png'
 LICDIR = RES / 'licenses'                                       # 오픈소스 라이선스 고지·전문
 APP = 'N-dir'
-VERSION = '2.4'
+VERSION = '2.5'
 CONTACT = 'ndir.supply@gmail.com'                              # 오류 보고·개선 제안을 받는 곳
 GREEN, DARK, PALE = '#009178', '#004E42', '#D7EDE6'
 COLS = ['이름', '크기', '종류', '수정한 날짜']
@@ -1171,6 +1171,115 @@ class AddStrip(QtWidgets.QToolButton):
         super().enterEvent(ev)
 
 
+class TabBar(QtWidgets.QTabBar):
+    """탭이 많아져 한 줄에 다 안 들어가면, 긴 탭부터 폭을 줄여 전부 보이게 하는 탭 줄.
+    줄어든 탭은 이름 뒤가 … 로 잘리고(전체 경로는 풍선말), 더 좁아지면 지금 탭만 닫기 단추를 남긴다.
+    MINW 까지 줄여도 안 들어갈 때만 좌우 넘김 단추가 나온다."""
+    MINW = 26          # 탭 하나의 가장 좁은 폭
+    SLIM_AT = 72       # 탭 폭이 이보다 좁아지면 지금 탭이 아닌 탭의 닫기 단추를 숨김
+    XW, XGAP = 15, 19  # 닫기 단추 크기, 단추가 탭에서 차지하는 폭(단추 + 왼쪽 여백)
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.setElideMode(Qt.ElideRight)
+        self.currentChanged.connect(lambda _i: self.tidy())
+
+    def room(self):
+        tw = self.parent()
+        if not isinstance(tw, QtWidgets.QTabWidget):
+            return self.width()
+        w = tw.width()
+        c = tw.cornerWidget(Qt.TopRightCorner)
+        if c is not None:
+            w -= c.sizeHint().width()
+        return max(w - 2, 0)
+
+    def slim(self, i):
+        x = self.tabButton(i, QtWidgets.QTabBar.RightSide)
+        return x is not None and x.maximumWidth() == 0
+
+    def full(self, i):
+        """닫기 단추가 있을 때의 원래 폭"""
+        return QtWidgets.QTabBar.tabSizeHint(self, i).width() + (self.XGAP if self.slim(i) else 0)
+
+    @staticmethod
+    def fill(nat, room, floor):
+        """짧은 탭은 그대로 두고 긴 탭끼리 남은 폭을 나눴을 때의 최대 폭 (다 들어가면 None)"""
+        nat = sorted(nat)
+        if sum(nat) <= room:
+            return None
+        used, n = 0, len(nat)
+        for k, w in enumerate(nat):
+            share = (room - used) // (n - k)
+            if w > share:
+                return max(share, floor)
+            used += w
+        return None
+
+    def plan(self):
+        """(좁은 상태인지, 탭 최대 폭) — 원래 폭과 창 폭만으로 정하므로 단추를 숨겨도 결과가 흔들리지 않음"""
+        nat = [self.full(i) for i in range(self.count())]
+        cap = self.fill(nat, self.room(), self.MINW + self.XGAP)
+        if cap is None or cap >= self.SLIM_AT:
+            return False, cap
+        cur = self.currentIndex()
+        rest = [w if i == cur else w - self.XGAP for i, w in enumerate(nat)]
+        return True, self.fill([w - self.XGAP for w in nat], self.room() - self.XGAP, self.MINW) or max(rest)
+
+    def tabSizeHint(self, i):
+        s = QtWidgets.QTabBar.tabSizeHint(self, i)
+        tight, cap = self.plan()
+        if cap is None:
+            return s
+        w = self.full(i)
+        if tight:
+            w = min(w, cap + self.XGAP) if i == self.currentIndex() else min(w - self.XGAP, cap)
+        else:
+            w = min(w, cap)
+        s.setWidth(w)
+        return s
+
+    def minimumTabSizeHint(self, i):
+        s = self.tabSizeHint(i)
+        s.setWidth(min(s.width(), self.MINW))
+        return s
+
+    def tidy(self):
+        """좁은 상태면 지금 탭만 닫기 단추를 보이고, 아니면 모두 보임"""
+        tight = self.plan()[0]
+        changed = False
+        for i in range(self.count()):
+            x = self.tabButton(i, QtWidgets.QTabBar.RightSide)
+            if x is None:
+                continue
+            hide = tight and i != self.currentIndex()
+            if hide != (x.maximumWidth() == 0):
+                x.setFixedSize(0 if hide else self.XW, self.XW)
+                changed = True
+            if x.isHidden() != hide:           # 탭 줄이 단추를 다시 보이게 하는 경우가 있어 따로 맞춤
+                x.setVisible(not hide)
+        if changed:
+            self.setElideMode(self.elideMode())
+
+    def tabLayoutChange(self):
+        super().tabLayoutChange()
+        self.tidy()
+
+    def refit(self):
+        self.setElideMode(self.elideMode())        # 탭 폭을 다시 계산하게 함
+        self.tidy()
+
+
+class Tabs(QtWidgets.QTabWidget):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.setTabBar(TabBar())
+
+    def resizeEvent(self, e):
+        self.tabBar().refit()
+        super().resizeEvent(e)
+
+
 class Pane(QtWidgets.QFrame):
     def __init__(self, main, tabs=None, current=0):
         super().__init__()
@@ -1214,7 +1323,7 @@ class Pane(QtWidgets.QFrame):
         self.ghost = QtWidgets.QLabel('새 창', self); self.ghost.setObjectName('ghost'); self.ghost.setAlignment(Qt.AlignCenter)
         self.ghost.setAttribute(Qt.WA_TransparentForMouseEvents); self.ghost.hide()
         self.b_close = btn(bar, 'close', '이 탐색창 닫기', lambda: main.close_pane(self))
-        self.tabs = QtWidgets.QTabWidget(documentMode=True, tabsClosable=False, movable=True)   # 닫기 단추는 탭마다 작은 것을 직접 붙임
+        self.tabs = Tabs(documentMode=True, tabsClosable=False, movable=True)   # 닫기 단추는 탭마다 작은 것을 직접 붙임
         self.tabs.tabBar().setExpanding(False)
         self.tabs.tabBar().installEventFilter(self)                 # 가운데 단추(휠) 클릭으로 탭 닫기
         self.tabs.currentChanged.connect(lambda _i: self.sync())
