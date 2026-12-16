@@ -1,0 +1,131 @@
+//! 폴더 읽기와 정렬 (화면과 무관 — 단위 시험 대상)
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[derive(Clone, Debug)]
+pub struct Entry { pub name: String, pub path: PathBuf, pub dir: bool, pub size: u64, pub mtime: Option<SystemTime>, pub ext: String, pub hidden: bool }
+
+pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
+    let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let mut v = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let md = match std::fs::metadata(e.path()).or_else(|_| e.metadata()) { Ok(m) => m, Err(_) => continue };
+        let dir = md.is_dir();
+        let ext = if dir { String::new() } else { Path::new(&name).extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default() };
+        v.push(Entry { hidden: is_hidden(&name, &md), path: e.path(), dir, size: if dir { 0 } else { md.len() }, mtime: md.modified().ok(), ext, name });
+    }
+    Ok(v)
+}
+
+#[cfg(windows)]
+fn is_hidden(_n: &str, md: &std::fs::Metadata) -> bool { use std::os::windows::fs::MetadataExt; md.file_attributes() & 0x2 != 0 }
+#[cfg(not(windows))]
+fn is_hidden(n: &str, _md: &std::fs::Metadata) -> bool { n.starts_with('.') }
+
+/// 사람이 읽는 순서 비교: 숫자 덩어리는 수로(2 < 10), 글자는 대소문자 무시
+pub fn natural(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| { let mut s = String::new(); while let Some(c) = it.peek().copied() { if c.is_ascii_digit() { s.push(c); it.next(); } else { break; } } s };
+                let (p, q) = (take(&mut x), take(&mut y));
+                let (pt, qt) = (p.trim_start_matches('0'), q.trim_start_matches('0'));
+                let o = pt.len().cmp(&qt.len()).then_with(|| pt.cmp(qt));
+                if o != Ordering::Equal { return o; }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o != Ordering::Equal { return o; }
+                x.next(); y.next();
+            }
+        }
+    }
+}
+
+/// col: 0 이름, 1 크기, 2 종류, 3 수정한 날짜. mix = 폴더와 파일을 섞음(날짜 정렬 2·4번째 단계)
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Sort { pub col: u8, pub desc: bool, pub mix: bool }
+impl Default for Sort { fn default() -> Self { Sort { col: 0, desc: false, mix: false } } }
+impl Sort {
+    /// 열 제목을 눌렀을 때의 다음 정렬. 날짜 열은 4단계를 돈다
+    pub fn click(self, col: u8) -> Sort {
+        const STEPS: [(bool, bool); 4] = [(true, false), (true, true), (false, false), (false, true)];
+        if col == 3 {
+            let i = if self.col == 3 { STEPS.iter().position(|s| *s == (self.desc, self.mix)).map(|i| (i + 1) % 4).unwrap_or(0) } else { 0 };
+            Sort { col, desc: STEPS[i].0, mix: STEPS[i].1 }
+        } else if self.col == col { Sort { col, desc: !self.desc, mix: false } } else { Sort { col, desc: false, mix: false } }
+    }
+}
+
+pub fn sort(v: &mut [Entry], s: Sort) {
+    v.sort_by(|a, b| {
+        if !s.mix && a.dir != b.dir { return if a.dir { Ordering::Less } else { Ordering::Greater }; }
+        let o = match s.col {
+            1 => a.size.cmp(&b.size),
+            2 => a.ext.cmp(&b.ext),
+            3 => a.mtime.cmp(&b.mtime),
+            _ => Ordering::Equal,
+        };
+        let o = if s.desc { o.reverse() } else { o };
+        o.then_with(|| { let n = natural(&a.name, &b.name); if s.col == 0 && s.desc { n.reverse() } else { n } })
+    });
+}
+
+/// 필터: 빈칸·세미콜론으로 나눈 조건 중 하나라도 맞으면 통과. * 와 ? 사용 가능, 없으면 "들어 있으면" 맞음
+pub fn matches(name: &str, filter: &str) -> bool {
+    let f = filter.trim();
+    if f.is_empty() { return true; }
+    let n = name.to_lowercase();
+    f.split(|c| c == ';' || c == ' ').filter(|p| !p.is_empty()).any(|p| {
+        let p = p.to_lowercase();
+        if p.contains('*') || p.contains('?') { glob(&p.chars().collect::<Vec<_>>(), &n.chars().collect::<Vec<_>>()) } else { n.contains(&p) }
+    })
+}
+fn glob(p: &[char], s: &[char]) -> bool {
+    match p.first() {
+        None => s.is_empty(),
+        Some('*') => (0..=s.len()).any(|i| glob(&p[1..], &s[i..])),
+        Some('?') => !s.is_empty() && glob(&p[1..], &s[1..]),
+        Some(c) => s.first() == Some(c) && glob(&p[1..], &s[1..]),
+    }
+}
+
+pub fn human(n: u64) -> String {
+    if n < 1024 { return format!("{n} B"); }
+    let u = ["KB", "MB", "GB", "TB"]; let mut f = n as f64 / 1024.0; let mut i = 0;
+    while f >= 1024.0 && i < 3 { f /= 1024.0; i += 1; }
+    if f >= 100.0 { format!("{f:.0} {}", u[i]) } else { format!("{f:.1} {}", u[i]) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn e(n: &str, dir: bool, t: u64) -> Entry { Entry { name: n.into(), path: n.into(), dir, size: t, mtime: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(t)), ext: String::new(), hidden: false } }
+    fn names(v: &[Entry]) -> Vec<&str> { v.iter().map(|e| e.name.as_str()).collect() }
+    #[test] fn natural_order() {
+        let mut v = vec!["a10.txt", "A2.txt", "a1.txt", "1-10. x", "1-2. x", "가나.txt", "B.txt"];
+        v.sort_by(|a, b| natural(a, b));
+        assert_eq!(v, vec!["1-2. x", "1-10. x", "a1.txt", "A2.txt", "a10.txt", "B.txt", "가나.txt"]);
+    }
+    #[test] fn date_cycle() {
+        let mut v = vec![e("f_old", false, 1), e("d_mid", true, 5), e("f_new", false, 9), e("d_old", true, 2)];
+        let s1 = Sort::default().click(3); assert_eq!((s1.desc, s1.mix), (true, false));
+        sort(&mut v, s1); assert_eq!(names(&v), vec!["d_mid", "d_old", "f_new", "f_old"]);
+        let s2 = s1.click(3); sort(&mut v, s2); assert_eq!(names(&v), vec!["f_new", "d_mid", "d_old", "f_old"]);
+        let s3 = s2.click(3); sort(&mut v, s3); assert_eq!(names(&v), vec!["d_old", "d_mid", "f_old", "f_new"]);
+        let s4 = s3.click(3); sort(&mut v, s4); assert_eq!(names(&v), vec!["f_old", "d_old", "d_mid", "f_new"]);
+        assert_eq!(s4.click(3), s1);
+        let n = s4.click(0); assert_eq!(n, Sort::default()); assert!(n.click(0).desc);
+    }
+    #[test] fn filter() {
+        assert!(matches("보고서.PDF", "*.pdf;*.docx")); assert!(matches("a.docx", "*.pdf *.docx")); assert!(!matches("a.xlsx", "*.pdf;*.docx"));
+        assert!(matches("Term Sheet.xlsx", "term")); assert!(matches("x", "")); assert!(matches("a1.txt", "a?.txt"));
+        assert_eq!(human(500), "500 B"); assert_eq!(human(1536), "1.5 KB");
+    }
+}
