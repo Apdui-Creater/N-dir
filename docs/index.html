@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>N-dir — 탐색창을 원하는 만큼 이어 붙이는 파일 탐색기</title>
+<meta name="description" content="N-dir: 탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 무료 파일 탐색기. 윈도우·맥용.">
+<link rel="icon" href="favicon.png">
+<style>
+  :root { --bg:#0f1c2e; --panel:#17283f; --line:#2a3f5c; --ink:#eaf1f8; --mute:#9fb2c8; --accent:#3ecfb2; --accent-ink:#06261f; --warn:#f2b84b; }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:"Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif; line-height:1.65; word-break:keep-all; }
+  a { color:var(--accent); }
+  .wrap { max-width:960px; margin:0 auto; padding:0 20px; }
+  header { padding:56px 0 36px; text-align:center; }
+  header img { width:128px; height:128px; border-radius:28px; box-shadow:0 12px 40px rgba(0,0,0,.45); }
+  h1 { font-size:2.4rem; margin:20px 0 6px; letter-spacing:-.02em; }
+  .tag { font-size:1.15rem; color:var(--mute); margin:0 auto; max-width:34em; }
+  .ver { display:inline-block; margin-top:14px; padding:3px 12px; border:1px solid var(--line); border-radius:99px; font-size:.9rem; color:var(--mute); }
+  .dl { display:flex; flex-wrap:wrap; gap:14px; justify-content:center; margin:30px 0 8px; }
+  .btn { display:block; min-width:250px; padding:14px 22px; border-radius:12px; background:var(--accent); color:var(--accent-ink); text-decoration:none; font-weight:700; font-size:1.05rem; text-align:center; }
+  .btn small { display:block; font-weight:500; font-size:.82rem; opacity:.8; }
+  .btn:hover { filter:brightness(1.08); }
+  .btn.off { background:var(--panel); color:var(--mute); border:1px dashed var(--line); pointer-events:none; }
+  .sub { text-align:center; font-size:.9rem; color:var(--mute); }
+  section { padding:34px 0; border-top:1px solid var(--line); }
+  h2 { font-size:1.35rem; margin:0 0 16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .card h3 { margin:0 0 6px; font-size:1.02rem; color:var(--accent); }
+  .card p { margin:0; color:var(--mute); font-size:.95rem; }
+  .note { background:var(--panel); border-left:4px solid var(--warn); border-radius:8px; padding:14px 18px; margin:12px 0; font-size:.95rem; }
+  .note b { color:var(--warn); }
+  ol, ul { padding-left:1.3em; margin:8px 0; }
+  li { margin:4px 0; }
+  kbd { background:#0b1524; border:1px solid var(--line); border-radius:5px; padding:1px 6px; font-size:.85em; font-family:inherit; }
+  table { width:100%; border-collapse:collapse; font-size:.95rem; }
+  td { padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td:first-child { white-space:nowrap; color:var(--accent); width:1%; padding-right:18px; }
+  footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--mute); font-size:.88rem; text-align:center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <img src="ndir.png" alt="N-dir 로고" width="128" height="128">
+  <h1>N-dir</h1>
+  <p class="tag">탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 파일 탐색기</p>
+  <span class="ver" id="ver">최신 버전 확인 중…</span>
+
+  <div class="dl">
+    <a class="btn" id="dl-win" href="#">윈도우용 내려받기<small id="dl-win-sub">설치 파일 (.exe) · Windows 10/11</small></a>
+    <a class="btn" id="dl-mac" href="#">맥용 내려받기<small id="dl-mac-sub">디스크 이미지 (.dmg) · 애플 실리콘(M1 이후)</small></a>
+  </div>
+  <p class="sub">무료 · 광고 없음 · 설치에 관리자 권한이 필요 없습니다 ·
+    <a id="dl-zip" href="#">윈도우용 Zip</a> · <a id="all" href="#">모든 버전 보기</a></p>
+</header>
+
+<section>
+  <h2>무엇이 다른가요</h2>
+  <div class="grid">
+    <div class="card"><h3>창을 마음대로 이어 붙이기</h3><p>2창·4창으로 정해져 있지 않습니다. 어느 창에서든 위·아래·왼쪽·오른쪽으로 계속 붙이고, 끌어서 자리를 옮기거나 서로 바꿀 수 있습니다.</p></div>
+    <div class="card"><h3>내가 정한 대로만 정렬</h3><p>"오늘 / 어제 / 지난주" 같은 묶음이 끼어들지 않습니다. 고른 순서 그대로 보이고, 폴더를 옮겨도 정렬이 바뀌지 않습니다.</p></div>
+    <div class="card"><h3>끌 때 모습 그대로 다시</h3><p>창 배치, 각 창의 폴더와 탭, 정렬이 다음 실행 때 그대로 돌아옵니다. 자주 쓰는 배치는 이름을 붙여 저장해 둘 수 있습니다.</p></div>
+    <div class="card"><h3>탭과 익숙한 단축키</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> 으로 다룹니다. <kbd>Tab</kbd> 한 번이면 다음 창으로 넘어갑니다.</p></div>
+    <div class="card"><h3>찾기·필터·폴더 크기</h3><p>하위 폴더까지 이름으로 찾고, 지금 폴더 안에서는 필터로 걸러 봅니다. 폴더별 용량도 한 번에 계산합니다.</p></div>
+    <div class="card"><h3>가볍고 단순하게</h3><p>광고도, 계정도, 인터넷 연결도 필요 없습니다. 설정은 내 컴퓨터에만 저장됩니다.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>설치 방법</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>윈도우</h3>
+      <ol>
+        <li>내려받은 <b>N-dir_Setup.exe</b> 를 실행합니다.</li>
+        <li>"Windows의 PC 보호" 창이 뜨면 <b>추가 정보 → 실행</b> 을 누릅니다.</li>
+        <li>바로가기를 만들 곳을 고르고 <b>완료</b> 를 누릅니다.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h3>맥</h3>
+      <ol>
+        <li>내려받은 <b>.dmg</b> 를 열고 N-dir 를 <b>응용 프로그램</b> 폴더로 끌어다 놓습니다.</li>
+        <li>처음 한 번은 N-dir 를 <b>Control+클릭 → 열기</b> 로 엽니다.</li>
+        <li>폴더 접근 허용을 물으면 <b>허용</b> 을 누릅니다.</li>
+      </ol>
+    </div>
+  </div>
+  <div class="note"><b>경고 창이 뜨는 이유</b> — N-dir 는 개인이 만든 프로그램이라 유료 코드 서명이 되어 있지 않습니다. 그래서 윈도우와 맥이 처음 실행할 때 한 번 확인을 요청합니다. 새 버전은 같은 방법으로 다시 설치하면 되고, 즐겨찾기와 창 배치 같은 내 설정은 그대로 유지됩니다.</div>
+  <div class="note"><b>맥용 안내</b> — 맥용은 윈도우용보다 늦게 만들어져 시험이 충분하지 않습니다. 문제가 있으면 아래 주소로 알려 주세요.</div>
+</section>
+
+<section>
+  <h2>자주 쓰는 단축키</h2>
+  <table>
+    <tr><td>Ctrl + T / W</td><td>새 탭 / 탭 닫기</td></tr>
+    <tr><td>Ctrl + Tab</td><td>다음 탭 (Shift 를 함께 누르면 이전 탭)</td></tr>
+    <tr><td>Tab</td><td>다음 창으로 이동</td></tr>
+    <tr><td>Ctrl + 1 ~ 4</td><td>1창 / 2창 / 3창 / 4창 배치</td></tr>
+    <tr><td>Ctrl + Z</td><td>창 옮기기·창 닫기 되돌리기</td></tr>
+    <tr><td>F3 / Ctrl + F</td><td>찾기 / 지금 폴더에서 필터</td></tr>
+    <tr><td>Ctrl + Enter</td><td>고른 폴더를 기본 탐색기(Finder) 창으로 열기</td></tr>
+    <tr><td>F1</td><td>프로그램 안에서 전체 단축키 보기</td></tr>
+  </table>
+  <p class="sub" style="text-align:left;margin-top:10px">맥에서는 Ctrl 대신 Command(⌘) 키를 씁니다.</p>
+</section>
+
+<section>
+  <h2>문의 · 오픈소스</h2>
+  <p>오류 보고와 개선 제안: <a href="mailto:ndir.supply@gmail.com">ndir.supply@gmail.com</a> (프로그램의 <b>정보 → 오류 보고 / 개선 제안</b> 으로도 보낼 수 있습니다)</p>
+  <p>N-dir 는 Qt for Python(PySide6, LGPL v3) 등 오픈소스 소프트웨어를 사용합니다. 고지와 라이선스 전문은 프로그램의 <b>정보 → 오픈소스 라이선스</b> 와 <a id="lic" href="#">licenses 폴더</a>에서 볼 수 있습니다.</p>
+</section>
+
+<footer>© <span id="year">2026</span> N-dir · <a id="repo" href="#">GitHub</a></footer>
+</div>
+
+<script>
+(function () {
+  // 이 페이지가 올라간 저장소를 주소에서 알아냄 (예: https://소유자.github.io/저장소/)
+  var owner = location.hostname.split('.')[0], repo = location.pathname.split('/')[1];
+  if (!/\.github\.io$/.test(location.hostname) || !repo) { owner = 'Apdui-Creater'; repo = 'N-dir'; }
+  var base = 'https://github.com/' + owner + '/' + repo;
+  var latest = base + '/releases/latest/download/';
+  var $ = function (id) { return document.getElementById(id); };
+  $('dl-win').href = latest + 'N-dir_Setup.exe';
+  $('dl-zip').href = latest + 'N-dir_windows.zip';
+  $('dl-mac').href = latest + 'N-dir_mac.dmg';
+  $('all').href = base + '/releases';
+  $('repo').href = base;
+  $('lic').href = base + '/tree/main/licenses';
+  $('year').textContent = new Date().getFullYear();
+  function off(id, subId, text) { $(id).classList.add('off'); $(id).removeAttribute('href'); $(subId).textContent = text; }
+  fetch('https://api.github.com/repos/' + owner + '/' + repo + '/releases/latest')
+    .then(function (r) { if (!r.ok) throw 0; return r.json(); })
+    .then(function (rel) {
+      var d = new Date(rel.published_at);
+      $('ver').textContent = '최신 버전 ' + String(rel.tag_name || '').replace(/^v/, '') + ' · ' + d.getFullYear() + '.' + (d.getMonth() + 1) + '.' + d.getDate();
+      var names = (rel.assets || []).map(function (a) { return a.name; });
+      if (names.indexOf('N-dir_Setup.exe') < 0) off('dl-win', 'dl-win-sub', '준비 중입니다');
+      if (names.indexOf('N-dir_mac.dmg') < 0) {
+        if (names.indexOf('N-dir_mac.zip') >= 0) { $('dl-mac').href = latest + 'N-dir_mac.zip'; $('dl-mac-sub').textContent = '압축 파일 (.zip) · 애플 실리콘(M1 이후)'; }
+        else off('dl-mac', 'dl-mac-sub', '준비 중입니다');
+      }
+      if (names.indexOf('N-dir_windows.zip') < 0) $('dl-zip').style.display = 'none';
+    })
+    .catch(function () { $('ver').textContent = '최신 버전은 아래 단추로 받을 수 있습니다'; });
+})();
+</script>
+</body>
+</html>

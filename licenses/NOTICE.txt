@@ -1,0 +1,27 @@
+N-dir 오픈소스 라이선스 고지 (Open Source Notices)
+
+N-dir 는 아래 오픈소스 소프트웨어를 사용합니다. 각 소프트웨어의 저작권은 해당 저작권자에게 있습니다.
+
+1. Qt 6 / Qt for Python (PySide6, Shiboken6)
+   Copyright (C) The Qt Company Ltd. and other contributors.
+   라이선스: GNU Lesser General Public License v3 (LGPL-3.0)
+   · 라이선스 전문은 이 폴더의 LGPL-3.0.txt 와 GPL-3.0.txt 에 있습니다.
+   · N-dir 는 Qt 와 PySide6 라이브러리를 수정하지 않고 그대로 불러 써서(동적 연결) 동작합니다.
+   · 해당 라이브러리 파일은 설치 폴더 안(_internal 폴더의 PySide6, shiboken6)에 따로 들어 있어,
+     사용자가 호환되는 다른 버전의 Qt/PySide6 라이브러리로 바꿔 넣어 쓸 수 있습니다.
+     이를 위한 수정과 그 수정의 디버깅을 위한 분석은 제한하지 않습니다.
+   · 소스 코드: https://code.qt.io/  ·  https://pypi.org/project/PySide6/  ·  https://www.qt.io/licensing/
+
+2. Python
+   Copyright (C) Python Software Foundation.
+   라이선스: Python Software Foundation License  ·  https://docs.python.org/3/license.html
+
+3. PyInstaller (실행 파일로 묶는 도구의 시작 프로그램)
+   Copyright (C) PyInstaller Development Team.
+   라이선스: GPL v2 or later, 묶은 프로그램의 배포를 허용하는 특별 예외 포함  ·  https://pyinstaller.org/en/stable/license.html
+
+4. pywin32 (윈도우판에서만 사용)
+   Copyright (C) Mark Hammond and contributors.
+   라이선스: Python Software Foundation License  ·  https://github.com/mhammond/pywin32
+
+N-dir 자체의 문의·오류 보고: ndir.supply@gmail.com
