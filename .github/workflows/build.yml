@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**', 'rust/**']
+    paths-ignore: ['**.md', 'docs/**', 'src/**', 'Cargo.*', '.github/workflows/rust.yml']
 
 jobs:
   build:
