@@ -6,7 +6,17 @@ on:
     paths: ['src/**', 'Cargo.*', '.github/workflows/rust.yml']
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            file: target/release/ndir.exe
+            name: N-dir-rust-test-windows
+          - os: macos-15-intel
+            file: target/release/ndir
+            name: N-dir-rust-test-mac-intel
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -15,6 +25,6 @@ jobs:
       - name: Upload result
         uses: actions/upload-artifact@v4
         with:
-          name: N-dir-rust-test-windows
-          path: target/release/ndir.exe
+          name: ${{ matrix.name }}
+          path: ${{ matrix.file }}
           if-no-files-found: error

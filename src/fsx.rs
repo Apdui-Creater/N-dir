@@ -103,15 +103,24 @@ pub fn sort(v: &mut [Entry], s: Sort) {
 }
 
 /// 필터: 빈칸·세미콜론으로 나눈 조건 중 하나라도 맞으면 통과. * 와 ? 사용 가능, 없으면 "들어 있으면" 맞음
+/// 필터: 빈칸·세미콜론으로 나눈 조건. 보통 조건은 하나라도 맞으면 통과, 앞에 - 나 ! 를 붙인 조건은 맞으면 제외.
+/// * 와 ? 를 쓸 수 있고, 없으면 "들어 있으면" 맞음. 예: "*.pdf;*.docx -초안"
 pub fn matches(name: &str, filter: &str) -> bool {
     let f = filter.trim();
     if f.is_empty() { return true; }
     let n = name.to_lowercase();
-    f.split(|c| c == ';' || c == ' ').filter(|p| !p.is_empty()).any(|p| {
-        let p = p.to_lowercase();
-        if p.contains('*') || p.contains('?') { glob(&p.chars().collect::<Vec<_>>(), &n.chars().collect::<Vec<_>>()) } else { n.contains(&p) }
-    })
+    let hit = |p: &str| { let p = p.to_lowercase(); if p.contains('*') || p.contains('?') { glob(&p.chars().collect::<Vec<_>>(), &n.chars().collect::<Vec<_>>()) } else { n.contains(&p) } };
+    let (mut any_inc, mut inc_hit) = (false, false);
+    for p in f.split(|c| c == ';' || c == ' ').filter(|p| !p.is_empty()) {
+        match p.strip_prefix('-').or_else(|| p.strip_prefix('!')) {
+            Some(x) if !x.is_empty() => { if hit(x) { return false; } }
+            _ => { any_inc = true; inc_hit |= hit(p); }
+        }
+    }
+    !any_inc || inc_hit
 }
+/// 프로그램이 잠깐 만드는 임시 파일 (엑셀·워드의 ~$…, .tmp, Thumbs.db, desktop.ini)
+pub fn is_temp(name: &str) -> bool { let n = name.to_lowercase(); n.starts_with("~$") || n.ends_with(".tmp") || n == "thumbs.db" || n == "desktop.ini" }
 fn glob(p: &[char], s: &[char]) -> bool {
     match p.first() {
         None => s.is_empty(),
@@ -150,6 +159,8 @@ mod tests {
     }
     #[test] fn filter() {
         assert!(matches("보고서.PDF", "*.pdf;*.docx")); assert!(matches("a.docx", "*.pdf *.docx")); assert!(!matches("a.xlsx", "*.pdf;*.docx"));
+        assert!(!matches("보고서_초안.pdf", "*.pdf -초안")); assert!(matches("보고서_최종.pdf", "*.pdf -초안")); assert!(!matches("a.tmp", "!*.tmp")); assert!(matches("a.txt", "-*.tmp"));
+        assert!(is_temp("~$보고서.xlsx") && is_temp("Thumbs.db") && !is_temp("a.txt"));
         assert!(matches("Term Sheet.xlsx", "term")); assert!(matches("x", "")); assert!(matches("a1.txt", "a?.txt"));
         assert_eq!(clean(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d")); assert_eq!(clean(Path::new(PC)), PathBuf::from(PC));
         assert_eq!(human(500), "500 B"); assert_eq!(human(1536), "1.5 KB");
