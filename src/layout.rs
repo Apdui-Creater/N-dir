@@ -240,6 +240,8 @@ impl Node {
         let old = std::mem::replace(self, Node::Pane(p));
         *self = if before { Node::Split { side, kids: vec![Node::Pane(p), old], fr: vec![1.0, 3.0] } } else { Node::Split { side, kids: vec![old, Node::Pane(p)], fr: vec![3.0, 1.0] } };
     }
+    /// 모든 창 크기를 고르게
+    pub fn equalize(&mut self) { if let Node::Split { kids, fr, .. } = self { fr.iter_mut().for_each(|f| *f = 1.0); kids.iter_mut().for_each(|k| k.equalize()); } }
     fn swap_ids(&mut self, a: PaneId, b: PaneId) {
         match self { Node::Pane(p) => { if *p == a { *p = b } else if *p == b { *p = a } } Node::Split { kids, .. } => kids.iter_mut().for_each(|k| k.swap_ids(a, b)) }
     }
