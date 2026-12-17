@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a23";
+const VERSION: &str = "3.0.0-a24";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -299,6 +299,8 @@ fn crisp_plus(p: &egui::Painter, c: Pos2, arm: f32, col: Color32) {
     m.add_colored_rect(px(cx, cy - a, cx + t, cy + t + a), col);
     p.add(egui::Shape::mesh(m));
 }
+/// 그 폴더가 있는 디스크의 여유 공간 (알 수 없으면 None)
+fn disk_free_of(_dir: &Path) -> Option<u64> { #[cfg(windows)] { return win::disk_free(_dir).map(|f| f.0); } #[cfg(not(windows))] { None } }
 /// 따로 떨어진 창: N-dir 창 밖으로 옮겨 둘 수 있음. 닫기 단추나 Esc 로 닫음
 fn subwin(ctx: &egui::Context, id: &str, title: &str, size: [f32; 2], open: &mut bool, add: impl FnOnce(&mut egui::Ui)) {
     let mut add = Some(add);
@@ -513,6 +515,7 @@ impl App {
             let again = |d: &OpDone| d.dest.clone().filter(|_| d.what == "복사" || d.what == "이동").map(|dest| (d.out.failed.iter().map(|f| f.0.clone()).chain(d.out.left.iter().cloned()).collect::<Vec<_>>(), dest, d.cut.is_some()));
             self.notice = Some(if d.out.cancelled {
                 Notice { text: format!("{} 취소됨 — {ok}개 완료, {}개는 그대로 남아 있습니다", d.what, left + ng), bad: true, retry: again(&d) }
+            } else if ng == 0 && !d.out.notes.is_empty() { Notice { text: format!("{ok}개 {} 완료 — 알림: {}{}", d.what, d.out.notes[0], if d.out.notes.len() > 1 { format!(" 외 {}건", d.out.notes.len() - 1) } else { String::new() }), bad: true, retry: None }
             } else if ng == 0 { Notice { text: format!("{ok}개 {} 완료", d.what), bad: false, retry: None } } else {
                 let why = &d.out.failed[0]; let name = why.0.file_name().unwrap_or_default().to_string_lossy();
                 Notice { text: format!("{} {ok}개 완료, {ng}개 실패 — {name}: {}{}", d.what, why.1, if ng > 1 { " 외" } else { "" }), bad: true, retry: again(&d) } });
@@ -595,8 +598,9 @@ impl App {
                     let ctl = Arc::new(ops::Ctl::default()); self.ctl = Some(ctl.clone());
                     std::thread::spawn(move || {
                         let mut out = ops::Outcome::default();
-                        if unzip { for z in v.iter().filter(|p| p.extension().map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip")) { match ops::zip_extract(z, &dir, &ctl) { Ok(m) => { out.done.push(z.clone()); out.made.push(m); } Err(e) => out.failed.push((z.clone(), e)) } } }
+                        if unzip { for z in v.iter().filter(|p| p.extension().map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip")) { match ops::zip_extract_free(z, &dir, &ctl, disk_free_of(&dir)) { Ok(m) => { out.done.push(z.clone()); out.made.push(m); } Err(e) => out.failed.push((z.clone(), e)) } } }
                         else { match ops::zip_make(&v, &dir, &ctl) { Ok(m) => { out.done = v.clone(); out.made.push(m); } Err(e) => out.failed.push((v[0].clone(), e)) } }
+                        if let Ok(mut n) = ctl.notes.lock() { out.notes.append(&mut n); }
                         let _ = tx.send(OpDone { cut: None, what: if unzip { "압축 풀기" } else { "압축" }, dest: Some(dir), out }); c2.request_repaint();
                     });
                 } }

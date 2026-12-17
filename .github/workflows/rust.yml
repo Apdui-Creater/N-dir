@@ -28,3 +28,5 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ matrix.file }}
           if-no-files-found: error
+      - name: Test
+        run: cargo test
