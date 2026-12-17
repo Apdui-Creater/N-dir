@@ -1,8 +1,15 @@
 //! 파일 작업: 복사·이동·삭제·이름 바꾸기·새 폴더. 덮어쓰지 않는다. 항목마다 성공/실패를 따로 돌려준다.
 use std::path::{Path, PathBuf};
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// 진행 상황과 취소 신호 (화면과 작업 스레드가 함께 봄)
+#[derive(Default)]
+pub struct Ctl { pub cancel: AtomicBool, pub done: AtomicUsize, pub total: AtomicUsize }
+
+/// left = 취소되어 손대지 않은 항목
 #[derive(Debug, Default)]
-pub struct Outcome { pub done: Vec<PathBuf>, pub made: Vec<PathBuf>, pub failed: Vec<(PathBuf, String)> }
+pub struct Outcome { pub done: Vec<PathBuf>, pub made: Vec<PathBuf>, pub failed: Vec<(PathBuf, String)>, pub left: Vec<PathBuf>, pub cancelled: bool }
 
 /// 같은 이름이 있으면 "이름 - 복사본", "이름 - 복사본 (2)" … 로 비켜 간 경로
 pub fn free_name(dir: &Path, name: &str, tag: &str) -> PathBuf {
@@ -17,32 +24,64 @@ pub fn free_name(dir: &Path, name: &str, tag: &str) -> PathBuf {
     unreachable!()
 }
 
-fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if src.is_dir() {
-        std::fs::create_dir(dst)?;
-        for e in std::fs::read_dir(src)? { let e = e?; copy_tree(&e.path(), &dst.join(e.file_name()))?; }
-        Ok(())
-    } else { std::fs::copy(src, dst).map(|_| ()) }
+fn stopped() -> std::io::Error { std::io::Error::new(std::io::ErrorKind::Interrupted, "취소됨") }
+
+/// 파일 하나 복사. 큰 파일은 조금씩 나눠 쓰면서 취소 신호를 확인하고, 취소되면 쓰다 만 파일을 지움
+fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let md = std::fs::metadata(src)?;
+    if md.len() < 16 * 1024 * 1024 { return std::fs::copy(src, dst).map(|_| ()); }
+    let (mut i, mut o) = (std::fs::File::open(src)?, std::fs::File::create(dst)?);
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        if ctl.cancel.load(Ordering::Relaxed) { drop(o); let _ = std::fs::remove_file(dst); return Err(stopped()); }
+        let n = i.read(&mut buf)?;
+        if n == 0 { break; }
+        o.write_all(&buf[..n])?;
+    }
+    if let Ok(t) = md.modified() { let _ = o.set_modified(t); }
+    Ok(())
 }
 
+fn copy_tree(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
+    if ctl.cancel.load(Ordering::Relaxed) { return Err(stopped()); }
+    if src.is_dir() {
+        std::fs::create_dir(dst)?;
+        for e in std::fs::read_dir(src)? { let e = e?; copy_tree(&e.path(), &dst.join(e.file_name()), ctl)?; }
+        Ok(())
+    } else { copy_file(src, dst, ctl) }
+}
+fn remove_any(p: &Path) { let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; }
+
 /// srcs 를 dest 폴더에 복사(cut 이면 이동). 이동할 곳에 같은 이름이 있으면 그 항목은 실패로 남긴다(덮어쓰지 않음)
-pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool) -> Outcome {
+pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &Ctl) -> Outcome {
     let mut o = Outcome::default();
-    for s in srcs {
+    ctl.total.store(srcs.len(), Ordering::Relaxed);
+    for (i, s) in srcs.iter().enumerate() {
+        if ctl.cancel.load(Ordering::Relaxed) { o.cancelled = true; o.left.extend_from_slice(&srcs[i..]); break; }
+        ctl.done.store(i, Ordering::Relaxed);
         let Some(name) = s.file_name().map(|n| n.to_string_lossy().into_owned()) else { o.failed.push((s.clone(), "이름을 알 수 없음".into())); continue };
         if !s.exists() { o.failed.push((s.clone(), "원본이 없음".into())); continue; }
         if dest.starts_with(s) { o.failed.push((s.clone(), "자기 자신 안으로는 넣을 수 없음".into())); continue; }
         let r = if cut {
             if s.parent() == Some(dest) { o.done.push(s.clone()); continue; } // 같은 자리: 할 일 없음
             let to = dest.join(&name);
-            if to.exists() { Err("같은 이름이 이미 있음".to_string()) }
-            else { std::fs::rename(s, &to).or_else(|_| copy_tree(s, &to).and_then(|_| if s.is_dir() { std::fs::remove_dir_all(s) } else { std::fs::remove_file(s) })).map(|_| to).map_err(|e| e.to_string()) }
+            if to.exists() { Err(std::io::Error::other("같은 이름이 이미 있음")) }
+            else {
+                // 같은 드라이브면 이름만 바꿔 옮기고, 다른 드라이브면 복사한 뒤 원본을 지움. 복사가 끝나기 전에는 원본을 건드리지 않음
+                std::fs::rename(s, &to).or_else(|_| copy_tree(s, &to, ctl).map_err(|e| { remove_any(&to); e }).and_then(|_| if s.is_dir() { std::fs::remove_dir_all(s) } else { std::fs::remove_file(s) })).map(|_| to)
+            }
         } else {
             let to = free_name(dest, &name, " - 복사본");
-            copy_tree(s, &to).map(|_| to).map_err(|e| e.to_string())
+            copy_tree(s, &to, ctl).map_err(|e| { remove_any(&to); e }).map(|_| to)
         };
-        match r { Ok(to) => { o.done.push(s.clone()); o.made.push(to); } Err(e) => o.failed.push((s.clone(), e)) }
+        match r {
+            Ok(to) => { o.done.push(s.clone()); o.made.push(to); }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => { o.cancelled = true; o.left.extend_from_slice(&srcs[i..]); break; }
+            Err(e) => o.failed.push((s.clone(), e.to_string())),
+        }
     }
+    ctl.done.store(srcs.len() - o.left.len(), Ordering::Relaxed);
     o
 }
 
@@ -73,23 +112,26 @@ mod tests {
     #[test] fn copy_never_overwrites() {
         let d = tmp("copy"); let (a, b) = (d.join("a"), d.join("b")); std::fs::create_dir_all(a.join("sub")).unwrap(); std::fs::create_dir(&b).unwrap();
         std::fs::write(a.join("x.txt"), "1").unwrap(); std::fs::write(a.join("sub/y.txt"), "2").unwrap(); std::fs::write(b.join("x.txt"), "old").unwrap();
-        let o = transfer(&[a.join("x.txt"), a.join("sub")], &b, false);
+        let o = transfer(&[a.join("x.txt"), a.join("sub")], &b, false, &Ctl::default());
         assert_eq!((o.done.len(), o.failed.len()), (2, 0));
         assert_eq!(std::fs::read_to_string(b.join("x.txt")).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(b.join("x - 복사본.txt")).unwrap(), "1");
         assert!(b.join("sub/y.txt").exists());
-        transfer(&[a.join("x.txt")], &b, false); assert!(b.join("x - 복사본 (2).txt").exists());
-        transfer(&[a.join("x.txt")], &a, false); assert!(a.join("x - 복사본.txt").exists());
+        transfer(&[a.join("x.txt")], &b, false, &Ctl::default()); assert!(b.join("x - 복사본 (2).txt").exists());
+        transfer(&[a.join("x.txt")], &a, false, &Ctl::default()); assert!(a.join("x - 복사본.txt").exists());
     }
     #[test] fn move_reports_each_item() {
         let d = tmp("move"); let (a, b) = (d.join("a"), d.join("b")); std::fs::create_dir(&a).unwrap(); std::fs::create_dir(&b).unwrap();
         for n in ["1.txt", "2.txt", "3.txt"] { std::fs::write(a.join(n), n).unwrap(); }
         std::fs::write(b.join("2.txt"), "keep").unwrap();
-        let o = transfer(&[a.join("1.txt"), a.join("2.txt"), a.join("3.txt"), a.join("없음.txt")], &b, true);
+        let o = transfer(&[a.join("1.txt"), a.join("2.txt"), a.join("3.txt"), a.join("없음.txt")], &b, true, &Ctl::default());
         assert_eq!(o.done, vec![a.join("1.txt"), a.join("3.txt")]);
         assert_eq!(o.failed.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), vec![a.join("2.txt"), a.join("없음.txt")]);
         assert!(a.join("2.txt").exists() && std::fs::read_to_string(b.join("2.txt")).unwrap() == "keep", "실패한 것은 원래 자리에 그대로");
-        assert!(transfer(&[a.clone()], &a.join("in"), true).failed.len() == 1);
+        assert!(transfer(&[a.clone()], &a.join("in"), true, &Ctl::default()).failed.len() == 1);
+        let ctl = Ctl::default(); ctl.cancel.store(true, Ordering::Relaxed);
+        let o = transfer(&[a.join("2.txt")], &d, true, &ctl);
+        assert!(o.cancelled && o.left == vec![a.join("2.txt")] && o.done.is_empty() && a.join("2.txt").exists(), "취소하면 남은 것은 그대로");
     }
     #[test] fn rename_and_new_folder() {
         let d = tmp("ren"); std::fs::write(d.join("a.txt"), "").unwrap(); std::fs::write(d.join("b.txt"), "").unwrap();
