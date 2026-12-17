@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a22";
+const VERSION: &str = "3.0.0-a23";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -272,24 +272,20 @@ fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
     if resp.clicked() || entered { ui.close(); }
     resp.clicked() || entered
 }
-/// 손가락을 편 손 모양 커서. Windows 에는 이 모양의 기본 커서가 없어 화살표를 숨기고 직접 그림 (X 테두리, . 흰 바탕)
-const HAND: [&str; 16] = [
-    "       XX       ", "   XX X..XXX    ", "  X..XX..X..X   ", "  X..XX..X..X X ", "   X..X..X..XX.X", "   X..X..X..X..X", " XX X.......X..X", "X..XX..........X",
-    "X...X.........X ", " X............X ", "  X...........X ", "  X..........X  ", "   X.........X  ", "    X.......X   ", "     X......X   ", "     X......X   ",
-];
+/// 손가락을 편 손 모양 커서. Windows 에는 이 모양의 기본 커서가 없어 화살표를 숨기고 매끄럽게 그린 그림(64x64)을 마우스 자리에 그림
 fn hand_cursor(ctx: &egui::Context) {
     let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
     ctx.set_cursor_icon(egui::CursorIcon::None);
+    let id = egui::Id::new("hand-cursor-tex");
+    let tex: egui::TextureHandle = match ctx.data(|d| d.get_temp(id)) {
+        Some(t) => t,
+        None => { let t = ctx.load_texture("hand", egui::ColorImage::from_rgba_unmultiplied([64, 64], include_bytes!("hand64.rgba")), egui::TextureOptions::LINEAR); ctx.data_mut(|d| d.insert_temp(id, t.clone())); t }
+    };
+    let k = ctx.pixels_per_point();
+    let sz = (24.0 * k).round() / k;
+    let o = Pos2::new(((pos.x - sz / 2.0) * k).round() / k, ((pos.y - sz / 2.0) * k).round() / k);
     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("panedrag")));
-    let u = (1.25 * ctx.pixels_per_point()).round().max(1.0) / ctx.pixels_per_point(); // 한 칸 = 화면 점 정수 개 (또렷하게)
-    let o = Pos2::new(((pos.x - 8.0 * u) * ctx.pixels_per_point()).round() / ctx.pixels_per_point(), ((pos.y - 8.0 * u) * ctx.pixels_per_point()).round() / ctx.pixels_per_point());
-    // 작은 네모는 가장자리 흐림 처리 때문에 거의 안 보이므로, 흐림 없는 삼각형 묶음으로 한 번에 그림
-    let mut mesh = egui::Mesh::default();
-    for (y, row) in HAND.iter().enumerate() { for (x, c) in row.chars().enumerate() {
-        let col = match c { 'X' => Color32::BLACK, '.' => Color32::WHITE, _ => continue };
-        mesh.add_colored_rect(Rect::from_min_size(o + vec2(x as f32 * u, y as f32 * u), vec2(u, u)), col);
-    } }
-    lp.add(egui::Shape::mesh(mesh));
+    lp.image(tex.id(), Rect::from_min_size(o, vec2(sz, sz)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
 }
 /// 화면 점에 딱 맞춘 + 표시: 창 위치가 소수점 자리에 걸려도 가로·세로 획이 늘 같은 굵기, 정가운데에서 만남
 fn crisp_plus(p: &egui::Painter, c: Pos2, arm: f32, col: Color32) {
