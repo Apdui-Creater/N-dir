@@ -39,7 +39,9 @@ pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
         let md = match std::fs::metadata(e.path()).or_else(|_| e.metadata()) { Ok(m) => m, Err(_) => continue };
         let dir = md.is_dir();
         let ext = if dir { String::new() } else { Path::new(&name).extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default() };
-        v.push(Entry { hidden: is_hidden(&name, &md), path: e.path(), dir, size: if dir { 0 } else { md.len() }, mtime: md.modified().ok(), ext, name });
+        // 숨김 여부는 '항목 자신'의 속성으로 판단 (C:\\Documents and Settings 같은 숨은 연결 폴더는 따라가면 숨김이 아닌 것처럼 보임)
+        let own = e.metadata().unwrap_or_else(|_| md.clone());
+        v.push(Entry { hidden: is_hidden(&name, &own), path: e.path(), dir, size: if dir { 0 } else { md.len() }, mtime: md.modified().ok(), ext, name });
     }
     Ok(v)
 }

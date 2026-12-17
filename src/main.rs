@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a10";
+const VERSION: &str = "3.0.0-a11";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -103,7 +103,7 @@ enum Act { DupTab(PaneId, usize), CloseOthers(PaneId, usize), ViewOpt(u8), Filte
 #[derive(Serialize, Deserialize)]
 struct SavedPane { id: PaneId, cur: usize, tabs: Vec<(PathBuf, Sort)>, #[serde(default)] colw: Option<[f32; 3]>, #[serde(default)] filter: String }
 #[derive(Serialize, Deserialize)]
-struct Saved { tree: Node, hidden: Vec<PaneId>, active: PaneId, panes: Vec<SavedPane>, #[serde(default)] show_hidden: bool, #[serde(default)] favorites: Vec<PathBuf>, #[serde(default)] show_tree: bool, #[serde(default)] zoom: Option<f32>, #[serde(default)] ext_colors: Option<HashMap<String, String>>, #[serde(default)] use_colors: Option<bool>, #[serde(default)] keep_dirs: bool, #[serde(default)] hide_temp: bool, #[serde(default)] filters: Vec<String> }
+struct Saved { tree: Node, hidden: Vec<PaneId>, active: PaneId, panes: Vec<SavedPane>, #[serde(default)] show_hidden: bool, #[serde(default)] favorites: Vec<PathBuf>, #[serde(default)] show_tree: bool, #[serde(default)] zoom: Option<f32>, #[serde(default)] ext_colors: Option<HashMap<String, String>>, #[serde(default)] use_colors: Option<bool>, #[serde(default)] keep_dirs: bool, #[serde(default)] hide_temp: bool, #[serde(default)] filters: Vec<String>, #[serde(default)] tree_w: Option<f32> }
 
 struct App {
     tree: Node,
@@ -122,6 +122,7 @@ struct App {
     icons: Icons,
     favorites: Vec<PathBuf>,
     show_tree: bool,
+    tree_w: f32,
     tree_open: BTreeSet<PathBuf>,
     tree_kids: HashMap<PathBuf, Vec<(String, PathBuf)>>,
     tree_wait: BTreeSet<PathBuf>,
@@ -218,7 +219,7 @@ impl App {
         let (tree_tx, tree_rx) = channel();
         let (size_tx, size_rx) = channel();
         let (pv_tx, pv_rx) = channel();
-        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, preview: false, pv_ready: None, pv: None, pv_tx, pv_rx, layouts: vec![], name_input: None, batch: None, keep_dirs: false, hide_temp: false, filters: vec![], sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
+        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_w: 220.0, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, preview: false, pv_ready: None, pv: None, pv_tx, pv_rx, layouts: vec![], name_input: None, batch: None, keep_dirs: false, hide_temp: false, filters: vec![], sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
         if !a.load() {
             a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
             let ids: Vec<PaneId> = start_dirs().into_iter().map(|d| a.new_pane(vec![(d, Sort::default())], 0)).collect();
@@ -252,7 +253,7 @@ impl App {
         self.favorites = s.favorites.clone(); self.show_tree = s.show_tree; self.zoom = s.zoom.unwrap_or(1.0);
         if let Some(c) = s.ext_colors.clone() { self.ext_colors = c; }
         self.use_colors = s.use_colors.unwrap_or(true);
-        self.keep_dirs = s.keep_dirs; self.hide_temp = s.hide_temp; self.filters = s.filters.clone();
+        self.keep_dirs = s.keep_dirs; self.hide_temp = s.hide_temp; self.filters = s.filters.clone(); self.tree_w = s.tree_w.unwrap_or(220.0);
         self.set_layout(s)
     }
     /// 저장된 배치(창 나무와 창마다의 탭)를 지금 화면에 적용. 창은 새로 만들고, 이전 창들은 되돌리기를 위해 남겨 둠
@@ -272,7 +273,7 @@ impl App {
     fn snapshot(&self) -> Saved {
         let mut ids = self.tree.pane_list(); ids.extend(&self.hidden);
         let panes = ids.iter().filter_map(|id| self.panes.get(id).map(|p| SavedPane { id: *id, cur: p.cur, tabs: p.tabs.iter().map(|t| (t.path.clone(), t.sort)).collect(), colw: Some(p.colw), filter: p.filter.clone() })).collect();
-        Saved { tree: self.tree.clone(), hidden: self.hidden.clone(), active: self.active, panes, show_hidden: self.show_hidden, favorites: self.favorites.clone(), show_tree: self.show_tree, zoom: Some(self.zoom), ext_colors: Some(self.ext_colors.clone()), use_colors: Some(self.use_colors), keep_dirs: self.keep_dirs, hide_temp: self.hide_temp, filters: self.filters.clone() }
+        Saved { tree: self.tree.clone(), hidden: self.hidden.clone(), active: self.active, panes, show_hidden: self.show_hidden, favorites: self.favorites.clone(), show_tree: self.show_tree, zoom: Some(self.zoom), ext_colors: Some(self.ext_colors.clone()), use_colors: Some(self.use_colors), keep_dirs: self.keep_dirs, hide_temp: self.hide_temp, filters: self.filters.clone(), tree_w: Some(self.tree_w) }
     }
     fn scan_layouts(&mut self) { let mut v: Vec<PathBuf> = std::fs::read_dir(layout_dir()).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "ndir")).collect()).unwrap_or_default(); v.sort_by(|a, b| fsx::natural(&a.to_string_lossy(), &b.to_string_lossy())); self.layouts = v; }
     fn load_layout_file(&mut self, p: &Path) {
@@ -620,11 +621,11 @@ impl App {
                 if i.consume_key(ctrl, Key::A) { acts.push(Act::SelectAll); }
                 if i.consume_key(Modifiers::NONE, Key::Delete) { acts.push(Act::Delete); }
                 if i.consume_key(Modifiers::NONE, Key::F2) { acts.push(Act::StartRename); }
+                if i.consume_key(Modifiers::ALT, Key::Enter) { acts.push(Act::Props); }
                 if i.consume_key(Modifiers::NONE, Key::Enter) { acts.push(Act::OpenSel); }
                 // 복사·잘라내기·붙여넣기는 운영체제가 따로 이벤트로 알려 준다
                 let mut ev = vec![];
                 i.events.retain(|e| match e { egui::Event::Copy => { ev.push(Act::Copy(false)); false } egui::Event::Cut => { ev.push(Act::Copy(true)); false } egui::Event::Paste(_) | egui::Event::PasteImage(_) => { if cfg!(not(windows)) { ev.push(Act::Paste); } false } _ => true });
-                if i.consume_key(Modifiers::ALT, Key::Enter) { ev.push(Act::Props); }
                 acts.extend(ev);
             }
         });
@@ -990,7 +991,14 @@ impl eframe::App for App {
 
         // 배치 계산
         let outer = Rect::from_min_max(Pos2::new(full.min.x, top.max.y), full.max).shrink(3.0);
-        let tree_w = if self.show_tree { (outer.width() * 0.3).min(220.0) } else { 0.0 };
+        let tree_w = if self.show_tree { self.tree_w.clamp(100.0, (outer.width() * 0.6).max(100.0)) } else { 0.0 };
+        if self.show_tree { // 트리와 창 사이 경계를 끌어 너비 조절
+            let gr = Rect::from_min_size(Pos2::new(outer.min.x + tree_w, outer.min.y), vec2(4.0, outer.height()));
+            let g = ui.interact(gr.expand2(vec2(1.5, 0.0)), ui.scope_id().with("treew"), Sense::drag());
+            if g.hovered() || g.dragged() { ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal); ui.painter().rect_filled(gr, 0.0, GREEN.gamma_multiply(0.55)); }
+            if g.dragged() { if let Some(pp) = g.interact_pointer_pos() { self.tree_w = (pp.x - outer.min.x - 2.0).clamp(100.0, (outer.width() * 0.6).max(100.0)); } }
+            if g.double_clicked() { self.tree_w = 220.0; }
+        }
         let pv_w = if self.preview { (outer.width() * 0.3).min(340.0) } else { 0.0 };
         let area = Rect::from_min_max(outer.min + vec2(if self.show_tree { tree_w + 4.0 } else { 0.0 }, 0.0), outer.max - vec2(15.0 + if self.preview { pv_w + 4.0 } else { 0.0 }, 15.0));
         if self.preview { self.preview_ui(ui, Rect::from_min_max(Pos2::new(outer.max.x - pv_w, outer.min.y), outer.max)); }
@@ -1255,13 +1263,15 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
 
     // 3) 못 연 경로 안내: 원래 위치는 그대로 두고 알림
     if let Some((bad, why)) = pane.err.clone() {
-        let er = row(26.0);
+        let er = row(44.0);
         p.rect_filled(er, 0.0, Color32::from_rgb(255, 236, 200));
-        let mut e = ui.new_child(UiBuilder::new().max_rect(er.shrink2(vec2(6.0, 1.0))).layout(Layout::right_to_left(Align::Center)).id_salt((pid, "err")));
-        if e.small_button("닫기").clicked() { acts.push(Act::ClearErr(pid)); }
-        if let Some(up) = bad.parent() { if e.small_button("상위 폴더 열기").clicked() { acts.push(Act::Nav(pid, up.to_path_buf())); } }
+        let msg = format!("열지 못했습니다: {}  ({why})", bad.display());
+        let mut m = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(er.min + vec2(6.0, 1.0), vec2(er.width() - 12.0, 21.0))).layout(Layout::left_to_right(Align::Center)).id_salt((pid, "errmsg")));
+        m.add(egui::Label::new(egui::RichText::new(&msg).color(Color32::from_rgb(150, 60, 0))).truncate()).on_hover_text(&msg);
+        let mut e = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(er.min + vec2(6.0, 22.0), vec2(er.width() - 12.0, 21.0))).layout(Layout::left_to_right(Align::Center)).id_salt((pid, "err")));
         if e.small_button("다시 시도").clicked() { acts.push(Act::Nav(pid, bad.clone())); }
-        e.with_layout(Layout::left_to_right(Align::Center), |e| { e.add(egui::Label::new(egui::RichText::new(format!("열지 못했습니다: {}  ({why})", bad.display())).color(Color32::from_rgb(150, 60, 0))).truncate()); });
+        if let Some(up) = bad.parent() { if e.small_button("상위 폴더 열기").clicked() { acts.push(Act::Nav(pid, up.to_path_buf())); } }
+        if e.small_button("닫기").clicked() { acts.push(Act::ClearErr(pid)); }
     }
 
     // 4) 목록 (맨 아래 상태줄 자리를 먼저 뺌)
