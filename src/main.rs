@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a14";
+const VERSION: &str = "3.0.0-a15";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -1346,23 +1346,27 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     let (path, can_back, can_fwd, busy) = { let t = pane.tab(); (t.path.clone(), t.hpos > 0, t.hpos + 1 < t.hist.len(), t.pending.is_some()) };
     let mut h = ui.new_child(UiBuilder::new().max_rect(head.shrink2(vec2(3.0, 1.0))).layout(Layout::left_to_right(Align::Center)).id_salt((pid, "head")));
     h.spacing_mut().item_spacing.x = 1.0;
-    let wide = head.width() >= 250.0; // 좁으면 덜 쓰는 단추부터 숨김
+    // 창이 좁아지면 주소 칸이 먼저 줄어들고, 아이콘은 끝까지 남김. 아주 좁을 때만 덜 쓰는 것부터 하나씩 숨김
+    let hw = head.width();
+    let (show_fwd, show_sort, show_pc, show_add, show_addr) = (hw >= 196.0, hw >= 176.0, hw >= 156.0, hw >= 136.0, hw >= 122.0);
     let grip = icon(&mut h, Ic::Grip, "끌어서 이 창을 다른 자리로 옮기기 (되돌리기 Ctrl+Z)", Sense::drag());
     if grip.hovered() || grip.dragged() { h.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
     if grip.drag_started() { acts.push(Act::DragPane(pid)); }
     let nav = |h: &mut egui::Ui, k: Ic, tip: &str, on: bool| -> bool { h.add_enabled_ui(on, |h| icon(h, k, tip, Sense::click()).clicked()).inner };
     if nav(&mut h, Ic::Back, "뒤로 (Alt+←)", can_back) { acts.push(Act::Back(pid)); }
-    if wide && nav(&mut h, Ic::Fwd, "앞으로 (Alt+→)", can_fwd) { acts.push(Act::Fwd(pid)); }
+    if show_fwd && nav(&mut h, Ic::Fwd, "앞으로 (Alt+→)", can_fwd) { acts.push(Act::Fwd(pid)); }
     if nav(&mut h, Ic::UpDir, "위 폴더 (Alt+↑)", path != Path::new(fsx::PC)) { acts.push(Act::Up(pid)); }
     h.with_layout(Layout::right_to_left(Align::Center), |h| {
         if icon(h, Ic::Close, "이 탐색창 닫기", Sense::click()).clicked() { acts.push(Act::ClosePane(pid)); }
-        if wide {
+        if show_add {
             let add = icon(h, Ic::AddPane, "창 추가 — 이 창의 어느 쪽에 붙일지 고르기", Sense::click());
             egui::Popup::menu(&add).show(|ui| {
                 for (label, side, before) in [("오른쪽에 새 창", true, false), ("아래에 새 창", false, false), ("왼쪽에 새 창", true, true), ("위에 새 창", false, true)] {
                     if ui.button(label).clicked() { acts.push(if before { Act::SplitBefore(pid, side) } else { Act::Split(pid, side) }); ui.close(); }
                 }
             });
+            }
+        if show_sort {
             let so = icon(h, Ic::SortIc, "정렬 방법 고르기", Sense::click());
             let cur = pane.tab().sort;
             egui::Popup::menu(&so).show(|ui| {
@@ -1373,13 +1377,15 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
                 ui.separator();
                 if ui.button(format!("{} 폴더를 맨 위에 모으기", if !cur.mix { "✔" } else { "   " })).clicked() { acts.push(Act::SortSet(pid, Sort { mix: !cur.mix, ..cur })); ui.close(); }
             });
-            if icon(h, Ic::Pc, "내 PC (드라이브 목록)", Sense::click()).clicked() { acts.push(Act::Nav(pid, PathBuf::from(fsx::PC))); }
         }
+        if show_pc && icon(h, Ic::Pc, "내 PC (드라이브 목록)", Sense::click()).clicked() { acts.push(Act::Nav(pid, PathBuf::from(fsx::PC))); }
+        if show_addr {
         if !pane.addr_edit { pane.addr = path.to_string_lossy().into_owned(); }
         let r = h.add(egui::TextEdit::singleline(&mut pane.addr).desired_width(f32::INFINITY).font(FontId::proportional(FONT)));
         if *focus == Some((pid, 1)) { r.request_focus(); *focus = None; }
         pane.addr_edit = r.has_focus();
         if r.lost_focus() && h.input(|i| i.key_pressed(Key::Enter)) { acts.push(Act::Nav(pid, PathBuf::from(pane.addr.trim().trim_matches('"')))); }
+        }
     });
 
     // 2) 탭줄: 많아지면 긴 탭부터 폭을 줄여 전부 보이게
