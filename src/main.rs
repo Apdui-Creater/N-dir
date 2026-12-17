@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-const VERSION: &str = "3.0.0-a2";
+const VERSION: &str = "3.0.0-a3";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
 const ORANGE: Color32 = Color32::from_rgb(240, 140, 0);
@@ -397,7 +397,7 @@ impl eframe::App for App {
             let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
             let d = pos.and_then(|p| layout::drop_at(&rects, ar, src, p.x, p.y));
             if down {
-                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 if let Some(d) = d {
                     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
                     let r = to_rect(layout::drop_rect(&rects, ar, d));
@@ -497,7 +497,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     h.spacing_mut().item_spacing.x = 1.0;
     let wide = head.width() >= 250.0; // 좁으면 덜 쓰는 단추부터 숨김
     let grip = icon(&mut h, Ic::Grip, "끌어서 이 창을 다른 자리로 옮기기 (되돌리기 Ctrl+Z)", Sense::drag());
-    if grip.hovered() || grip.dragged() { h.ctx().set_cursor_icon(egui::CursorIcon::Grab); }
+    if grip.hovered() || grip.dragged() { h.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
     if grip.drag_started() { acts.push(Act::DragPane(pid)); }
     if small_btn(&mut h, "←", "뒤로 (Alt+←)", can_back) { acts.push(Act::Back(pid)); }
     if wide && small_btn(&mut h, "→", "앞으로 (Alt+→)", can_fwd) { acts.push(Act::Fwd(pid)); }
