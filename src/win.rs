@@ -13,10 +13,10 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> { s.encode_wide().chain(Some(0)).collec
 
 /// 탐색기가 보여 주는 작은 아이콘을 (가로, 세로, RGBA) 로 돌려줌.
 /// by_name 이면 파일을 열어 보지 않고 확장자·종류만으로 정함(빠름, 네트워크 드라이브에서도 안전)
-pub fn icon_rgba(target: &Path, by_name: bool, dir: bool) -> Option<(usize, usize, Vec<u8>)> {
+pub fn icon_rgba(target: &Path, by_name: bool, dir: bool, large: bool) -> Option<(usize, usize, Vec<u8>)> {
     unsafe {
         let mut info: SHFILEINFOW = zeroed();
-        let mut flags = SHGFI_ICON | SHGFI_SMALLICON;
+        let mut flags = if large { SHGFI_ICON } else { SHGFI_ICON | SHGFI_SMALLICON };
         if by_name { flags |= SHGFI_USEFILEATTRIBUTES; }
         let attr = if dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
         let w = wide(target.as_os_str());
@@ -225,4 +225,70 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     unsafe { let w = wide(root.as_os_str()); let (mut free, mut total) = (0u64, 0u64); if GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, null_mut()) == 0 { None } else { Some((free, total)) } }
+}
+
+// ---------------------------------------------------------------- 클립보드의 글·그림, PDF 미리보기
+/// 클립보드의 글자
+pub fn clip_text() -> Option<String> {
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 { return None; }
+        let h = GetClipboardData(CF_UNICODETEXT);
+        let mut out = None;
+        if !h.is_null() { let p = GlobalLock(h as _) as *const u16; if !p.is_null() { let mut n = 0; while *p.add(n) != 0 { n += 1; } out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n))); GlobalUnlock(h as _); } }
+        CloseClipboard();
+        out.filter(|s| !s.trim().is_empty())
+    }
+}
+/// 클립보드의 그림 (가로, 세로, RGBA). 화면 캡처처럼 압축되지 않은 24·32비트 그림만
+pub fn clip_image() -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 { return None; }
+        let h = GetClipboardData(8); // CF_DIB
+        let mut out = None;
+        if !h.is_null() {
+            let size = windows_sys::Win32::System::Memory::GlobalSize(h as _);
+            let p = GlobalLock(h as _) as *const u8;
+            if !p.is_null() && size >= 40 {
+                let d = std::slice::from_raw_parts(p, size);
+                let rd = |o: usize| i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+                let (hdr, w, hgt, bpp, comp) = (rd(0) as usize, rd(4), rd(8), u16::from_le_bytes([d[14], d[15]]), rd(16));
+                let (w, top_down, hh) = (w.max(0) as usize, hgt < 0, hgt.unsigned_abs() as usize);
+                let off = hdr + if comp == 3 && hdr == 40 { 12 } else { 0 };
+                let stride = ((w * bpp as usize + 31) / 32) * 4;
+                if (bpp == 32 || bpp == 24) && (comp == 0 || comp == 3) && w > 0 && hh > 0 && d.len() >= off + stride * hh {
+                    let mut px = vec![0u8; w * hh * 4];
+                    let mut any_alpha = false;
+                    for y in 0..hh { let src = off + (if top_down { y } else { hh - 1 - y }) * stride; for x in 0..w { let s = src + x * (bpp as usize / 8); let o = (y * w + x) * 4; px[o] = d[s + 2]; px[o + 1] = d[s + 1]; px[o + 2] = d[s]; px[o + 3] = if bpp == 32 { any_alpha |= d[s + 3] != 0; d[s + 3] } else { 255 }; } }
+                    if !any_alpha { for c in px.chunks_exact_mut(4) { c[3] = 255; } }
+                    out = Some((w as u32, hh as u32, px));
+                }
+                GlobalUnlock(h as _);
+            }
+        }
+        CloseClipboard();
+        out
+    }
+}
+
+/// PDF 첫 쪽을 그림(PNG 바이트)으로. Windows 에 들어 있는 PDF 기능을 씀
+pub fn pdf_first_page(path: &Path) -> Result<Vec<u8>, String> {
+    use windows::core::HSTRING;
+    use windows::Data::Pdf::PdfDocument;
+    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+    use windows::Storage::StorageFile;
+    let run = || -> windows::core::Result<Vec<u8>> {
+        unsafe { let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED); }
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
+        let doc = PdfDocument::LoadFromFileAsync(&file)?.join()?;
+        let page = doc.GetPage(0)?;
+        let stream = InMemoryRandomAccessStream::new()?;
+        page.RenderToStreamAsync(&stream)?.join()?;
+        let size = stream.Size()? as u32;
+        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+        reader.LoadAsync(size)?.join()?;
+        let mut buf = vec![0u8; size as usize];
+        reader.ReadBytes(&mut buf)?;
+        Ok(buf)
+    };
+    run().map_err(|e| e.message().to_string())
 }

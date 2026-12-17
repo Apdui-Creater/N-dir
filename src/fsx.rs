@@ -15,6 +15,46 @@ pub fn clean(p: &Path) -> PathBuf {
     if out.as_os_str().is_empty() { p.to_path_buf() } else { out }
 }
 
+/// 경로가 ZIP 파일 자체이거나 그 안쪽이면 (ZIP 파일, 안쪽 경로)
+pub fn split_zip(p: &Path) -> Option<(PathBuf, String)> {
+    let mut cur = p;
+    loop {
+        if cur.extension().map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip") && cur.is_file() {
+            let inner = p.strip_prefix(cur).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+            return Some((cur.to_path_buf(), inner));
+        }
+        cur = cur.parent()?;
+    }
+}
+/// ZIP 안의 한 폴더 목록 (읽기 전용)
+fn scan_zip(zf: &Path, inner: &str, shown_as: &Path) -> Result<Vec<Entry>, String> {
+    let mut za = zip::ZipArchive::new(std::fs::File::open(zf).map_err(|e| e.to_string())?).map_err(|e| format!("ZIP 을 읽지 못함: {e}"))?;
+    let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
+    let mut seen: std::collections::BTreeMap<String, Entry> = Default::default();
+    for i in 0..za.len() {
+        let Ok(f) = za.by_index_raw(i) else { continue };
+        let Some(full) = f.enclosed_name().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")) else { continue };
+        let Some(rest) = full.strip_prefix(&prefix) else { continue };
+        if rest.is_empty() { continue; }
+        let (name, deeper) = match rest.split_once('/') { Some((n, more)) => (n.to_string(), !more.is_empty() || f.is_dir()), None => (rest.to_string(), false) };
+        let dir = deeper || f.is_dir();
+        let ext = if dir { String::new() } else { Path::new(&name).extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default() };
+        seen.entry(name.clone()).or_insert(Entry { path: shown_as.join(&name), dir, size: if dir { 0 } else { f.size() }, mtime: None, ext, hidden: false, name });
+    }
+    Ok(seen.into_values().collect())
+}
+/// ZIP 안의 파일 하나를 임시 폴더에 풀어 그 경로를 돌려줌 (열어 보기용)
+pub fn zip_extract_one(p: &Path) -> Result<PathBuf, String> {
+    let (zf, inner) = split_zip(p).ok_or("ZIP 안의 파일이 아님")?;
+    let mut za = zip::ZipArchive::new(std::fs::File::open(&zf).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut f = za.by_name(&inner).map_err(|e| e.to_string())?;
+    let dir = std::env::temp_dir().join("N-dir_zip"); std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = dir.join(p.file_name().unwrap_or_default());
+    let mut o = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+    std::io::copy(&mut f, &mut o).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// 드라이브 목록을 보여 주는 가상 폴더
 pub const PC: &str = "내 PC";
 
@@ -32,6 +72,7 @@ fn drives() -> Vec<Entry> {
 
 pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
     if dir == Path::new(PC) { return Ok(drives()); }
+    if let Some((zf, inner)) = split_zip(dir) { return scan_zip(&zf, &inner, dir); }
     let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     let mut v = Vec::new();
     for e in rd.flatten() {
@@ -165,6 +206,12 @@ mod tests {
         assert!(is_temp("~$보고서.xlsx") && is_temp("Thumbs.db") && !is_temp("a.txt"));
         assert!(matches("Term Sheet.xlsx", "term")); assert!(matches("x", "")); assert!(matches("a1.txt", "a?.txt"));
         assert_eq!(clean(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d")); assert_eq!(clean(Path::new(PC)), PathBuf::from(PC));
+        { use std::io::Write; let d = std::env::temp_dir().join(format!("ndir_z_{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); let zf = d.join("묶음.zip");
+          let mut zw = zip::ZipWriter::new(std::fs::File::create(&zf).unwrap()); let o = zip::write::SimpleFileOptions::default();
+          zw.start_file("a.txt", o).unwrap(); zw.write_all(b"A").unwrap(); zw.start_file("안/b.txt", o).unwrap(); zw.write_all(b"BB").unwrap(); zw.finish().unwrap();
+          let top = scan(&zf).unwrap(); assert_eq!(top.iter().map(|e| (e.name.as_str(), e.dir)).collect::<Vec<_>>(), vec![("a.txt", false), ("안", true)]);
+          let sub = scan(&zf.join("안")).unwrap(); assert_eq!(sub.len(), 1); assert_eq!(sub[0].size, 2);
+          assert_eq!(std::fs::read_to_string(zip_extract_one(&zf.join("안").join("b.txt")).unwrap()).unwrap(), "BB"); assert!(split_zip(&d).is_none()); }
         assert_eq!(human(500), "500 B"); assert_eq!(human(1536), "1.5 KB");
     }
 }
