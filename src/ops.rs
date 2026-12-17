@@ -100,6 +100,14 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     std::fs::rename(path, &to).map(|_| to).map_err(|e| e.to_string())
 }
 
+/// 이름 일괄 바꾸기에서 i 번째 파일의 새 이름. 확장자는 그대로 두고, 찾을 글자를 바꾼 뒤 틀({이름}, {번호})에 넣음
+pub fn batch_name(name: &str, is_dir: bool, i: usize, find: &str, rep: &str, pattern: &str, start: usize, digits: usize) -> String {
+    let (stem, ext) = match name.rfind('.') { Some(k) if k > 0 && !is_dir => (&name[..k], &name[k..]), _ => (name, "") };
+    let stem = if find.is_empty() { stem.to_string() } else { stem.replace(find, rep) };
+    let pat = if pattern.trim().is_empty() { "{이름}" } else { pattern };
+    format!("{}{ext}", pat.replace("{이름}", &stem).replace("{번호}", &format!("{:0w$}", start + i, w = digits.max(1))))
+}
+
 pub fn new_folder(dir: &Path) -> Result<PathBuf, String> {
     let p = free_name(dir, "새 폴더", "");
     std::fs::create_dir(&p).map(|_| p).map_err(|e| e.to_string())
@@ -137,6 +145,9 @@ mod tests {
         let d = tmp("ren"); std::fs::write(d.join("a.txt"), "").unwrap(); std::fs::write(d.join("b.txt"), "").unwrap();
         assert!(rename(&d.join("a.txt"), "b.txt").is_err()); assert!(rename(&d.join("a.txt"), "a/b").is_err()); assert!(rename(&d.join("a.txt"), "  ").is_err());
         assert_eq!(rename(&d.join("a.txt"), "한글 이름.txt").unwrap(), d.join("한글 이름.txt"));
+        assert_eq!(batch_name("보고서_초안.docx", false, 0, "초안", "최종", "", 1, 2), "보고서_최종.docx");
+        assert_eq!(batch_name("a.pdf", false, 2, "", "", "{번호}. {이름}", 1, 2), "03. a.pdf");
+        assert_eq!(batch_name("폴더.v1", true, 0, "", "", "{이름}_{번호}", 10, 3), "폴더.v1_010");
         assert_eq!(new_folder(&d).unwrap(), d.join("새 폴더")); assert_eq!(new_folder(&d).unwrap(), d.join("새 폴더 (2)"));
     }
 }

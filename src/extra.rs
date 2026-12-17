@@ -42,6 +42,23 @@ pub fn dir_size(root: &Path, skipped: &mut usize, cancel: &AtomicBool) -> u64 {
     total
 }
 
+/// 파일 목록을 글자로 만듦. kind: 0 = TXT(탭으로 구분), 1 = CSV(엑셀용), 2 = HTML(인쇄용)
+pub fn list_text(title: &str, rows: &[[String; 4]], kind: u8) -> String {
+    let head = ["이름", "수정한 날짜", "종류", "크기"];
+    match kind {
+        0 => { let mut o = format!("{title}\r\n{}\r\n", head.join("\t")); for r in rows { o += &r.join("\t"); o += "\r\n"; } o }
+        1 => { let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\"")); let mut o = String::from("\u{feff}"); o += &head.iter().map(|h| q(h)).collect::<Vec<_>>().join(","); o += "\r\n"; for r in rows { o += &r.iter().map(|c| q(c)).collect::<Vec<_>>().join(","); o += "\r\n"; } o }
+        _ => {
+            let e = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let mut o = format!("<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:'Malgun Gothic',sans-serif;font-size:12px}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #bbb;padding:3px 6px;text-align:left}}th{{background:#eee}}td:last-child{{text-align:right}}</style></head><body><h3>{t}</h3><p>{n}개 항목</p><table><tr>", t = e(title), n = rows.len());
+            for h in head { o += &format!("<th>{h}</th>"); }
+            o += "</tr>";
+            for r in rows { o += "<tr>"; for c in r { o += &format!("<td>{}</td>", e(c)); } o += "</tr>"; }
+            o + "</table></body></html>"
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,6 +71,8 @@ mod tests {
         assert_eq!(run("*.pdf", 100), (3, false));
         assert_eq!(run("*.pdf", 2), (2, true), "한도는 정확히 그 수에서 멈춤");
         assert_eq!(run("b", 100), (1, false));
+        let rows = vec![["a,b \"x\".txt".to_string(), "2026-12-17 10:00".into(), "TXT 파일".into(), "1 KB".into()]];
+        assert!(list_text("t", &rows, 1).contains("\"a,b \"\"x\"\".txt\",\"2026-12-17 10:00\"")); assert!(list_text("<t>", &rows, 2).contains("&lt;t&gt;")); assert!(list_text("t", &rows, 0).contains("이름\t수정한 날짜"));
         let mut sk = 0; assert_eq!(dir_size(&d, &mut sk, &AtomicBool::new(false)), 65); assert_eq!(sk, 0);
         assert_eq!(dir_size(&d.join("없음"), &mut sk, &AtomicBool::new(false)), 0); assert_eq!(sk, 1);
     }
