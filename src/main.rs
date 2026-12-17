@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a21";
+const VERSION: &str = "3.0.0-a22";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);

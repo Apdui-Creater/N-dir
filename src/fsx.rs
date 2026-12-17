@@ -77,7 +77,16 @@ pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
     let mut v = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let md = match std::fs::metadata(e.path()).or_else(|_| e.metadata()) { Ok(m) => m, Err(_) => continue };
+        // 목록에는 나오는데 막상 그 경로를 열면 '없음'으로 나오는 유령 항목은 건너뜀
+        // (실제 사례: 내 문서의 "'6_H3S)" — dir 에는 없고 일부 조회 방식에서만 이름이 나옴. 지울 수도 열 수도 없음)
+        let md = match std::fs::metadata(e.path()) {
+            Ok(m) => m,
+            Err(_) => match std::fs::symlink_metadata(e.path()) {
+                Ok(_) => match e.metadata() { Ok(m) => m, Err(_) => continue },   // 끊어진 바로가기·연결 폴더 등: 항목 자체는 있음
+                Err(er) if er.kind() == std::io::ErrorKind::NotFound => continue, // 항목 자체가 없음 = 유령
+                Err(_) => match e.metadata() { Ok(m) => m, Err(_) => continue },   // 권한 없음 등: 그대로 보여 줌
+            },
+        };
         let dir = md.is_dir();
         let ext = if dir { String::new() } else { Path::new(&name).extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default() };
         // 숨김 여부는 '항목 자신'의 속성으로 판단 (C:\\Documents and Settings 같은 숨은 연결 폴더는 따라가면 숨김이 아닌 것처럼 보임)
