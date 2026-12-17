@@ -162,8 +162,8 @@ pub fn properties(path: &Path) {
 }
 
 // ---------------------------------------------------------------- 파일을 탐색기 등 다른 프로그램으로 끌어 내보내기
-/// 고른 파일들을 Windows 의 끌어다 놓기로 넘김. 놓을 때까지 기다렸다가, 받는 쪽이 "이동"으로 처리했으면 Some(true)
-pub fn drag_out(paths: &[PathBuf]) -> Option<bool> {
+/// 고른 파일들을 Windows 의 끌어다 놓기로 넘김. 놓을 때까지 기다렸다가 결과를 돌려줌: Ok(0 = 놓지 않음, 1 = 복사, 2 = 이동, 4 = 바로가기), Err(오류 번호)
+pub fn drag_out(paths: &[PathBuf]) -> Result<u32, i32> {
     use windows::core::HSTRING;
     use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
@@ -172,24 +172,33 @@ pub fn drag_out(paths: &[PathBuf]) -> Option<bool> {
     use windows::Win32::UI::Shell::{BHID_DataObject, ILCreateFromPathW, ILFree, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDoDragDrop};
     unsafe {
         let pidls: Vec<*mut ITEMIDLIST> = paths.iter().map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str()))).filter(|p| !p.is_null()).collect();
-        if pidls.is_empty() { return None; }
+        if pidls.is_empty() { return Err(-1); }
         let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
-        let res = (|| -> windows::core::Result<bool> {
+        let res = (|| -> windows::core::Result<u32> {
             let arr: IShellItemArray = SHCreateShellItemArrayFromIDLists(&consts)?;
             let data: IDataObject = arr.BindToHandler(None, &BHID_DataObject)?;
             let eff = SHDoDragDrop(Some(GetActiveWindow()), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
-            Ok(eff == DROPEFFECT_MOVE)
+            Ok(eff.0)
         })();
         for p in pidls { ILFree(Some(p as *const ITEMIDLIST)); }
-        res.ok()
+        res.map_err(|e| e.code().0)
     }
 }
 
-/// 마우스가 지금 우리 창 안의 어디에 있는지 (창 왼쪽 위 기준 픽셀)
+/// 마우스가 지금 우리 창 위에 있으면 창 안에서의 위치(픽셀). 다른 프로그램 창 위에 있으면 None
 pub fn cursor_in_window() -> Option<(f32, f32)> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    unsafe { let mut p = POINT::default(); GetCursorPos(&mut p).ok()?; let h = GetActiveWindow(); if h.is_invalid() { return None; } if !ScreenToClient(h, &mut p).as_bool() { return None; } Some((p.x as f32, p.y as f32)) }
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
+    unsafe {
+        let mut p = POINT::default();
+        GetCursorPos(&mut p).ok()?;
+        let under = GetAncestor(WindowFromPoint(p), GA_ROOT);
+        let ours = GetActiveWindow();
+        if ours.is_invalid() || under != ours { return None; }
+        if !ScreenToClient(ours, &mut p).as_bool() { return None; }
+        Some((p.x as f32, p.y as f32))
+    }
 }
+pub fn ctrl_down() -> bool { unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 } }

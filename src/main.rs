@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a12";
+const VERSION: &str = "3.0.0-a13";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -149,6 +149,7 @@ struct App {
     filters: Vec<String>,         // 저장해 둔 필터
     sync: bool,                   // 창 연동 이동
     purge: Option<Vec<PathBuf>>,   // 완전 삭제 확인 창
+    skip_drop: Option<std::time::Instant>, // 우리가 직접 처리한 끌어다 놓기: 곧이어 운영체제가 알려 주는 같은 파일 목록은 무시
     zones: Vec<(Rect, PathBuf)>,   // 지난 화면에서 각 창의 목록 자리와 폴더 (밖에서 끌어다 놓을 때 어느 창인지 알기 위해)
     v_down: bool, // Ctrl+V 가 지난 화면에서 눌려 있었는지 (Windows)
     help: bool,
@@ -222,7 +223,7 @@ impl App {
         let (tree_tx, tree_rx) = channel();
         let (size_tx, size_rx) = channel();
         let (pv_tx, pv_rx) = channel();
-        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_w: 220.0, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, purge: None, zones: vec![], preview: false, pv_ready: None, pv: None, pv_tx, pv_rx, layouts: vec![], name_input: None, batch: None, keep_dirs: false, hide_temp: false, filters: vec![], sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, inject: vec![], script: vec![], t0: std::time::Instant::now() };
+        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_w: 220.0, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, purge: None, skip_drop: None, zones: vec![], preview: false, pv_ready: None, pv: None, pv_tx, pv_rx, layouts: vec![], name_input: None, batch: None, keep_dirs: false, hide_temp: false, filters: vec![], sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, inject: vec![], script: vec![], t0: std::time::Instant::now() };
         if !a.load() {
             a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
             let ids: Vec<PaneId> = start_dirs().into_iter().map(|d| a.new_pane(vec![(d, Sort::default())], 0)).collect();
@@ -441,7 +442,30 @@ impl App {
             Act::DragFiles(p, path) => { self.active = p; let sel = self.selection(p); let files = if sel.contains(&path) { sel } else { vec![path] };
                 // Windows: 운영체제의 끌어다 놓기로 넘김 → 탐색기·다른 프로그램에도, N-dir 의 다른 창에도 놓을 수 있음. 놓을 때까지 여기서 기다림
                 #[cfg(windows)]
-                { let _moved = win::drag_out(&files); let dirs: Vec<PathBuf> = files.iter().filter_map(|f| f.parent().map(Path::to_path_buf)).collect::<BTreeSet<_>>().into_iter().collect(); self.reload_dirs(ctx, &dirs, &[]); ctx.request_repaint(); }
+                {
+                    let res = win::drag_out(&files);
+                    let here = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
+                    let dirs: Vec<PathBuf> = files.iter().filter_map(|f| f.parent().map(Path::to_path_buf)).collect::<BTreeSet<_>>().into_iter().collect();
+                    match (res, here) {
+                        (Ok(0), Some(_)) => self.notice = Some(Notice { text: "끌어다 놓기가 취소되었거나 받아들여지지 않았습니다 (결과 0)".into(), bad: false, retry: None }),
+                        (Ok(0), None) => {} // 놓지 않고 취소
+                        (Ok(_), Some(pos)) => { // 우리 창 위에 놓음: 그 자리의 창 폴더로 직접 옮김
+                            self.skip_drop = Some(std::time::Instant::now());
+                            match self.zones.iter().find(|(r, _)| r.contains(pos)).map(|z| z.1.clone()) {
+                                Some(t) => {
+                                    let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
+                                    let list: Vec<PathBuf> = files.iter().filter(|f| f.parent() != Some(t.as_path()) && !t.starts_with(f)).cloned().collect();
+                                    let copy = win::ctrl_down() || list.first().map_or(true, |f| root(f) != root(&t));
+                                    if list.is_empty() { self.notice = Some(Notice { text: "같은 폴더에 놓아 옮길 것이 없습니다".into(), bad: false, retry: None }); } else { self.run_transfer(ctx, list, t, !copy, None); }
+                                }
+                                None => self.notice = Some(Notice { text: "파일 목록이 있는 창 위에 놓아 주세요 (내 PC 화면에는 놓을 수 없습니다)".into(), bad: true, retry: None }),
+                            }
+                        }
+                        (Ok(e), None) => { self.notice = Some(Notice { text: format!("다른 프로그램에 {}개를 {}", files.len(), match e { 2 => "옮겼습니다", 4 => "바로가기로 놓았습니다", _ => "복사했습니다" }), bad: false, retry: None }); self.reload_dirs(ctx, &dirs, &[]); }
+                        (Err(code), _) => self.notice = Some(Notice { text: format!("끌어다 놓기를 시작하지 못했습니다 (오류 {code:#X})"), bad: true, retry: None }),
+                    }
+                    ctx.request_repaint();
+                }
                 #[cfg(not(windows))]
                 { self.file_drag = Some(files); }
             }
@@ -1124,7 +1148,8 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         let (lay, dropped): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| p.extension().map_or(false, |x| x == "ndir"));
         if let Some(f) = lay.first() { let d = layout_dir(); let _ = std::fs::create_dir_all(&d); let to = ops::free_name(&d, &f.file_name().unwrap_or_default().to_string_lossy(), ""); let _ = std::fs::copy(f, &to); self.scan_layouts(); self.load_layout_file(&to); }
-        if !dropped.is_empty() {
+        if self.skip_drop.map_or(false, |t| t.elapsed().as_secs_f32() < 2.0) && !dropped.is_empty() { self.skip_drop = None; }
+        else if !dropped.is_empty() {
             // 어느 창에 놓았는지: Windows 는 끄는 동안 마우스 위치가 전달되지 않아 직접 물어봄
             #[cfg(windows)] let at = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
             #[cfg(not(windows))] let at: Option<Pos2> = None;
