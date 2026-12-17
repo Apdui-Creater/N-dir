@@ -11,9 +11,10 @@ pub const PC: &str = "내 PC";
 
 fn drives() -> Vec<Entry> {
     let mk = |name: String, path: PathBuf| Entry { name, path, dir: true, size: 0, mtime: None, ext: String::new(), hidden: false };
-    if cfg!(windows) {
-        (b'A'..=b'Z').map(|c| c as char).filter_map(|c| { let p = PathBuf::from(format!("{c}:\\")); p.exists().then(|| mk(format!("로컬 디스크 ({c}:)"), p)) }).collect()
-    } else {
+    #[cfg(windows)]
+    { crate::win::drives().into_iter().map(|(n, p)| mk(n, p)).collect() }
+    #[cfg(not(windows))]
+    {
         let mut v = vec![mk("/".into(), PathBuf::from("/"))];
         for d in ["/Volumes", "/mnt", "/media"] { if let Ok(rd) = std::fs::read_dir(d) { for e in rd.flatten() { if e.path().is_dir() { v.push(mk(e.file_name().to_string_lossy().into_owned(), e.path())); } } } }
         v

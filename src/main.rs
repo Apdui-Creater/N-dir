@@ -2,6 +2,8 @@
 mod fsx;
 mod layout;
 mod ops;
+#[cfg(windows)]
+mod win;
 
 use eframe::egui::{self, vec2, Align, Align2, Color32, FontId, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder};
 use fsx::{Entry, Sort};
@@ -11,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-const VERSION: &str = "3.0.0-a3";
+const VERSION: &str = "3.0.0-a4";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
 const ORANGE: Color32 = Color32::from_rgb(240, 140, 0);
@@ -53,6 +55,32 @@ struct Clip { paths: Vec<PathBuf>, cut: bool, seq: u64 }
 struct OpDone { cut: Option<u64>, what: &'static str, dest: Option<PathBuf>, out: ops::Outcome }
 struct Notice { text: String, bad: bool, retry: Option<(Vec<PathBuf>, PathBuf, bool)> }
 pub struct Rename { path: PathBuf, text: String, focus: bool }
+/// 파일 아이콘 보관함. 폴더·확장자별로 한 번만 가져오고, 실행 파일·바로가기처럼 파일마다 다른 것은 경로별로 가져옴
+#[derive(Default)]
+pub struct Icons { map: HashMap<String, Option<egui::TextureHandle>>, budget: usize }
+impl Icons {
+    fn get(&mut self, ctx: &egui::Context, e: &Entry) -> Option<egui::TextureId> {
+        let own = matches!(e.ext.as_str(), "exe" | "lnk" | "ico" | "url" | "msi" | "scr" | "cpl") || (e.dir && e.path.parent().is_none());
+        let key = if own { e.path.to_string_lossy().into_owned() } else if e.dir { "<dir>".to_string() } else { format!(".{}", e.ext) };
+        if let Some(t) = self.map.get(&key) { return t.as_ref().map(|t| t.id()); }
+        if self.budget == 0 { ctx.request_repaint(); return None; } // 한 화면에 몇 개씩만 가져와 멈춤을 막음
+        self.budget -= 1;
+        if self.map.len() > 4000 { self.map.clear(); }
+        let t = load_icon(ctx, &key, e, own);
+        let id = t.as_ref().map(|t| t.id());
+        self.map.insert(key, t);
+        id
+    }
+}
+#[cfg(windows)]
+fn load_icon(ctx: &egui::Context, key: &str, e: &Entry, own: bool) -> Option<egui::TextureHandle> {
+    let target = if own { e.path.clone() } else if e.dir { PathBuf::from("folder") } else { PathBuf::from(format!("x.{}", e.ext)) };
+    let (w, h, px) = win::icon_rgba(&target, !own, e.dir)?;
+    Some(ctx.load_texture(key, egui::ColorImage::from_rgba_unmultiplied([w, h], &px), egui::TextureOptions::LINEAR))
+}
+#[cfg(not(windows))]
+fn load_icon(_ctx: &egui::Context, _key: &str, _e: &Entry, _own: bool) -> Option<egui::TextureHandle> { None }
+
 struct ScanMsg { tab: u64, seq: u64, path: PathBuf, record: bool, res: Result<Vec<Entry>, String> }
 
 enum Act { Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
@@ -76,6 +104,7 @@ struct App {
     rx: Receiver<ScanMsg>,
     drag: Option<Vec<usize>>, // 끌고 있는 구분선 묶음
     pane_drag: Option<PaneId>, // 손잡이로 끌고 있는 창
+    icons: Icons,
     clip: Option<Clip>,
     clip_seq: u64,
     op_tx: Sender<OpDone>,
@@ -103,7 +132,7 @@ impl App {
     fn new() -> Self {
         let (tx, rx) = channel();
         let (op_tx, op_rx) = channel();
-        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
+        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
         if !a.load() {
             let ids: Vec<PaneId> = start_dirs().into_iter().map(|d| a.new_pane(vec![(d, Sort::default())], 0)).collect();
             a.tree = layout::preset(&ids); a.active = ids[0];
@@ -340,6 +369,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive();
+        self.icons.budget = 8;
         self.ops_done(&ctx);
         let mut acts: Vec<Act> = vec![];
         self.keys(&ctx, &mut acts);
@@ -415,7 +445,7 @@ impl eframe::App for App {
             let Some(mut pane) = self.panes.remove(&pid) else { continue };
             if !pane.tab().loaded && pane.tab().pending.is_none() { let p = pane.tab().path.clone(); self.panes.insert(pid, pane); self.nav(&ctx, pid, p, false); pane = self.panes.remove(&pid).unwrap(); }
             let cut: BTreeSet<PathBuf> = self.clip.as_ref().filter(|c| c.cut).map(|c| c.paths.iter().cloned().collect()).unwrap_or_default();
-            pane_ui(ui, pid, to_rect(r), &mut pane, pid == self.active, &mut acts, &mut self.rename, &cut);
+            pane_ui(ui, pid, to_rect(r), &mut pane, pid == self.active, &mut acts, &mut self.rename, &cut, &mut self.icons);
             self.panes.insert(pid, pane);
         }
 
@@ -481,7 +511,7 @@ impl eframe::App for App {
     }
 }
 
-fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: bool, acts: &mut Vec<Act>, rename: &mut Option<Rename>, cut: &BTreeSet<PathBuf>) {
+fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: bool, acts: &mut Vec<Act>, rename: &mut Option<Rename>, cut: &BTreeSet<PathBuf>, icons: &mut Icons) {
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, Color32::WHITE);
     if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !active { acts.push(Act::Activate(pid)); }
@@ -614,7 +644,8 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
                 match col {
                     0 => {
                         let ic = Rect::from_min_size(Pos2::new(cr.min.x + 4.0, cr.min.y + 4.0), vec2(14.0, 12.0));
-                        if e.dir { ui.painter().rect_filled(ic, 2.0, Color32::from_rgb(245, 196, 81)); } else { ui.painter().rect_stroke(ic.shrink2(vec2(2.0, 0.0)), 1.0, Stroke::new(1.0, Color32::from_rgb(120, 140, 160)), StrokeKind::Inside); }
+                        if let Some(id) = icons.get(ui.ctx(), &e) { ui.painter().image(id, Rect::from_min_size(Pos2::new(cr.min.x + 3.0, cr.center().y - 8.0), vec2(16.0, 16.0)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE); }
+                        else if e.dir { ui.painter().rect_filled(ic, 2.0, Color32::from_rgb(245, 196, 81)); } else { ui.painter().rect_stroke(ic.shrink2(vec2(2.0, 0.0)), 1.0, Stroke::new(1.0, Color32::from_rgb(120, 140, 160)), StrokeKind::Inside); }
                         let editing = active && rename.as_ref().map_or(false, |r| r.path == e.path);
                         if editing {
                             let rn = rename.as_mut().unwrap();
@@ -665,7 +696,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
 }
 
 fn main() -> eframe::Result {
-    let opt = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_min_inner_size([420.0, 300.0]).with_title("N-dir"), ..Default::default() };
+    let opt = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_min_inner_size([420.0, 300.0]).with_title("N-dir").with_icon(egui::IconData { rgba: include_bytes!("icon64.rgba").to_vec(), width: 64, height: 64 }), ..Default::default() };
     eframe::run_native("N-dir", opt, Box::new(|cc| {
         let mut fonts = egui::FontDefinitions::default();
         for f in ["C:/Windows/Fonts/malgun.ttf", "/System/Library/Fonts/AppleSDGothicNeo.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"] {
