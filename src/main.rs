@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a20";
+const VERSION: &str = "3.0.0-a21";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -291,6 +291,18 @@ fn hand_cursor(ctx: &egui::Context) {
     } }
     lp.add(egui::Shape::mesh(mesh));
 }
+/// 화면 점에 딱 맞춘 + 표시: 창 위치가 소수점 자리에 걸려도 가로·세로 획이 늘 같은 굵기, 정가운데에서 만남
+fn crisp_plus(p: &egui::Painter, c: Pos2, arm: f32, col: Color32) {
+    let k = p.ctx().pixels_per_point();
+    let t = (1.4 * k).round().max(1.0);            // 획 굵기 (화면 점)
+    let a = (arm * k).round();                     // 팔 길이 (화면 점)
+    let (cx, cy) = ((c.x * k - t / 2.0).round(), (c.y * k - t / 2.0).round()); // 가운데 획의 왼쪽·위 (화면 점)
+    let px = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(Pos2::new(x0 / k, y0 / k), Pos2::new(x1 / k, y1 / k));
+    let mut m = egui::Mesh::default();
+    m.add_colored_rect(px(cx - a, cy, cx + t + a, cy + t), col);
+    m.add_colored_rect(px(cx, cy - a, cx + t, cy + t + a), col);
+    p.add(egui::Shape::mesh(m));
+}
 /// 따로 떨어진 창: N-dir 창 밖으로 옮겨 둘 수 있음. 닫기 단추나 Esc 로 닫음
 fn subwin(ctx: &egui::Context, id: &str, title: &str, size: [f32; 2], open: &mut bool, add: impl FnOnce(&mut egui::Ui)) {
     let mut add = Some(add);
@@ -317,7 +329,10 @@ fn sort_menu(ui: &mut egui::Ui, pid: PaneId, so: Sort, acts: &mut Vec<Act>) {
 }
 /// 창 추가 위치 고르기 (2.5 와 같은 그림 방식): 가운데가 지금 창, 둘레 네 칸이 붙일 방향
 fn split_picker(ui: &mut egui::Ui, pid: PaneId, acts: &mut Vec<Act>) {
-    ui.label(egui::RichText::new("새 창을 붙일 자리").size(11.0));
+    ui.label(egui::RichText::new("새 창을 붙일 자리 (방향키)").size(11.0));
+    for (k, side, before) in [(Key::ArrowLeft, true, true), (Key::ArrowRight, true, false), (Key::ArrowUp, false, true), (Key::ArrowDown, false, false)] {
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, k)) { acts.push(if before { Act::SplitBefore(pid, side) } else { Act::Split(pid, side) }); ui.close(); }
+    }
     let cell = vec2(46.0, 40.0);
     let mut btn = |ui: &mut egui::Ui, label: &str, side: bool, before: bool| {
         let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
@@ -849,6 +864,7 @@ impl App {
             if i.consume_key(ctrl, Key::L) || i.consume_key(Modifiers::ALT, Key::D) || i.consume_key(Modifiers::ALT, Key::S) { acts.push(Act::Focus(1)); }
             if i.consume_key(Modifiers::NONE, Key::F4) { acts.push(Act::Focus(4)); }
             if i.consume_key(ctrl, Key::M) { acts.push(Act::FilterToggle); }
+            if i.consume_key(ctrl, Key::B) { acts.push(Act::Focus(5)); }
             if i.consume_key(Modifiers::NONE, Key::F8) { acts.push(Act::Focus(3)); }
             if i.consume_key(ctrl, Key::F) { acts.push(Act::Focus(2)); }
             if i.consume_key(ctrl, Key::D) { acts.push(Act::FavAdd); }
@@ -884,7 +900,7 @@ impl App {
     }
 }
 
-const KEYS: &[(&str, &str)] = &[("Ctrl+T / Ctrl+W", "새 탭 / 탭 닫기 (마지막 탭이면 탐색창 닫기)"), ("Ctrl+Shift+T", "고른 폴더를 새 탭에서 열기"), ("Ctrl+K", "탭 복제"), ("Ctrl+Shift+→ / ↓", "활성 창 오른쪽 / 아래에 붙이기"), ("Ctrl+Shift+W", "활성 창 닫기"), ("Ctrl+Shift+A", "선택 반전"), ("Alt+K / Alt+M", "폴더로 복사 / 이동"), ("Ctrl+F5", "모두 새로 고침"), ("Alt+F11", "다시 시작"), ("Ctrl+Tab / Ctrl+Shift+Tab", "다음 탭 / 이전 탭"), ("Tab / Shift+Tab", "다음 창 / 이전 창"), ("Ctrl+1 / 2 / 3 / 4", "1창 / 2창 좌우 / 3창 (좌 1 + 우 2) / 4창"), ("Ctrl+Z", "배치 되돌리기"),
+const KEYS: &[(&str, &str)] = &[("Ctrl+T / Ctrl+W", "새 탭 / 탭 닫기 (마지막 탭이면 탐색창 닫기)"), ("Ctrl+Shift+T", "고른 폴더를 새 탭에서 열기"), ("Ctrl+K", "탭 복제"), ("Ctrl+B", "창 추가 — 붙일 자리 그림을 열고 방향키로 고름"), ("Ctrl+Shift+→ / ↓", "활성 창 오른쪽 / 아래에 붙이기"), ("Ctrl+Shift+W", "활성 창 닫기"), ("Ctrl+Shift+A", "선택 반전"), ("Alt+K / Alt+M", "폴더로 복사 / 이동"), ("Ctrl+F5", "모두 새로 고침"), ("Alt+F11", "다시 시작"), ("Ctrl+Tab / Ctrl+Shift+Tab", "다음 탭 / 이전 탭"), ("Tab / Shift+Tab", "다음 창 / 이전 창"), ("Ctrl+1 / 2 / 3 / 4", "1창 / 2창 좌우 / 3창 (좌 1 + 우 2) / 4창"), ("Ctrl+Z", "배치 되돌리기"),
     ("손잡이 끌기", "창을 다른 자리로 옮기기"), ("구분선 끌기 / Shift+끌기", "맞춰진 구분선 함께 / 그 줄만"), ("Alt+← / Alt+→ / Alt+↑", "뒤로 / 앞으로 / 위 폴더"), ("Backspace", "위 폴더"), ("Enter", "열기"), ("Ctrl+Enter", "기본 탐색기에서 열기"), ("Shift+Enter", "새 탭으로 열기"),
     ("↑ ↓ Home End PgUp PgDn", "줄 이동 (Shift 와 함께 범위 선택)"), ("Ctrl+A", "모두 선택"), ("Ctrl+C / X / V", "복사 / 잘라내기 / 붙여넣기"), ("Del", "삭제 (휴지통)"), ("F2", "이름 바꾸기"), ("Ctrl+N, Ctrl+Shift+N", "새 폴더"), ("Ctrl+Shift+C", "경로 복사"), ("Alt+Enter", "속성"), ("오른쪽 단추", "메뉴"),
     ("Ctrl+L, Alt+D, Alt+S", "주소 입력"), ("F4", "주소 입력 + 지나온 폴더 목록"), ("Alt+F / E / L / A / V / X / G / H", "위쪽 메뉴 열기 (↑ ↓ 로 고르고 Enter)"), ("Ctrl+F", "필터 입력"), ("Ctrl+M", "필터 입력 / 필터 지우기"), ("F8, Ctrl+Q", "바로 가기 메뉴 (내 PC · 자주 쓰는 폴더 · 즐겨찾기)"), ("Esc", "전체 화면 끝내기"), ("F3", "찾기"), ("F5", "새로 고침"), ("Ctrl+E, F9", "폴더 트리"), ("Alt+P", "미리보기 창"), ("Ctrl+F9", "폴더 크기 계산"), ("Ctrl+D", "즐겨찾기에 추가"), ("Ctrl + / - / 0", "글자 크게 / 작게 / 기본"), ("F11", "전체 화면"), ("F1", "이 목록"), ("Alt+F4", "끝내기")];
@@ -1323,6 +1339,7 @@ impl eframe::App for App {
                 let mr = ui.menu_button("배치(L)", |ui| {
                     for (kind, key) in [(0usize, "Ctrl+1"), (1, "Ctrl+2"), (2, ""), (3, "Ctrl+3"), (4, ""), (5, "Ctrl+4")] { if mi(ui, PRESET_NAMES[kind], key) { acts.push(Act::Preset(kind)); } }
                     ui.separator();
+                    if mi(ui, "창 추가하기… (붙일 자리 고르기)", "Ctrl+B") { acts.push(Act::Focus(5)); }
                     if mi(ui, "창 추가하기 — 전체 오른쪽에 한 줄", "") { acts.push(Act::AddEdge(true)); }
                     if mi(ui, "창 추가하기 — 전체 아래에 한 줄", "") { acts.push(Act::AddEdge(false)); }
                     if mi(ui, "활성 창 오른쪽에 붙이기", "Ctrl+Shift+→") { acts.push(Act::Split(a, true)); }
@@ -1615,6 +1632,8 @@ impl eframe::App for App {
                     "altmenu" => self.alt_menu = arg.chars().next(),
                     "f4" => self.apply(&ctx, Act::Focus(4)),
                     "f8" => self.apply(&ctx, Act::Focus(3)),
+                    "addpane" => self.apply(&ctx, Act::Focus(5)),
+                    "keyleft" => self.inject.push(egui::Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
                     "keydown" => self.inject.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
                     "closelast" => { let a = self.active; self.apply(&ctx, Act::CloseTab(a, usize::MAX)); }
                     "drop" => { // drop <옮길 창 번호> <x> <y>
@@ -1692,7 +1711,8 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     h.with_layout(Layout::right_to_left(Align::Center), |h| {
         if icon(h, Ic::Close, "이 탐색창 닫기", Sense::click()).clicked() { acts.push(Act::ClosePane(pid)); }
         if show[5] {
-            let add = icon(h, Ic::AddPane, "창 추가하기 — 누르면 이 창의 위·아래·왼쪽·오른쪽 중 붙일 자리를 고름", Sense::click());
+            let add = icon(h, Ic::AddPane, "창 추가하기 (Ctrl+B) — 누르면 이 창의 위·아래·왼쪽·오른쪽 중 붙일 자리를 고름. 방향키로도 고를 수 있음", Sense::click());
+            if *focus == Some((pid, 5)) { egui::Popup::open_id(h.ctx(), egui::Popup::default_response_id(&add)); *focus = None; }
             egui::Popup::menu(&add).show(|ui| split_picker(ui, pid, acts));
         }
         if show[3] {
@@ -1785,8 +1805,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     let plus = Rect::from_min_size(Pos2::new(tabs.max.x - 20.0, tabs.min.y + 3.0), vec2(17.0, 16.0));
     let presp = ui.interact(plus, ui.scope_id().with((pid, "plus")), Sense::click()).on_hover_text("새 탭 (Ctrl+T)");
     if presp.hovered() { p.rect_filled(plus, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 28)); }
-    let ps = Stroke::new(1.4, Color32::from_rgb(95, 104, 114)); let pc0 = plus.center();
-    p.line_segment([pc0 - vec2(4.0, 0.0), pc0 + vec2(4.0, 0.0)], ps); p.line_segment([pc0 - vec2(0.0, 4.0), pc0 + vec2(0.0, 4.0)], ps);
+    crisp_plus(&p, plus.center(), 4.0, Color32::from_rgb(95, 104, 114));
     if presp.clicked() { acts.push(Act::NewTab(pid)); }
 
     // 3) 못 연 경로 안내: 원래 위치는 그대로 두고 알림
