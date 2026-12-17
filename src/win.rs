@@ -202,3 +202,27 @@ pub fn cursor_in_window() -> Option<(f32, f32)> {
     }
 }
 pub fn ctrl_down() -> bool { unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 } }
+
+// ---------------------------------------------------------------- 삭제(Windows 의 확인 창 그대로), 디스크 여유 공간
+/// 탐색기와 같은 방식으로 삭제. to_trash 면 휴지통으로, 아니면 완전 삭제. 확인 창과 진행 표시는 Windows 가 띄움.
+/// 돌려주는 값: 끝까지 했으면 true (사용자가 "아니요"를 누르거나 실패하면 false)
+pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
+    unsafe {
+        let mut from: Vec<u16> = vec![];
+        for p in paths { from.extend(p.as_os_str().encode_wide()); from.push(0); }
+        from.push(0);
+        let mut op: SHFILEOPSTRUCTW = zeroed();
+        op.hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
+        op.wFunc = 3; // FO_DELETE
+        op.pFrom = from.as_ptr();
+        op.fFlags = if to_trash { 0x40 } else { 0 }; // FOF_ALLOWUNDO = 휴지통
+        SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
+    }
+}
+
+/// (여유, 전체) 바이트
+pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    unsafe { let w = wide(root.as_os_str()); let (mut free, mut total) = (0u64, 0u64); if GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, null_mut()) == 0 { None } else { Some((free, total)) } }
+}

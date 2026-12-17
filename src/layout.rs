@@ -128,6 +128,17 @@ pub fn preset(ids: &[PaneId]) -> Node {
     }
 }
 
+/// 그림 단추로 고르는 배치 여섯 가지: 0 한 창, 1 좌우 2, 2 상하 2, 3 왼쪽 1 + 오른쪽 위아래 2, 4 좌우 3, 5 2×2
+pub const PRESET_N: [usize; 6] = [1, 2, 2, 3, 3, 4];
+pub fn preset_kind(kind: usize, ids: &[PaneId]) -> Node {
+    let p = |i: usize| Node::Pane(ids[i]);
+    match kind {
+        2 => Node::Split { side: false, kids: vec![p(0), p(1)], fr: vec![1.0; 2] },
+        3 => Node::Split { side: true, fr: vec![1.0; 2], kids: vec![p(0), Node::Split { side: false, kids: vec![p(1), p(2)], fr: vec![1.0; 2] }] },
+        _ => preset(&ids[..PRESET_N[kind.min(5)]]),
+    }
+}
+
 /// grabbed 와 함께 움직일 구분선 묶음: 같은 방향, 같은 위치, 서로 맞닿은 것들(이어지는 대로 전부)
 pub fn linked(divs: &[Div], grabbed: usize) -> Vec<usize> {
     let mut group = vec![grabbed];
