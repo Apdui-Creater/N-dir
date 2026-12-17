@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a8";
+const VERSION: &str = "3.0.0-a9";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -93,7 +93,7 @@ fn load_icon(_ctx: &egui::Context, _key: &str, _e: &Entry, _own: bool) -> Option
 
 struct ScanMsg { tab: u64, seq: u64, path: PathBuf, record: bool, res: Result<Vec<Entry>, String> }
 
-enum Act { LayoutAsk, LayoutSave(String), LayoutLoad(PathBuf), LayoutDel(PathBuf), LayoutFolder, BatchOpen, BatchApply, ExportList(u8), ToggleSync, CancelOp, DragFiles(PaneId, PathBuf), ColorsOpen, Props, SelectOnly(PaneId, PathBuf), Move(u8, bool), NextTab(i32), NextPane(i32), FavAdd, FavDel(usize), ToggleHidden, ToggleTree, FolderSizes, CopyPath, InvertSel, Zoom(i32), FindOpen, Reveal(PathBuf), TreeToggle(PathBuf), Focus(u8), Help, Quit, Fullscreen, OpenOutside, NewTabAt, Mail, Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
+enum Act { Zip, Unzip, TogglePreview, LayoutAsk, LayoutSave(String), LayoutLoad(PathBuf), LayoutDel(PathBuf), LayoutFolder, BatchOpen, BatchApply, ExportList(u8), ToggleSync, CancelOp, DragFiles(PaneId, PathBuf), ColorsOpen, Props, SelectOnly(PaneId, PathBuf), Move(u8, bool), NextTab(i32), NextPane(i32), FavAdd, FavDel(usize), ToggleHidden, ToggleTree, FolderSizes, CopyPath, InvertSel, Zoom(i32), FindOpen, Reveal(PathBuf), TreeToggle(PathBuf), Focus(u8), Help, Quit, Fullscreen, OpenOutside, NewTabAt, Mail, Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
 
 #[derive(Serialize, Deserialize)]
 struct SavedPane { id: PaneId, cur: usize, tabs: Vec<(PathBuf, Sort)> }
@@ -130,6 +130,11 @@ struct App {
     ctl: Option<Arc<ops::Ctl>>,   // 진행 중인 복사·이동
     file_drag: Option<Vec<PathBuf>>, // 끌고 있는 파일들
     color_edit: Option<Vec<(String, Color32)>>, // 확장자 색상 편집 창
+    preview: bool,
+    pv_ready: Option<Result<Loaded, String>>,
+    pv: Option<Preview>,
+    pv_tx: Sender<(PathBuf, Result<Loaded, String>)>,
+    pv_rx: Receiver<(PathBuf, Result<Loaded, String>)>,
     layouts: Vec<PathBuf>,        // 저장해 둔 배치 파일들
     name_input: Option<String>,   // 배치 이름 입력 창
     batch: Option<Batch>,         // 이름 일괄 바꾸기 창
@@ -158,6 +163,27 @@ fn default_colors() -> HashMap<String, String> {
 }
 fn hex(s: &str) -> Option<Color32> { let s = s.trim_start_matches('#'); if s.len() != 6 { return None; } let n = u32::from_str_radix(s, 16).ok()?; Some(Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)) }
 
+/// 미리보기: 그림은 줄여서, 글자 파일은 앞부분만 다른 스레드에서 읽음
+enum Loaded { Image(usize, usize, Vec<u8>), Text(String, bool) }
+enum PvBody { Loading, Image(egui::TextureHandle), Text(String, bool), Info, Error(String) }
+struct Preview { path: PathBuf, size: u64, mtime: Option<std::time::SystemTime>, body: PvBody }
+const PV_IMG: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp"];
+const PV_TXT: &[&str] = &["txt", "md", "csv", "log", "json", "xml", "ini", "py", "pyw", "rs", "bat", "cmd", "ps1", "yml", "yaml", "toml", "html", "htm", "css", "js", "sql", "ndir"];
+fn load_preview(p: &Path, ext: &str) -> Result<Loaded, String> {
+    if PV_IMG.contains(&ext) {
+        let im = image::open(p).map_err(|e| e.to_string())?;
+        let im = if im.width() > 1400 || im.height() > 1400 { im.thumbnail(1400, 1400) } else { im };
+        let r = im.to_rgba8(); Ok(Loaded::Image(r.width() as usize, r.height() as usize, r.into_raw()))
+    } else {
+        use std::io::Read;
+        let mut buf = vec![0u8; 128 * 1024];
+        let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?; buf.truncate(n);
+        let more = f.metadata().map(|m| m.len() as usize > n).unwrap_or(false);
+        Ok(Loaded::Text(String::from_utf8_lossy(&buf).into_owned(), more))
+    }
+}
+
 struct Batch { items: Vec<(PathBuf, bool)>, find: String, rep: String, pattern: String, start: usize, digits: usize }
 fn layout_dir() -> PathBuf { data_dir().join("layouts") }
 fn out_dir() -> PathBuf { let d = home().join("Documents"); if d.is_dir() { d.join("N-dir") } else { data_dir().join("out") } }
@@ -183,7 +209,8 @@ impl App {
         let (op_tx, op_rx) = channel();
         let (tree_tx, tree_rx) = channel();
         let (size_tx, size_rx) = channel();
-        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, layouts: vec![], name_input: None, batch: None, sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
+        let (pv_tx, pv_rx) = channel();
+        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, preview: false, pv_ready: None, pv: None, pv_tx, pv_rx, layouts: vec![], name_input: None, batch: None, sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
         if !a.load() {
             a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
             let ids: Vec<PaneId> = start_dirs().into_iter().map(|d| a.new_pane(vec![(d, Sort::default())], 0)).collect();
@@ -316,7 +343,7 @@ impl App {
             self.reload_dirs(ctx, &dirs, &d.out.made);
             let (ok, ng, left) = (d.out.done.len(), d.out.failed.len(), d.out.left.len());
             if self.running == 0 { self.ctl = None; }
-            let again = |d: &OpDone| d.dest.clone().filter(|_| d.what != "삭제").map(|dest| (d.out.failed.iter().map(|f| f.0.clone()).chain(d.out.left.iter().cloned()).collect::<Vec<_>>(), dest, d.cut.is_some()));
+            let again = |d: &OpDone| d.dest.clone().filter(|_| d.what == "복사" || d.what == "이동").map(|dest| (d.out.failed.iter().map(|f| f.0.clone()).chain(d.out.left.iter().cloned()).collect::<Vec<_>>(), dest, d.cut.is_some()));
             self.notice = Some(if d.out.cancelled {
                 Notice { text: format!("{} 취소됨 — {ok}개 완료, {}개는 그대로 남아 있습니다", d.what, left + ng), bad: true, retry: again(&d) }
             } else if ng == 0 { Notice { text: format!("{ok}개 {} 완료", d.what), bad: false, retry: None } } else {
@@ -342,6 +369,18 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, a: Act) {
         match a {
+            Act::TogglePreview => { self.preview = !self.preview; }
+            Act::Zip | Act::Unzip => { let unzip = matches!(a, Act::Unzip); let v = self.selection(self.active);
+                if let (Some(dir), false) = (self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)), v.is_empty()) {
+                    let (tx, c2) = (self.op_tx.clone(), ctx.clone()); self.running += 1;
+                    let ctl = Arc::new(ops::Ctl::default()); self.ctl = Some(ctl.clone());
+                    std::thread::spawn(move || {
+                        let mut out = ops::Outcome::default();
+                        if unzip { for z in v.iter().filter(|p| p.extension().map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip")) { match ops::zip_extract(z, &dir, &ctl) { Ok(m) => { out.done.push(z.clone()); out.made.push(m); } Err(e) => out.failed.push((z.clone(), e)) } } }
+                        else { match ops::zip_make(&v, &dir, &ctl) { Ok(m) => { out.done = v.clone(); out.made.push(m); } Err(e) => out.failed.push((v[0].clone(), e)) } }
+                        let _ = tx.send(OpDone { cut: None, what: if unzip { "압축 풀기" } else { "압축" }, dest: Some(dir), out }); c2.request_repaint();
+                    });
+                } }
             Act::LayoutAsk => { self.name_input = Some(String::new()); }
             Act::LayoutSave(name) => { let name: String = name.trim().chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect(); if !name.is_empty() {
                 let mut s = self.snapshot(); s.favorites.clear(); s.ext_colors = None; s.zoom = None; s.use_colors = None;
@@ -480,6 +519,7 @@ impl App {
     }
     /// 다른 스레드가 보낸 결과(트리, 폴더 크기, 찾기)를 받아 반영
     fn background(&mut self) {
+        while let Ok((p, r)) = self.pv_rx.try_recv() { if let Some(pv) = &mut self.pv { if pv.path == p { pv.body = match r { Ok(Loaded::Image(..)) | Ok(Loaded::Text(..)) => { self.pv_ready = Some(r); PvBody::Loading } Err(e) => PvBody::Error(e), } } } }
         while let Ok((p, v)) = self.tree_rx.try_recv() { self.tree_wait.remove(&p); self.tree_kids.insert(p, v); }
         let mut skipped = 0; let mut done = false;
         while let Ok((id, path, size, sk)) = self.size_rx.try_recv() {
@@ -540,6 +580,7 @@ impl App {
             if i.consume_key(ctrl, Key::F) { acts.push(Act::Focus(2)); }
             if i.consume_key(ctrl, Key::D) { acts.push(Act::FavAdd); }
             if i.consume_key(ctrl, Key::Q) { acts.push(Act::Quit); }
+            if i.consume_key(Modifiers::ALT, Key::P) { acts.push(Act::TogglePreview); }
             if i.consume_key(Modifiers::NONE, Key::F3) { acts.push(Act::FindOpen); }
             if i.consume_key(Modifiers::NONE, Key::F1) { acts.push(Act::Help); }
             if i.consume_key(Modifiers::NONE, Key::F11) { acts.push(Act::Fullscreen); }
@@ -574,7 +615,7 @@ impl App {
 const KEYS: &[(&str, &str)] = &[("Ctrl+T / Ctrl+W", "새 탭 / 탭 닫기"), ("Ctrl+Shift+T", "닫은 탭 다시 열기"), ("Ctrl+Tab / Ctrl+Shift+Tab", "다음 탭 / 이전 탭"), ("Tab / Shift+Tab", "다음 창 / 이전 창"), ("Ctrl+1~4", "1~4창 배치"), ("Ctrl+Z", "배치 되돌리기"),
     ("손잡이 끌기", "창을 다른 자리로 옮기기"), ("구분선 끌기 / Shift+끌기", "맞춰진 구분선 함께 / 그 줄만"), ("Alt+← / Alt+→ / Alt+↑", "뒤로 / 앞으로 / 위 폴더"), ("Backspace", "위 폴더"), ("Enter", "열기"), ("Ctrl+Enter", "기본 탐색기에서 열기"), ("Shift+Enter", "새 탭으로 열기"),
     ("↑ ↓ Home End PgUp PgDn", "줄 이동 (Shift 와 함께 범위 선택)"), ("Ctrl+A", "모두 선택"), ("Ctrl+C / X / V", "복사 / 잘라내기 / 붙여넣기"), ("Del", "삭제 (휴지통)"), ("F2", "이름 바꾸기"), ("Ctrl+Shift+N", "새 폴더"), ("Ctrl+Shift+C", "경로 복사"), ("Alt+Enter", "속성"), ("오른쪽 단추", "메뉴"),
-    ("Ctrl+L, F4", "주소 입력"), ("Ctrl+F", "필터 입력"), ("F3", "찾기"), ("F5", "새로 고침"), ("Ctrl+E, F9", "폴더 트리"), ("Ctrl+F9", "폴더 크기 계산"), ("Ctrl+D", "즐겨찾기에 추가"), ("Ctrl + / - / 0", "글자 크게 / 작게 / 기본"), ("F11", "전체 화면"), ("F1", "이 목록"), ("Ctrl+Q", "끝내기")];
+    ("Ctrl+L, F4", "주소 입력"), ("Ctrl+F", "필터 입력"), ("F3", "찾기"), ("F5", "새로 고침"), ("Ctrl+E, F9", "폴더 트리"), ("Alt+P", "미리보기 창"), ("Ctrl+F9", "폴더 크기 계산"), ("Ctrl+D", "즐겨찾기에 추가"), ("Ctrl + / - / 0", "글자 크게 / 작게 / 기본"), ("F11", "전체 화면"), ("F1", "이 목록"), ("Ctrl+Q", "끝내기")];
 
 impl App {
     /// 왼쪽 폴더 트리: 즐겨찾기 + 내 PC 아래 폴더. 하위 폴더는 펼칠 때 다른 스레드에서 읽음
@@ -615,6 +656,43 @@ impl App {
                 if resp.double_clicked() && *node { acts.push(Act::TreeToggle(path.clone())); }
             }
         });
+    }
+
+    /// 오른쪽 미리보기 창: 활성 창에서 고른 항목 하나를 보여 줌
+    fn preview_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
+        ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let sel = self.selection(self.active);
+        let target = if sel.len() == 1 { Some(sel[0].clone()) } else { None };
+        let entry = target.as_ref().and_then(|p| self.panes.get(&self.active).and_then(|pp| pp.tabs[pp.cur.min(pp.tabs.len() - 1)].entries.iter().find(|e| &e.path == p).cloned()));
+        match &entry {
+            None => { self.pv = None; }
+            Some(e) => {
+                if self.pv.as_ref().map_or(true, |v| v.path != e.path || v.mtime != e.mtime) {
+                    let kind = !e.dir && (PV_IMG.contains(&e.ext.as_str()) || PV_TXT.contains(&e.ext.as_str())) && e.size <= 60 * 1024 * 1024;
+                    self.pv = Some(Preview { path: e.path.clone(), size: e.size, mtime: e.mtime, body: if kind { PvBody::Loading } else { PvBody::Info } });
+                    self.pv_ready = None;
+                    if kind { let (tx, p, ext, c2) = (self.pv_tx.clone(), e.path.clone(), e.ext.clone(), ui.ctx().clone()); std::thread::spawn(move || { let r = load_preview(&p, &ext); let _ = tx.send((p, r)); c2.request_repaint(); }); }
+                }
+            }
+        }
+        if let (Some(pv), Some(r)) = (&mut self.pv, self.pv_ready.take()) {
+            pv.body = match r { Ok(Loaded::Image(w, h, px)) => PvBody::Image(ui.ctx().load_texture("preview", egui::ColorImage::from_rgba_unmultiplied([w, h], &px), egui::TextureOptions::LINEAR)), Ok(Loaded::Text(t, more)) => PvBody::Text(t, more), Err(e) => PvBody::Error(e) };
+        }
+        let mut pu = ui.new_child(UiBuilder::new().max_rect(rect.shrink(6.0)).id_salt("preview"));
+        pu.set_clip_rect(rect.shrink(1.0));
+        let Some(pv) = &self.pv else { pu.label(egui::RichText::new(if sel.len() > 1 { format!("{}개 선택됨", sel.len()) } else { "파일을 하나 고르면 여기에 보입니다".into() }).color(Color32::GRAY)); return };
+        pu.add(egui::Label::new(egui::RichText::new(pv.path.file_name().unwrap_or_default().to_string_lossy()).strong()).truncate());
+        let when = pv.mtime.map(|m| chrono::DateTime::<chrono::Local>::from(m).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+        pu.label(egui::RichText::new(format!("{} · {when}", fsx::human(pv.size))).size(11.0).color(Color32::GRAY));
+        pu.separator();
+        match &pv.body {
+            PvBody::Loading => { pu.label("읽는 중…"); }
+            PvBody::Error(e) => { pu.colored_label(Color32::from_rgb(170, 50, 0), format!("미리 볼 수 없습니다: {e}")); }
+            PvBody::Info => { pu.label(egui::RichText::new("그림(PNG·JPG·GIF·BMP)과 글자 파일만 미리 볼 수 있습니다.").size(11.0).color(Color32::GRAY)); }
+            PvBody::Image(t) => { let s = t.size_vec2(); let avail = pu.available_size(); let k = (avail.x / s.x).min(avail.y / s.y).min(1.0); pu.image((t.id(), s * k)); pu.label(egui::RichText::new(format!("{} × {}", s.x as u32, s.y as u32)).size(11.0).color(Color32::GRAY)); }
+            PvBody::Text(t, more) => { egui::ScrollArea::both().id_salt("pvtext").auto_shrink([false, false]).show(&mut pu, |ui| { ui.add(egui::Label::new(egui::RichText::new(t.as_str()).monospace().size(11.5)).extend()); if *more { ui.label(egui::RichText::new("… (앞부분만 보임)").color(Color32::GRAY)); } }); }
+        }
     }
 
     /// 찾기 창과 단축키 창
@@ -803,6 +881,8 @@ impl eframe::App for App {
                     ui.separator();
                     if mi(ui, "찾기…", "F3") { acts.push(Act::FindOpen); }
                     if mi(ui, "이름 일괄 바꾸기…", "") { acts.push(Act::BatchOpen); }
+                    if mi(ui, "ZIP 으로 묶기", "") { acts.push(Act::Zip); }
+                    if mi(ui, "ZIP 풀기 (새 폴더에)", "") { acts.push(Act::Unzip); }
                     ui.menu_button("지금 목록 저장 · 인쇄", |ui| { for (k, l) in [(2u8, "인쇄용 (HTML — 브라우저에서 인쇄)"), (1, "엑셀용 (CSV)"), (0, "글자만 (TXT)")] { if ui.button(l).clicked() { acts.push(Act::ExportList(k)); ui.close(); } } });
                     if mi(ui, "끝내기", "Ctrl+Q") { acts.push(Act::Quit); }
                 });
@@ -837,6 +917,7 @@ impl eframe::App for App {
                 ui.menu_button("보기", |ui| {
                     if mi(ui, if self.show_tree { "✔ 폴더 트리" } else { "폴더 트리" }, "Ctrl+E") { acts.push(Act::ToggleTree); }
                     if mi(ui, if self.show_hidden { "✔ 숨김 파일 표시" } else { "숨김 파일 표시" }, "") { acts.push(Act::ToggleHidden); }
+                    if mi(ui, if self.preview { "✔ 미리보기 창" } else { "미리보기 창" }, "Alt+P") { acts.push(Act::TogglePreview); }
                     if mi(ui, "폴더 크기 계산", "Ctrl+F9") { acts.push(Act::FolderSizes); }
                     if mi(ui, "확장자 색상…", "") { acts.push(Act::ColorsOpen); }
                     if mi(ui, "새로 고침", "F5") { acts.push(Act::Reload(a)); }
@@ -880,10 +961,12 @@ impl eframe::App for App {
         // 배치 계산
         let outer = Rect::from_min_max(Pos2::new(full.min.x, top.max.y), full.max).shrink(3.0);
         let tree_w = if self.show_tree { (outer.width() * 0.3).min(220.0) } else { 0.0 };
-        let area = Rect::from_min_max(outer.min + vec2(if self.show_tree { tree_w + 4.0 } else { 0.0 }, 0.0), outer.max - vec2(15.0, 15.0));
+        let pv_w = if self.preview { (outer.width() * 0.3).min(340.0) } else { 0.0 };
+        let area = Rect::from_min_max(outer.min + vec2(if self.show_tree { tree_w + 4.0 } else { 0.0 }, 0.0), outer.max - vec2(15.0 + if self.preview { pv_w + 4.0 } else { 0.0 }, 15.0));
+        if self.preview { self.preview_ui(ui, Rect::from_min_max(Pos2::new(outer.max.x - pv_w, outer.min.y), outer.max)); }
         if self.show_tree { self.tree_ui(ui, Rect::from_min_size(outer.min, vec2(tree_w, outer.height())), &mut acts); }
         // 오른쪽·아래쪽 끝의 "창 추가" 띠
-        for (side, r, tip) in [(true, Rect::from_min_max(Pos2::new(area.max.x + 2.0, area.min.y), Pos2::new(outer.max.x, area.max.y)), "오른쪽 끝에 창 추가"), (false, Rect::from_min_max(Pos2::new(area.min.x, area.max.y + 2.0), Pos2::new(area.max.x, outer.max.y)), "아래쪽 끝에 창 추가")] {
+        for (side, r, tip) in [(true, Rect::from_min_max(Pos2::new(area.max.x + 2.0, area.min.y), Pos2::new(area.max.x + 15.0, area.max.y)), "오른쪽 끝에 창 추가"), (false, Rect::from_min_max(Pos2::new(area.min.x, area.max.y + 2.0), Pos2::new(area.max.x, outer.max.y)), "아래쪽 끝에 창 추가")] {
             let resp = ui.interact(r, ui.scope_id().with(("addstrip", side)), Sense::click()).on_hover_text(tip);
             ui.painter().rect_filled(r, 2.0, if resp.hovered() { GREEN.gamma_multiply(0.35) } else { Color32::from_rgb(219, 223, 228) });
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "+", FontId::proportional(13.0), Color32::from_rgb(70, 70, 70));
@@ -1001,6 +1084,9 @@ impl eframe::App for App {
                     "help" => self.apply(&ctx, Act::Help),
                     "find" => { self.apply(&ctx, Act::FindOpen); if let Some(f) = &mut self.find { f.query = arg.to_string(); f.running = true; let (tx, rx) = channel(); f.rx = Some(rx); let (root, q, cancel, c2) = (f.root.clone(), f.query.clone(), f.cancel.clone(), ctx.clone()); std::thread::spawn(move || extra::find(root, q, cancel, FIND_LIMIT, tx, move || c2.request_repaint())); } }
                     "reveal" => self.apply(&ctx, Act::Reveal(home().join(arg))),
+                    "preview" => self.apply(&ctx, Act::TogglePreview),
+                    "zip" => self.apply(&ctx, Act::Zip),
+                    "unzip" => self.apply(&ctx, Act::Unzip),
                     "laysave" => self.apply(&ctx, Act::LayoutSave(arg.to_string())),
                     "layload" => { let f = layout_dir().join(format!("{arg}.ndir")); self.apply(&ctx, Act::LayoutLoad(f)); }
                     "sync" => self.apply(&ctx, Act::ToggleSync),
@@ -1233,6 +1319,9 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
                 it(ui, "이름 바꾸기", "F2", Act::StartRename);
                 it(ui, "삭제 (휴지통)", "Del", Act::Delete);
                 it(ui, "경로 복사", "Ctrl+Shift+C", Act::CopyPath);
+                ui.separator();
+                if e.ext == "zip" { it(ui, "ZIP 풀기 (새 폴더에)", "", Act::Unzip); } else { it(ui, "ZIP 으로 묶기", "", Act::Zip); }
+                it(ui, "이름 일괄 바꾸기…", "", Act::BatchOpen);
                 ui.separator();
                 it(ui, "속성", "Alt+Enter", Act::Props);
             });

@@ -7,10 +7,12 @@ edition = "2024"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 eframe = "0.38.1"
 egui_extras = "0.38.1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
 open = "5.4.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 trash = "5.4.2"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "s"

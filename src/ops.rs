@@ -108,6 +108,49 @@ pub fn batch_name(name: &str, is_dir: bool, i: usize, find: &str, rep: &str, pat
     format!("{}{ext}", pat.replace("{이름}", &stem).replace("{번호}", &format!("{:0w$}", start + i, w = digits.max(1))))
 }
 
+/// 고른 항목들을 ZIP 하나로 묶음. 돌려주는 값: 만든 파일
+pub fn zip_make(srcs: &[PathBuf], dir: &Path, ctl: &Ctl) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let first = srcs.first().ok_or("고른 항목이 없음")?;
+    let base = if srcs.len() == 1 { first.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "묶음".into()) };
+    let out = free_name(dir, &format!("{base}.zip"), "");
+    let run = || -> Result<(), String> {
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(&out).map_err(|e| e.to_string())?);
+        let opt = zip::write::SimpleFileOptions::default();
+        let mut stack: Vec<(PathBuf, String)> = srcs.iter().rev().map(|p| (p.clone(), p.file_name().unwrap_or_default().to_string_lossy().into_owned())).collect();
+        while let Some((p, name)) = stack.pop() {
+            if ctl.cancel.load(Ordering::Relaxed) { return Err("취소됨".into()); }
+            if p.is_dir() {
+                zw.add_directory(format!("{name}/"), opt).map_err(|e| e.to_string())?;
+                let mut kids: Vec<_> = std::fs::read_dir(&p).map_err(|e| format!("{}: {e}", p.display()))?.flatten().map(|e| e.path()).collect(); kids.sort(); kids.reverse();
+                for k in kids { let n = format!("{name}/{}", k.file_name().unwrap_or_default().to_string_lossy()); stack.push((k, n)); }
+            } else {
+                zw.start_file(name, opt).map_err(|e| e.to_string())?;
+                let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                std::io::copy(&mut f, &mut zw).map_err(|e| e.to_string())?;
+            }
+        }
+        zw.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())
+    };
+    match run() { Ok(_) => Ok(out), Err(e) => { let _ = std::fs::remove_file(&out); Err(e) } }
+}
+
+/// ZIP 을 같은 이름의 새 폴더에 풂. 압축 파일 밖으로 나가는 경로는 무시
+pub fn zip_extract(zipf: &Path, dir: &Path, ctl: &Ctl) -> Result<PathBuf, String> {
+    let mut za = zip::ZipArchive::new(std::fs::File::open(zipf).map_err(|e| e.to_string())?).map_err(|e| format!("ZIP 을 읽지 못함: {e}"))?;
+    let out = free_name(dir, &zipf.file_stem().unwrap_or_default().to_string_lossy(), "");
+    std::fs::create_dir(&out).map_err(|e| e.to_string())?;
+    for i in 0..za.len() {
+        if ctl.cancel.load(Ordering::Relaxed) { return Err("취소됨 — 풀던 폴더는 남아 있습니다".into()); }
+        let mut f = za.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = f.enclosed_name() else { continue };
+        let to = out.join(rel);
+        if f.is_dir() { std::fs::create_dir_all(&to).map_err(|e| e.to_string())?; }
+        else { if let Some(par) = to.parent() { std::fs::create_dir_all(par).map_err(|e| e.to_string())?; } let mut o = std::fs::File::create(&to).map_err(|e| e.to_string())?; std::io::copy(&mut f, &mut o).map_err(|e| e.to_string())?; }
+    }
+    Ok(out)
+}
+
 pub fn new_folder(dir: &Path) -> Result<PathBuf, String> {
     let p = free_name(dir, "새 폴더", "");
     std::fs::create_dir(&p).map(|_| p).map_err(|e| e.to_string())
@@ -148,6 +191,11 @@ mod tests {
         assert_eq!(batch_name("보고서_초안.docx", false, 0, "초안", "최종", "", 1, 2), "보고서_최종.docx");
         assert_eq!(batch_name("a.pdf", false, 2, "", "", "{번호}. {이름}", 1, 2), "03. a.pdf");
         assert_eq!(batch_name("폴더.v1", true, 0, "", "", "{이름}_{번호}", 10, 3), "폴더.v1_010");
+        std::fs::create_dir_all(d.join("묶을것/안")).unwrap(); std::fs::write(d.join("묶을것/안/한글.txt"), "내용").unwrap(); std::fs::write(d.join("묶을것/a.txt"), "A").unwrap();
+        let z = zip_make(&[d.join("묶을것")], &d, &Ctl::default()).unwrap(); assert_eq!(z, d.join("묶을것.zip"));
+        let x = zip_extract(&z, &d, &Ctl::default()).unwrap(); assert_eq!(x, d.join("묶을것 (2)"), "같은 이름 폴더가 있으면 비켜 감");
+        assert_eq!(std::fs::read_to_string(x.join("묶을것/안/한글.txt")).unwrap(), "내용");
+        std::fs::remove_dir_all(&x).unwrap(); std::fs::remove_dir_all(d.join("묶을것")).unwrap(); std::fs::remove_file(&z).unwrap();
         assert_eq!(new_folder(&d).unwrap(), d.join("새 폴더")); assert_eq!(new_folder(&d).unwrap(), d.join("새 폴더 (2)"));
     }
 }
