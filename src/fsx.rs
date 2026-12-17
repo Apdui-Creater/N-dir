@@ -6,6 +6,15 @@ use std::time::SystemTime;
 #[derive(Clone, Debug)]
 pub struct Entry { pub name: String, pub path: PathBuf, pub dir: bool, pub size: u64, pub mtime: Option<SystemTime>, pub ext: String, pub hidden: bool }
 
+/// 경로 정리: "." 과 ".." 을 풀어 냄 (디스크를 읽지 않음). "C:" 처럼 드라이브만 쓰면 "C:\\" 로
+pub fn clean(p: &Path) -> PathBuf {
+    use std::path::Component::*;
+    let mut out = PathBuf::new();
+    for c in p.components() { match c { CurDir => {} ParentDir => { if !out.pop() { out.push(".."); } } other => out.push(other.as_os_str()) } }
+    if cfg!(windows) { let s = out.to_string_lossy(); if s.len() == 2 && s.ends_with(':') { return PathBuf::from(format!("{s}\\")); } }
+    if out.as_os_str().is_empty() { p.to_path_buf() } else { out }
+}
+
 /// 드라이브 목록을 보여 주는 가상 폴더
 pub const PC: &str = "내 PC";
 
@@ -142,6 +151,7 @@ mod tests {
     #[test] fn filter() {
         assert!(matches("보고서.PDF", "*.pdf;*.docx")); assert!(matches("a.docx", "*.pdf *.docx")); assert!(!matches("a.xlsx", "*.pdf;*.docx"));
         assert!(matches("Term Sheet.xlsx", "term")); assert!(matches("x", "")); assert!(matches("a1.txt", "a?.txt"));
+        assert_eq!(clean(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d")); assert_eq!(clean(Path::new(PC)), PathBuf::from(PC));
         assert_eq!(human(500), "500 B"); assert_eq!(human(1536), "1.5 KB");
     }
 }
