@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a11";
+const VERSION: &str = "3.0.0-a12";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -98,7 +98,7 @@ fn load_icon(_ctx: &egui::Context, _key: &str, _e: &Entry, _own: bool) -> Option
 
 struct ScanMsg { tab: u64, seq: u64, path: PathBuf, record: bool, res: Result<Vec<Entry>, String> }
 
-enum Act { DupTab(PaneId, usize), CloseOthers(PaneId, usize), ViewOpt(u8), FilterSave, FilterUse(String), FilterDel(usize), Zip, Unzip, TogglePreview, LayoutAsk, LayoutSave(String), LayoutLoad(PathBuf), LayoutDel(PathBuf), LayoutFolder, BatchOpen, BatchApply, ExportList(u8), ToggleSync, CancelOp, DragFiles(PaneId, PathBuf), ColorsOpen, Props, SelectOnly(PaneId, PathBuf), Move(u8, bool), NextTab(i32), NextPane(i32), FavAdd, FavDel(usize), ToggleHidden, ToggleTree, FolderSizes, CopyPath, InvertSel, Zoom(i32), FindOpen, Reveal(PathBuf), TreeToggle(PathBuf), Focus(u8), Help, Quit, Fullscreen, OpenOutside, NewTabAt, Mail, Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
+enum Act { AskPurge, Purge, DupTab(PaneId, usize), CloseOthers(PaneId, usize), ViewOpt(u8), FilterSave, FilterUse(String), FilterDel(usize), Zip, Unzip, TogglePreview, LayoutAsk, LayoutSave(String), LayoutLoad(PathBuf), LayoutDel(PathBuf), LayoutFolder, BatchOpen, BatchApply, ExportList(u8), ToggleSync, CancelOp, DragFiles(PaneId, PathBuf), ColorsOpen, Props, SelectOnly(PaneId, PathBuf), Move(u8, bool), NextTab(i32), NextPane(i32), FavAdd, FavDel(usize), ToggleHidden, ToggleTree, FolderSizes, CopyPath, InvertSel, Zoom(i32), FindOpen, Reveal(PathBuf), TreeToggle(PathBuf), Focus(u8), Help, Quit, Fullscreen, OpenOutside, NewTabAt, Mail, Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
 
 #[derive(Serialize, Deserialize)]
 struct SavedPane { id: PaneId, cur: usize, tabs: Vec<(PathBuf, Sort)>, #[serde(default)] colw: Option<[f32; 3]>, #[serde(default)] filter: String }
@@ -148,6 +148,8 @@ struct App {
     hide_temp: bool,              // 임시 파일 숨기기
     filters: Vec<String>,         // 저장해 둔 필터
     sync: bool,                   // 창 연동 이동
+    purge: Option<Vec<PathBuf>>,   // 완전 삭제 확인 창
+    zones: Vec<(Rect, PathBuf)>,   // 지난 화면에서 각 창의 목록 자리와 폴더 (밖에서 끌어다 놓을 때 어느 창인지 알기 위해)
     v_down: bool, // Ctrl+V 가 지난 화면에서 눌려 있었는지 (Windows)
     help: bool,
     fullscreen: bool,
@@ -162,6 +164,7 @@ struct App {
     running: usize,
     notice: Option<Notice>,
     rename: Option<Rename>,
+    inject: Vec<egui::Event>,   // 시험용: 가짜 마우스 입력
     script: Vec<(f32, String)>, // 시험용: 정해진 시각에 실행할 명령
     t0: std::time::Instant,
 }
@@ -219,7 +222,7 @@ impl App {
         let (tree_tx, tree_rx) = channel();
         let (size_tx, size_rx) = channel();
         let (pv_tx, pv_rx) = channel();
-        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_w: 220.0, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, preview: false, pv_ready: None, pv: None, pv_tx, pv_rx, layouts: vec![], name_input: None, batch: None, keep_dirs: false, hide_temp: false, filters: vec![], sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
+        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_w: 220.0, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, purge: None, zones: vec![], preview: false, pv_ready: None, pv: None, pv_tx, pv_rx, layouts: vec![], name_input: None, batch: None, keep_dirs: false, hide_temp: false, filters: vec![], sync: false, ctl: None, file_drag: None, color_edit: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, inject: vec![], script: vec![], t0: std::time::Instant::now() };
         if !a.load() {
             a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
             let ids: Vec<PaneId> = start_dirs().into_iter().map(|d| a.new_pane(vec![(d, Sort::default())], 0)).collect();
@@ -380,6 +383,8 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, a: Act) {
         match a {
+            Act::AskPurge => { let v = self.selection(self.active); if !v.is_empty() { self.purge = Some(v); } }
+            Act::Purge => { if let Some(v) = self.purge.take() { let (tx, c2) = (self.op_tx.clone(), ctx.clone()); self.running += 1; std::thread::spawn(move || { let out = ops::purge(&v); let _ = tx.send(OpDone { cut: None, what: "완전 삭제", dest: None, out }); c2.request_repaint(); }); } }
             Act::DupTab(p, i) => { self.next_tab += 1; let id = self.next_tab; if let Some(pp) = self.panes.get_mut(&p) { if i < pp.tabs.len() {
                 let o = &pp.tabs[i]; let mut t = Tab::new(id, o.path.clone(), o.sort); // 선택과 방문 기록까지 그대로 복제
                 t.sel = o.sel.clone(); t.hist = o.hist.clone(); t.hpos = o.hpos; t.anchor = o.anchor; t.cursor = o.cursor;
@@ -433,7 +438,13 @@ impl App {
                 match std::fs::write(&f, extra::list_text(&title, &rows, kind)) { Ok(_) => { let _ = open::that_detached(&f); self.notice = Some(Notice { text: format!("목록을 저장함: {}", f.display()), bad: false, retry: None }); } Err(e) => self.notice = Some(Notice { text: format!("목록을 저장하지 못했습니다: {e}"), bad: true, retry: None }) }
             } }
             Act::CancelOp => { if let Some(c) = &self.ctl { c.cancel.store(true, Ordering::Relaxed); } }
-            Act::DragFiles(p, path) => { self.active = p; let sel = self.selection(p); self.file_drag = Some(if sel.contains(&path) { sel } else { vec![path] }); }
+            Act::DragFiles(p, path) => { self.active = p; let sel = self.selection(p); let files = if sel.contains(&path) { sel } else { vec![path] };
+                // Windows: 운영체제의 끌어다 놓기로 넘김 → 탐색기·다른 프로그램에도, N-dir 의 다른 창에도 놓을 수 있음. 놓을 때까지 여기서 기다림
+                #[cfg(windows)]
+                { let _moved = win::drag_out(&files); let dirs: Vec<PathBuf> = files.iter().filter_map(|f| f.parent().map(Path::to_path_buf)).collect::<BTreeSet<_>>().into_iter().collect(); self.reload_dirs(ctx, &dirs, &[]); ctx.request_repaint(); }
+                #[cfg(not(windows))]
+                { self.file_drag = Some(files); }
+            }
             Act::ColorsOpen => { // 같은 색끼리 한 줄로 묶어 보여 줌
                 let mut groups: Vec<(String, Color32)> = vec![]; let mut keys: Vec<&String> = self.ext_colors.keys().collect(); keys.sort();
                 for k in keys { if let Some(c) = hex(&self.ext_colors[k]) { match groups.iter_mut().find(|g| g.1 == c) { Some(g) => { g.0.push(' '); g.0.push_str(k); } None => groups.push((k.clone(), c)) } } }
@@ -619,13 +630,14 @@ impl App {
             }
             if !typing {
                 if i.consume_key(ctrl, Key::A) { acts.push(Act::SelectAll); }
+                if i.consume_key(Modifiers::SHIFT, Key::Delete) { acts.push(Act::AskPurge); }
                 if i.consume_key(Modifiers::NONE, Key::Delete) { acts.push(Act::Delete); }
                 if i.consume_key(Modifiers::NONE, Key::F2) { acts.push(Act::StartRename); }
                 if i.consume_key(Modifiers::ALT, Key::Enter) { acts.push(Act::Props); }
                 if i.consume_key(Modifiers::NONE, Key::Enter) { acts.push(Act::OpenSel); }
                 // 복사·잘라내기·붙여넣기는 운영체제가 따로 이벤트로 알려 준다
                 let mut ev = vec![];
-                i.events.retain(|e| match e { egui::Event::Copy => { ev.push(Act::Copy(false)); false } egui::Event::Cut => { ev.push(Act::Copy(true)); false } egui::Event::Paste(_) | egui::Event::PasteImage(_) => { if cfg!(not(windows)) { ev.push(Act::Paste); } false } _ => true });
+                i.events.retain(|e| match e { egui::Event::Copy => { ev.push(Act::Copy(false)); false } egui::Event::Cut => { ev.push(if i.modifiers.shift && !i.modifiers.command { Act::AskPurge } else { Act::Copy(true) }); false } egui::Event::Paste(_) | egui::Event::PasteImage(_) => { if cfg!(not(windows)) { ev.push(Act::Paste); } false } _ => true });
                 acts.extend(ev);
             }
         });
@@ -651,6 +663,13 @@ impl App {
         }
         rows.push((0, fsx::PC.to_string(), pc.clone(), false));
         walk(self, &pc, 1, &mut rows);
+        // 머리줄: 제목과 닫기 단추
+        let head = Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(rect.width() - 2.0, 22.0));
+        ui.painter().rect_filled(head, 0.0, HEAD);
+        let mut hu = ui.new_child(UiBuilder::new().max_rect(head.shrink2(vec2(3.0, 1.0))).layout(Layout::right_to_left(Align::Center)).id_salt("treehead"));
+        if icon(&mut hu, Ic::Close, "폴더 트리 닫기 (Ctrl+E)", Sense::click()).clicked() { acts.push(Act::ToggleTree); }
+        hu.with_layout(Layout::left_to_right(Align::Center), |ui| { ui.label(egui::RichText::new("폴더").size(12.0)); });
+        let rect = Rect::from_min_max(Pos2::new(rect.min.x, head.max.y), rect.max);
         let mut tu = ui.new_child(UiBuilder::new().max_rect(rect.shrink(2.0)).id_salt("tree"));
         tu.spacing_mut().item_spacing = vec2(0.0, 0.0);
         tu.set_clip_rect(rect.shrink(1.0));
@@ -701,8 +720,10 @@ impl App {
         }
         let mut pu = ui.new_child(UiBuilder::new().max_rect(rect.shrink(6.0)).id_salt("preview"));
         pu.set_clip_rect(rect.shrink(1.0));
-        let Some(pv) = &self.pv else { pu.label(egui::RichText::new(if sel.len() > 1 { format!("{}개 선택됨", sel.len()) } else { "파일을 하나 고르면 여기에 보입니다".into() }).color(Color32::GRAY)); return };
-        pu.add(egui::Label::new(egui::RichText::new(pv.path.file_name().unwrap_or_default().to_string_lossy()).strong()).truncate());
+        let Some(pv) = &self.pv else { let mut close = false; pu.horizontal(|ui| { if icon(ui, Ic::Close, "미리보기 창 닫기 (Alt+P)", Sense::click()).clicked() { close = true; } ui.label(egui::RichText::new(if sel.len() > 1 { format!("{}개 선택됨", sel.len()) } else { "파일을 하나 고르면 여기에 보입니다".into() }).color(Color32::GRAY)); }); if close { self.preview = false; } return };
+        let mut close = false;
+        pu.horizontal(|ui| { if icon(ui, Ic::Close, "미리보기 창 닫기 (Alt+P)", Sense::click()).clicked() { close = true; } ui.add(egui::Label::new(egui::RichText::new(pv.path.file_name().unwrap_or_default().to_string_lossy()).strong()).truncate()); });
+        if close { self.preview = false; return; }
         let when = pv.mtime.map(|m| chrono::DateTime::<chrono::Local>::from(m).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
         pu.label(egui::RichText::new(format!("{} · {when}", fsx::human(pv.size))).size(11.0).color(Color32::GRAY));
         pu.separator();
@@ -723,6 +744,18 @@ impl App {
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| { egui::Grid::new("keys").num_columns(2).spacing([18.0, 3.0]).striped(true).show(ui, |ui| { for (k, d) in KEYS { ui.label(egui::RichText::new(*k).strong()); ui.label(*d); ui.end_row(); } }); });
             });
             self.help = open;
+        }
+        if let Some(v) = &self.purge {
+            let (mut yes, mut no) = (false, false);
+            egui::Window::new("완전히 삭제").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                let what = if v.len() == 1 { format!("'{}'", v[0].file_name().unwrap_or_default().to_string_lossy()) } else { format!("항목 {}개", v.len()) };
+                ui.label(format!("{what}을(를) 완전히 삭제하시겠습니까?"));
+                ui.label(egui::RichText::new("휴지통으로 가지 않아 되돌릴 수 없습니다.").color(Color32::from_rgb(170, 50, 0)));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| { if ui.button("   예 (Enter)   ").clicked() { yes = true; } if ui.button("   아니요 (Esc)   ").clicked() { no = true; } });
+                ui.input(|i| { if i.key_pressed(Key::Enter) { yes = true; } if i.key_pressed(Key::Escape) { no = true; } });
+            });
+            if yes { acts.push(Act::Purge); } else if no { self.purge = None; }
         }
         if let Some(name) = &mut self.name_input {
             let (mut open, mut go) = (true, false);
@@ -792,7 +825,10 @@ impl App {
         let Some(f) = &mut self.find else { return };
         if !f.open { return; }
         let mut open = true; let mut start = false;
-        egui::Window::new("찾기").open(&mut open).collapsible(false).default_size([560.0, 380.0]).show(ctx, |ui| {
+        // 찾기는 따로 떨어진 창: N-dir 창 밖으로 옮겨 둘 수 있음
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("ndir-find"), egui::ViewportBuilder::default().with_title("N-dir 찾기").with_inner_size([600.0, 420.0]), |ui, _class| {
+            if ui.ctx().input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape)) { open = false; }
+            egui::Frame::new().inner_margin(8.0).fill(ui.visuals().panel_fill).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("이름");
                 let r = ui.add(egui::TextEdit::singleline(&mut f.query).desired_width(240.0).hint_text("예: 제안서  또는  *.pdf;*.docx"));
@@ -820,6 +856,7 @@ impl App {
                     text(ui, r, Pos2::new(r.min.x + wn, r.center().y), Align2::LEFT_CENTER, &p.parent().map(|q| q.to_string_lossy().into_owned()).unwrap_or_default(), Color32::GRAY);
                     if resp.on_hover_text("두 번 누르면 그 폴더로 이동해 이 항목을 선택").double_clicked() { acts.push(Act::Reveal(p.clone())); }
                 }
+            });
             });
         });
         f.open = open;
@@ -866,6 +903,7 @@ fn icon(ui: &mut egui::Ui, kind: Ic, tip: &str, sense: Sense) -> egui::Response 
 
 impl eframe::App for App {
     fn on_exit(&mut self) { self.save_state(); }
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) { raw.events.append(&mut self.inject); }
 
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1052,12 +1090,13 @@ impl eframe::App for App {
         }
 
         let mut drop_to: Option<PathBuf> = None;
+        let mut zones: Vec<(Rect, PathBuf)> = vec![];
         for (pid, r) in rects {
             let Some(mut pane) = self.panes.remove(&pid) else { continue };
             if !pane.tab().loaded && pane.tab().pending.is_none() { let p = pane.tab().path.clone(); self.panes.insert(pid, pane); self.nav(&ctx, pid, p, false); pane = self.panes.remove(&pid).unwrap(); }
             let cut: BTreeSet<PathBuf> = self.clip.as_ref().filter(|c| c.cut).map(|c| c.paths.iter().cloned().collect()).unwrap_or_default();
             let empty = HashMap::new();
-            let px = Px { rename: &mut self.rename, cut: &cut, icons: &mut self.icons, colors: if self.use_colors { &self.colors } else { &empty }, focus: &mut self.focus, dragging: self.file_drag.as_deref(), drop: &mut drop_to };
+            let px = Px { rename: &mut self.rename, cut: &cut, icons: &mut self.icons, colors: if self.use_colors { &self.colors } else { &empty }, focus: &mut self.focus, dragging: self.file_drag.as_deref(), drop: &mut drop_to, zones: &mut zones };
             pane_ui(ui, pid, to_rect(r), &mut pane, pid == self.active, &mut acts, px);
             self.panes.insert(pid, pane);
         }
@@ -1085,7 +1124,20 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         let (lay, dropped): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| p.extension().map_or(false, |x| x == "ndir"));
         if let Some(f) = lay.first() { let d = layout_dir(); let _ = std::fs::create_dir_all(&d); let to = ops::free_name(&d, &f.file_name().unwrap_or_default().to_string_lossy(), ""); let _ = std::fs::copy(f, &to); self.scan_layouts(); self.load_layout_file(&to); }
-        if !dropped.is_empty() { if let Some(t) = drop_to.clone().or_else(|| self.cur_dir(self.active)).filter(|d| d != Path::new(fsx::PC)) { self.run_transfer(&ctx, dropped, t, false, None); } }
+        if !dropped.is_empty() {
+            // 어느 창에 놓았는지: Windows 는 끄는 동안 마우스 위치가 전달되지 않아 직접 물어봄
+            #[cfg(windows)] let at = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
+            #[cfg(not(windows))] let at: Option<Pos2> = None;
+            let target = at.and_then(|p| self.zones.iter().find(|(r, _)| r.contains(p)).map(|z| z.1.clone())).or_else(|| drop_to.clone()).or_else(|| self.cur_dir(self.active)).filter(|d| d != Path::new(fsx::PC));
+            if let Some(t) = target {
+                let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
+                let files: Vec<PathBuf> = dropped.into_iter().filter(|f| f.parent() != Some(t.as_path()) && !t.starts_with(f)).collect();
+                // 탐색기와 같은 규칙: 같은 드라이브면 이동, 다른 드라이브면 복사 (Ctrl 을 누르고 있으면 복사)
+                let copy = ctx.input(|i| i.modifiers.command) || files.first().map_or(true, |f| root(f) != root(&t));
+                if !files.is_empty() { self.run_transfer(&ctx, files, t, !copy, None); }
+            }
+        }
+        self.zones = zones;
         self.windows_ui(&ctx, &mut acts);
         for a in acts {
             let a = match a { Act::CloseTab(p, usize::MAX) => Act::CloseTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)), x => x };
@@ -1150,6 +1202,9 @@ impl eframe::App for App {
                     "newfolder" => self.apply(&ctx, Act::NewFolder),
                     "rename" => { let v = self.selection(a); if let Some(p) = v.first() { self.apply(&ctx, Act::CommitRename(p.clone(), arg.to_string())); } }
                     "show" => {}
+                    "mmove" | "mdown" | "mup" => { let w: Vec<f32> = arg.split(' ').filter_map(|x| x.parse().ok()).collect(); let pos = Pos2::new(w[0], w[1]);
+                        self.inject.push(egui::Event::PointerMoved(pos));
+                        if op != "mmove" { self.inject.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: op == "mdown", modifiers: Modifiers::NONE }); } }
                     "div" => { // div <세로줄 번호> <위치> [shift]
                         let w: Vec<&str> = arg.split(' ').collect();
                         let (mut rc, mut dv) = (vec![], vec![]);
@@ -1170,10 +1225,10 @@ impl eframe::App for App {
 }
 
 /// 창 하나를 그릴 때 함께 넘기는 것들
-struct Px<'a> { rename: &'a mut Option<Rename>, cut: &'a BTreeSet<PathBuf>, icons: &'a mut Icons, colors: &'a HashMap<String, Color32>, focus: &'a mut Option<(PaneId, u8)>, dragging: Option<&'a [PathBuf]>, drop: &'a mut Option<PathBuf> }
+struct Px<'a> { rename: &'a mut Option<Rename>, cut: &'a BTreeSet<PathBuf>, icons: &'a mut Icons, colors: &'a HashMap<String, Color32>, focus: &'a mut Option<(PaneId, u8)>, dragging: Option<&'a [PathBuf]>, drop: &'a mut Option<PathBuf>, zones: &'a mut Vec<(Rect, PathBuf)> }
 
 fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: bool, acts: &mut Vec<Act>, px: Px) {
-    let Px { rename, cut, icons, colors, focus, dragging, drop } = px;
+    let Px { rename, cut, icons, colors, focus, dragging, drop, zones } = px;
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, Color32::WHITE);
     if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !active { acts.push(Act::Activate(pid)); }
@@ -1310,6 +1365,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     let tab_id = pane.tab().id;
     let n = pane.tab().shown.len();
     let mods = ui.input(|i| i.modifiers);
+    if path != Path::new(fsx::PC) { zones.push((list, path.clone())); }
     if ui.rect_contains_pointer(list) && path != Path::new(fsx::PC) { *drop = Some(path.clone()); }
     if dragging.is_some() && ui.rect_contains_pointer(list) && path != Path::new(fsx::PC) { *drop = Some(path.clone()); ui.painter().rect_stroke(list, 0.0, Stroke::new(2.0, GREEN), StrokeKind::Inside); }
     let mut sa = egui::ScrollArea::vertical().id_salt((pid, tab_id)).auto_shrink([false, false]);

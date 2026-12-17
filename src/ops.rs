@@ -91,6 +91,13 @@ pub fn to_trash(paths: &[PathBuf]) -> Outcome {
     o
 }
 
+/// 휴지통을 거치지 않고 바로 지움 (되돌릴 수 없음)
+pub fn purge(paths: &[PathBuf]) -> Outcome {
+    let mut o = Outcome::default();
+    for p in paths { match if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) } { Ok(_) => o.done.push(p.clone()), Err(e) => o.failed.push((p.clone(), e.to_string())) } }
+    o
+}
+
 pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     let n = new_name.trim();
     if n.is_empty() || n.contains(['/', '\\']) || (cfg!(windows) && n.contains(['<', '>', ':', '"', '|', '?', '*'])) { return Err("쓸 수 없는 이름".into()); }
