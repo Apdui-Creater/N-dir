@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a5";
+const VERSION: &str = "3.0.0-a6";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -93,7 +93,7 @@ fn load_icon(_ctx: &egui::Context, _key: &str, _e: &Entry, _own: bool) -> Option
 
 struct ScanMsg { tab: u64, seq: u64, path: PathBuf, record: bool, res: Result<Vec<Entry>, String> }
 
-enum Act { Move(u8, bool), NextTab(i32), NextPane(i32), FavAdd, FavDel(usize), ToggleHidden, ToggleTree, FolderSizes, CopyPath, InvertSel, Zoom(i32), FindOpen, Reveal(PathBuf), TreeToggle(PathBuf), Focus(u8), Help, Quit, Fullscreen, OpenOutside, NewTabAt, Mail, Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
+enum Act { Props, SelectOnly(PaneId, PathBuf), Move(u8, bool), NextTab(i32), NextPane(i32), FavAdd, FavDel(usize), ToggleHidden, ToggleTree, FolderSizes, CopyPath, InvertSel, Zoom(i32), FindOpen, Reveal(PathBuf), TreeToggle(PathBuf), Focus(u8), Help, Quit, Fullscreen, OpenOutside, NewTabAt, Mail, Split(PaneId, bool), AddEdge(bool), DragPane(PaneId), Copy(bool), Paste, Delete, StartRename, CommitRename(PathBuf, String), NewFolder, SelectAll, OpenSel, Retry, Nav(PaneId, PathBuf), Back(PaneId), Fwd(PaneId), Up(PaneId), Reload(PaneId), NewTab(PaneId), CloseTab(PaneId, usize), SelTab(PaneId, usize), ReopenTab(PaneId), ClosePane(PaneId), Activate(PaneId), Open(PathBuf), SortBy(PaneId, u8), Refilter(PaneId), Preset(usize), Undo, ClearErr(PaneId) }
 
 #[derive(Serialize, Deserialize)]
 struct SavedPane { id: PaneId, cur: usize, tabs: Vec<(PathBuf, Sort)> }
@@ -127,6 +127,7 @@ struct App {
     size_rx: Receiver<(u64, PathBuf, u64, usize)>,
     size_cancel: Arc<AtomicBool>,
     focus: Option<(PaneId, u8)>,
+    v_down: bool, // Ctrl+V 가 지난 화면에서 눌려 있었는지 (Windows)
     help: bool,
     fullscreen: bool,
     zoom: f32,
@@ -171,7 +172,7 @@ impl App {
         let (op_tx, op_rx) = channel();
         let (tree_tx, tree_rx) = channel();
         let (size_tx, size_rx) = channel();
-        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
+        let mut a = App { tree: Node::Pane(0), panes: HashMap::new(), hidden: vec![], saved_tree: None, undo: vec![], active: 0, next_pane: 0, next_tab: 0, show_hidden: false, tx, rx, drag: None, pane_drag: None, icons: Icons::default(), favorites: vec![], show_tree: false, tree_open: BTreeSet::new(), tree_kids: HashMap::new(), tree_wait: BTreeSet::new(), tree_tx, tree_rx, find: None, size_tx, size_rx, size_cancel: Arc::new(AtomicBool::new(false)), focus: None, v_down: false, help: false, fullscreen: false, zoom: 1.0, ext_colors: default_colors(), use_colors: true, colors: HashMap::new(), clip: None, clip_seq: 0, op_tx, op_rx, running: 0, notice: None, rename: None, script: vec![], t0: std::time::Instant::now() };
         if !a.load() {
             a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
             let ids: Vec<PaneId> = start_dirs().into_iter().map(|d| a.new_pane(vec![(d, Sort::default())], 0)).collect();
@@ -264,13 +265,13 @@ impl App {
     fn run_transfer(&mut self, ctx: &egui::Context, srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, clip_seq: Option<u64>) {
         let (tx, ctx) = (self.op_tx.clone(), ctx.clone());
         self.running += 1;
-        std::thread::spawn(move || { let out = ops::transfer(&srcs, &dest, cut); let _ = tx.send(OpDone { cut: if cut { clip_seq.or(Some(0)) } else { None }, what: if cut { "이동" } else { "복사" }, dest: Some(dest), out }); ctx.request_repaint(); });
+        std::thread::spawn(move || { let out = ops::transfer(&srcs, &dest, cut); #[cfg(windows)] if cut && clip_seq.is_none() && out.failed.is_empty() { win::clip_clear(); } let _ = tx.send(OpDone { cut: if cut { clip_seq.or(Some(0)) } else { None }, what: if cut { "이동" } else { "복사" }, dest: Some(dest), out }); ctx.request_repaint(); });
     }
     fn ops_done(&mut self, ctx: &egui::Context) {
         while let Ok(d) = self.op_rx.try_recv() {
             self.running = self.running.saturating_sub(1);
             // 잘라낸 목록은 "실제로 옮겨진 것"만 뺀다. 그 사이 사용자가 새로 복사했으면(번호가 다르면) 건드리지 않는다
-            if let (Some(seq), Some(c)) = (d.cut, &mut self.clip) { if c.cut && c.seq == seq { c.paths.retain(|p| !d.out.done.contains(p)); if c.paths.is_empty() { self.clip = None; } } }
+            if let (Some(seq), Some(c)) = (d.cut, &mut self.clip) { if c.cut && c.seq == seq { c.paths.retain(|p| !d.out.done.contains(p)); if c.paths.is_empty() { self.clip = None; #[cfg(windows)] win::clip_clear(); } else { #[cfg(windows)] win::clip_set(&c.paths, true); } } }
             let mut dirs: Vec<PathBuf> = d.dest.iter().cloned().collect();
             for p in d.out.done.iter().chain(d.out.failed.iter().map(|f| &f.0)) { if let Some(par) = p.parent() { if !dirs.contains(&par.to_path_buf()) { dirs.push(par.to_path_buf()); } } }
             self.reload_dirs(ctx, &dirs, &d.out.made);
@@ -299,6 +300,8 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, a: Act) {
         match a {
+            Act::Props => { let v = self.selection(self.active); let t = v.first().cloned().or_else(|| self.cur_dir(self.active)); if let Some(_p) = t.filter(|d| d != Path::new(fsx::PC)) { #[cfg(windows)] win::properties(&_p); #[cfg(not(windows))] { self.notice = Some(Notice { text: "속성 창은 Windows 에서만 됩니다".into(), bad: false, retry: None }); } } }
+            Act::SelectOnly(p, path) => { self.active = p; if let Some(pp) = self.panes.get_mut(&p) { let t = pp.tab(); if !t.sel.contains(&path) { t.cursor = t.shown.iter().position(|&i| t.entries[i].path == path); t.anchor = t.cursor; t.sel = [path].into_iter().collect(); } } }
             Act::Move(k, shift) => { if let Some(pp) = self.panes.get_mut(&self.active) { let t = pp.tab(); let n = t.shown.len(); if n > 0 {
                 let page = ((t.view_h / ROW_H) as usize).max(2) - 1;
                 let new = match (t.cursor, k) { (None, 3) => n - 1, (None, _) => 0, (Some(c), 0) => c.saturating_sub(1), (Some(c), 1) => (c + 1).min(n - 1), (_, 2) => 0, (_, 3) => n - 1, (Some(c), 4) => c.saturating_sub(page), (Some(c), _) => (c + page).min(n - 1) };
@@ -335,8 +338,25 @@ impl App {
             Act::Split(p, side) => { if let Some(path) = self.cur_dir(p) { self.push_undo(); let id = self.new_pane(vec![(path, Sort::default())], 0); self.tree.split(p, id, side, false); self.saved_tree = None; self.active = id; } }
             Act::AddEdge(side) => { self.push_undo(); let id = self.new_pane(vec![(PathBuf::from(fsx::PC), Sort::default())], 0); self.tree.add_edge(id, side, false); self.saved_tree = None; self.active = id; }
             Act::DragPane(p) => { self.pane_drag = Some(p); self.active = p; }
-            Act::Copy(cut) => { let v = self.selection(self.active); if !v.is_empty() { self.clip_seq += 1; let n = v.len(); self.clip = Some(Clip { paths: v, cut, seq: self.clip_seq }); self.notice = Some(Notice { text: format!("{n}개 {}", if cut { "잘라냄 — 붙여 넣을 곳에서 Ctrl+V" } else { "복사함" }), bad: false, retry: None }); } }
-            Act::Paste => { if let (Some(dest), Some(c)) = (self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)), &self.clip) { let (srcs, cut, seq) = (c.paths.clone(), c.cut, c.seq); self.run_transfer(ctx, srcs, dest, cut, Some(seq)); } }
+            Act::Copy(cut) => { let v = self.selection(self.active); if !v.is_empty() {
+                self.clip_seq += 1; let n = v.len();
+                #[cfg(windows)] win::clip_set(&v, cut);
+                #[cfg(not(windows))] ctx.copy_text(v.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")); // 글자로도 올려 두어야 붙여넣기 키가 전달됨
+                self.clip = Some(Clip { paths: v, cut, seq: self.clip_seq });
+                self.notice = Some(Notice { text: format!("{n}개 {}", if cut { "잘라냄 — 붙여 넣을 곳에서 Ctrl+V" } else { "복사함" }), bad: false, retry: None });
+            } }
+            Act::Paste => { if let Some(dest) = self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)) {
+                // 탐색기에서 복사한 파일도 받음: 운영체제 클립보드를 먼저 보고, 우리가 올린 것과 같으면 안쪽 기록(번호)을 씀
+                #[cfg(windows)] let os = win::clip_get();
+                #[cfg(not(windows))] let os: Option<(Vec<PathBuf>, bool)> = None;
+                let job = match (&self.clip, os) {
+                    (Some(c), Some((p, _))) if c.paths == p => Some((c.paths.clone(), c.cut, Some(c.seq))),
+                    (_, Some((p, cut))) => Some((p, cut, None)),
+                    (Some(c), None) => Some((c.paths.clone(), c.cut, Some(c.seq))),
+                    (None, None) => None,
+                };
+                if let Some((srcs, cut, seq)) = job { self.run_transfer(ctx, srcs, dest, cut, seq); }
+            } }
             Act::Retry => { if let Some(Notice { retry: Some((srcs, dest, cut)), .. }) = self.notice.take() { let seq = self.clip.as_ref().map(|c| c.seq); self.run_transfer(ctx, srcs, dest, cut, seq); } }
             Act::Delete => { let v = self.selection(self.active); if !v.is_empty() { let (tx, c2) = (self.op_tx.clone(), ctx.clone()); self.running += 1; std::thread::spawn(move || { let out = ops::to_trash(&v); let _ = tx.send(OpDone { cut: None, what: "삭제", dest: None, out }); c2.request_repaint(); }); } }
             Act::StartRename => { if let Some(p) = self.selection(self.active).first() { let text = p.file_name().unwrap_or_default().to_string_lossy().into_owned(); self.rename = Some(Rename { path: p.clone(), text, focus: true }); } }
@@ -414,6 +434,8 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        #[cfg(windows)]
+        { let down = ctx.input(|i| i.focused) && win::ctrl_v_down(); if down && !self.v_down && !ctx.memory(|m| m.focused().is_some()) { acts.push(Act::Paste); } self.v_down = down; }
         let a = self.active;
         let typing = ctx.memory(|m| m.focused().is_some());
         ctx.input_mut(|i| {
@@ -461,7 +483,8 @@ impl App {
                 if i.consume_key(Modifiers::NONE, Key::Enter) { acts.push(Act::OpenSel); }
                 // 복사·잘라내기·붙여넣기는 운영체제가 따로 이벤트로 알려 준다
                 let mut ev = vec![];
-                i.events.retain(|e| match e { egui::Event::Copy => { ev.push(Act::Copy(false)); false } egui::Event::Cut => { ev.push(Act::Copy(true)); false } egui::Event::Paste(_) => { ev.push(Act::Paste); false } _ => true });
+                i.events.retain(|e| match e { egui::Event::Copy => { ev.push(Act::Copy(false)); false } egui::Event::Cut => { ev.push(Act::Copy(true)); false } egui::Event::Paste(_) | egui::Event::PasteImage(_) => { if cfg!(not(windows)) { ev.push(Act::Paste); } false } _ => true });
+                if i.consume_key(Modifiers::ALT, Key::Enter) { ev.push(Act::Props); }
                 acts.extend(ev);
             }
         });
@@ -470,7 +493,7 @@ impl App {
 
 const KEYS: &[(&str, &str)] = &[("Ctrl+T / Ctrl+W", "새 탭 / 탭 닫기"), ("Ctrl+Shift+T", "닫은 탭 다시 열기"), ("Ctrl+Tab / Ctrl+Shift+Tab", "다음 탭 / 이전 탭"), ("Tab / Shift+Tab", "다음 창 / 이전 창"), ("Ctrl+1~4", "1~4창 배치"), ("Ctrl+Z", "배치 되돌리기"),
     ("손잡이 끌기", "창을 다른 자리로 옮기기"), ("구분선 끌기 / Shift+끌기", "맞춰진 구분선 함께 / 그 줄만"), ("Alt+← / Alt+→ / Alt+↑", "뒤로 / 앞으로 / 위 폴더"), ("Backspace", "위 폴더"), ("Enter", "열기"), ("Ctrl+Enter", "기본 탐색기에서 열기"), ("Shift+Enter", "새 탭으로 열기"),
-    ("↑ ↓ Home End PgUp PgDn", "줄 이동 (Shift 와 함께 범위 선택)"), ("Ctrl+A", "모두 선택"), ("Ctrl+C / X / V", "복사 / 잘라내기 / 붙여넣기"), ("Del", "삭제 (휴지통)"), ("F2", "이름 바꾸기"), ("Ctrl+Shift+N", "새 폴더"), ("Ctrl+Shift+C", "경로 복사"),
+    ("↑ ↓ Home End PgUp PgDn", "줄 이동 (Shift 와 함께 범위 선택)"), ("Ctrl+A", "모두 선택"), ("Ctrl+C / X / V", "복사 / 잘라내기 / 붙여넣기"), ("Del", "삭제 (휴지통)"), ("F2", "이름 바꾸기"), ("Ctrl+Shift+N", "새 폴더"), ("Ctrl+Shift+C", "경로 복사"), ("Alt+Enter", "속성"), ("오른쪽 단추", "메뉴"),
     ("Ctrl+L, F4", "주소 입력"), ("Ctrl+F", "필터 입력"), ("F3", "찾기"), ("F5", "새로 고침"), ("Ctrl+E, F9", "폴더 트리"), ("Ctrl+F9", "폴더 크기 계산"), ("Ctrl+D", "즐겨찾기에 추가"), ("Ctrl + / - / 0", "글자 크게 / 작게 / 기본"), ("F11", "전체 화면"), ("F1", "이 목록"), ("Ctrl+Q", "끝내기")];
 
 impl App {
@@ -999,7 +1022,37 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
                 else { t.sel.clear(); t.sel.insert(e.path.clone()); t.anchor = Some(vi); }
             }
             if resp.double_clicked() { if e.dir { acts.push(Act::Nav(pid, e.path.clone())); } else { acts.push(Act::Open(e.path.clone())); } }
+            if resp.secondary_clicked() { acts.push(Act::SelectOnly(pid, e.path.clone())); }
+            resp.context_menu(|ui| {
+                let mut it = |ui: &mut egui::Ui, label: &str, key: &str, a: Act| { if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() { acts.push(Act::Activate(pid)); acts.push(a); ui.close(); } };
+                it(ui, "열기", "Enter", Act::OpenSel);
+                if e.dir { it(ui, "새 탭으로 열기", "Shift+Enter", Act::NewTabAt); }
+                it(ui, "기본 탐색기에서 열기", "Ctrl+Enter", Act::OpenOutside);
+                ui.separator();
+                it(ui, "잘라내기", "Ctrl+X", Act::Copy(true));
+                it(ui, "복사", "Ctrl+C", Act::Copy(false));
+                it(ui, "붙여넣기", "Ctrl+V", Act::Paste);
+                ui.separator();
+                it(ui, "이름 바꾸기", "F2", Act::StartRename);
+                it(ui, "삭제 (휴지통)", "Del", Act::Delete);
+                it(ui, "경로 복사", "Ctrl+Shift+C", Act::CopyPath);
+                ui.separator();
+                it(ui, "속성", "Alt+Enter", Act::Props);
+            });
         }
+        // 빈 곳을 오른쪽 단추로 눌렀을 때
+        let rest = ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(24.0)), Sense::click());
+        if rest.clicked() || rest.secondary_clicked() { acts.push(Act::Activate(pid)); t.sel.clear(); }
+        rest.context_menu(|ui| {
+            let mut it = |ui: &mut egui::Ui, label: &str, key: &str, a: Act| { if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() { acts.push(Act::Activate(pid)); acts.push(a); ui.close(); } };
+            it(ui, "붙여넣기", "Ctrl+V", Act::Paste);
+            it(ui, "새 폴더", "Ctrl+Shift+N", Act::NewFolder);
+            it(ui, "새로 고침", "F5", Act::Reload(pid));
+            it(ui, "폴더 크기 계산", "Ctrl+F9", Act::FolderSizes);
+            ui.separator();
+            it(ui, "이 폴더를 즐겨찾기에 추가", "Ctrl+D", Act::FavAdd);
+            it(ui, "이 폴더의 속성", "", Act::Props);
+        });
     });
     { let t = pane.tab(); t.scroll_off = out.state.offset().y; t.view_h = out.inner_rect.height(); }
 

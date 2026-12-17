@@ -76,3 +76,87 @@ pub fn drives() -> Vec<(String, PathBuf)> {
         (if name.is_empty() { format!("로컬 디스크 ({c}:)") } else { name }, PathBuf::from(root))
     }).collect()
 }
+
+// ---------------------------------------------------------------- 클립보드 (탐색기와 파일 복사·붙여넣기 주고받기)
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows_sys::Win32::UI::Shell::{DragQueryFileW, ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+
+const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
+
+unsafe fn put(format: u32, bytes: &[u8]) {
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+        if h.is_null() { return; }
+        let p = GlobalLock(h) as *mut u8;
+        if p.is_null() { return; }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        GlobalUnlock(h);
+        SetClipboardData(format, h as _);
+    }
+}
+fn drop_effect() -> u32 { let w = wide(std::ffi::OsStr::new("Preferred DropEffect")); unsafe { RegisterClipboardFormatW(w.as_ptr()) } }
+
+/// 파일 목록을 클립보드에 올림 (탐색기에서 붙여 넣을 수 있음). cut 이면 "이동"으로 표시
+pub fn clip_set(paths: &[PathBuf], cut: bool) {
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 { return; }
+        EmptyClipboard();
+        // DROPFILES 머리(20바이트: 목록 시작 위치 20, 좌표 0, 0, 유니코드 1) + 경로들(각각 0 으로 끝, 마지막에 0 하나 더)
+        let mut names: Vec<u16> = vec![];
+        for p in paths { names.extend(p.as_os_str().encode_wide()); names.push(0); }
+        names.push(0);
+        let mut b: Vec<u8> = vec![];
+        for v in [20u32, 0, 0, 0, 1] { b.extend(v.to_le_bytes()); }
+        for u in &names { b.extend(u.to_le_bytes()); }
+        put(CF_HDROP, &b);
+        put(drop_effect(), &(if cut { 2u32 } else { 5u32 }).to_le_bytes());
+        let text: Vec<u16> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\r\n").encode_utf16().chain(Some(0)).collect();
+        let tb: Vec<u8> = text.iter().flat_map(|u| u.to_le_bytes()).collect();
+        put(CF_UNICODETEXT, &tb);
+        CloseClipboard();
+    }
+}
+
+/// 클립보드에 있는 파일 목록과 "잘라내기인지"
+pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 { return None; }
+        let h = GetClipboardData(CF_HDROP);
+        let mut out = vec![];
+        if !h.is_null() {
+            let n = DragQueryFileW(h as _, u32::MAX, null_mut(), 0);
+            for i in 0..n {
+                let len = DragQueryFileW(h as _, i, null_mut(), 0) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(h as _, i, buf.as_mut_ptr(), buf.len() as u32);
+                out.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            }
+        }
+        let mut cut = false;
+        let e = GetClipboardData(drop_effect());
+        if !e.is_null() { let p = GlobalLock(e as _) as *const u32; if !p.is_null() { cut = (*p & 2) != 0; GlobalUnlock(e as _); } }
+        CloseClipboard();
+        if out.is_empty() { None } else { Some((out, cut)) }
+    }
+}
+pub fn clip_clear() { unsafe { if OpenClipboard(null_mut()) != 0 { EmptyClipboard(); CloseClipboard(); } } }
+
+/// Ctrl+V 가 지금 눌려 있는지 (화면 도구는 클립보드에 글자가 없으면 붙여넣기 키를 알려 주지 않아서 직접 확인)
+pub fn ctrl_v_down() -> bool { unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 && (GetAsyncKeyState(0x56) as u16 & 0x8000) != 0 && (GetAsyncKeyState(0x10) as u16 & 0x8000) == 0 && (GetAsyncKeyState(0x12) as u16 & 0x8000) == 0 } }
+
+/// 탐색기의 "속성" 창 열기
+pub fn properties(path: &Path) {
+    unsafe {
+        let (verb, file) = (wide(std::ffi::OsStr::new("properties")), wide(path.as_os_str()));
+        let mut info: SHELLEXECUTEINFOW = zeroed();
+        info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_INVOKEIDLIST;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.nShow = 5;
+        ShellExecuteExW(&mut info);
+    }
+}
