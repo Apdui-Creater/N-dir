@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a19";
+const VERSION: &str = "3.0.0-a20";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -271,6 +271,25 @@ fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
     ui.painter().galley(Pos2::new(r.max.x - 6.0 - gk.size().x, r.center().y - gk.size().y / 2.0), gk, Color32::from_rgb(120, 120, 120));
     if resp.clicked() || entered { ui.close(); }
     resp.clicked() || entered
+}
+/// 손가락을 편 손 모양 커서. Windows 에는 이 모양의 기본 커서가 없어 화살표를 숨기고 직접 그림 (X 테두리, . 흰 바탕)
+const HAND: [&str; 16] = [
+    "       XX       ", "   XX X..XXX    ", "  X..XX..X..X   ", "  X..XX..X..X X ", "   X..X..X..XX.X", "   X..X..X..X..X", " XX X.......X..X", "X..XX..........X",
+    "X...X.........X ", " X............X ", "  X...........X ", "  X..........X  ", "   X.........X  ", "    X.......X   ", "     X......X   ", "     X......X   ",
+];
+fn hand_cursor(ctx: &egui::Context) {
+    let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    ctx.set_cursor_icon(egui::CursorIcon::None);
+    let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("panedrag")));
+    let u = (1.25 * ctx.pixels_per_point()).round().max(1.0) / ctx.pixels_per_point(); // 한 칸 = 화면 점 정수 개 (또렷하게)
+    let o = Pos2::new(((pos.x - 8.0 * u) * ctx.pixels_per_point()).round() / ctx.pixels_per_point(), ((pos.y - 8.0 * u) * ctx.pixels_per_point()).round() / ctx.pixels_per_point());
+    // 작은 네모는 가장자리 흐림 처리 때문에 거의 안 보이므로, 흐림 없는 삼각형 묶음으로 한 번에 그림
+    let mut mesh = egui::Mesh::default();
+    for (y, row) in HAND.iter().enumerate() { for (x, c) in row.chars().enumerate() {
+        let col = match c { 'X' => Color32::BLACK, '.' => Color32::WHITE, _ => continue };
+        mesh.add_colored_rect(Rect::from_min_size(o + vec2(x as f32 * u, y as f32 * u), vec2(u, u)), col);
+    } }
+    lp.add(egui::Shape::mesh(mesh));
 }
 /// 따로 떨어진 창: N-dir 창 밖으로 옮겨 둘 수 있음. 닫기 단추나 Esc 로 닫음
 fn subwin(ctx: &egui::Context, id: &str, title: &str, size: [f32; 2], open: &mut bool, add: impl FnOnce(&mut egui::Ui)) {
@@ -1449,7 +1468,6 @@ impl eframe::App for App {
             let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
             let d = pos.and_then(|p| layout::drop_at(&rects, ar, src, p.x, p.y));
             if down {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 // 끄는 창을 작게 줄인 반투명 그림이 마우스를 따라옴 (2.5 와 같이 폭 220)
                 if let (Some(pos), Some((_, sr)), Some(pp)) = (pos, rects.iter().find(|(p, _)| *p == src), self.panes.get(&src)) {
                     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("panedrag")));
@@ -1472,6 +1490,7 @@ impl eframe::App for App {
                     }
                     lp.rect_stroke(g, 3.0, Stroke::new(1.0, al(GREEN)), StrokeKind::Inside);
                 }
+                hand_cursor(&ctx);
                 if let Some(d) = d {
                     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
                     let r = to_rect(layout::drop_rect(&rects, ar, d));
@@ -1663,7 +1682,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     for k in 0..7 { if need > hw { show[k] = false; need -= 21.0; } }
     let show_addr = hw >= 21.0 * 4.0 + 40.0;
     let grip = icon(&mut h, Ic::Grip, "끌어서 이 창을 다른 자리로 옮기기\n· 다른 창의 가장자리에 놓으면 그 창 옆으로\n· 다른 창의 가운데에 놓으면 서로 자리 바꿈\n· 화면 맨 바깥 가장자리에 놓으면 그쪽 끝에 길게(전체 높이·전체 폭) 붙음", Sense::drag());
-    if grip.hovered() || grip.dragged() { h.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+    if grip.hovered() && !grip.dragged() { hand_cursor(h.ctx()); }
     if grip.drag_started() { acts.push(Act::DragPane(pid)); }
     let nav = |h: &mut egui::Ui, k: Ic, tip: &str, on: bool| -> bool { h.add_enabled_ui(on, |h| icon(h, k, tip, Sense::click()).clicked()).inner };
     if show[4] && nav(&mut h, Ic::Back, "뒤로 (Alt+←)", can_back) { acts.push(Act::Back(pid)); }
