@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-pub(crate) const VERSION: &str = "3.0.0-beta1";
+/// 버전은 Cargo.toml 한 곳에서만 정함 (화면·설치 창·릴리스 이름이 모두 이 값을 씀)
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -313,11 +314,13 @@ fn crisp_plus(p: &egui::Painter, c: Pos2, arm: f32, col: Color32) {
 }
 /// 그 폴더가 있는 디스크의 여유 공간 (알 수 없으면 None)
 fn disk_free_of(_dir: &Path) -> Option<u64> { #[cfg(windows)] { return win::disk_free(_dir).map(|f| f.0); } #[cfg(not(windows))] { None } }
-/// 그림 열기. 풀었을 때 지나치게 큰 그림(1억 2천만 화소 초과)은 메모리를 다 쓰지 않도록 열지 않음
+/// 그림 열기. 풀었을 때 지나치게 큰 그림(6천만 화소 초과)은 메모리를 다 쓰지 않도록 열지 않음
 fn open_image(p: &Path) -> Result<image::DynamicImage, String> {
     let (w, h) = image::ImageReader::open(p).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?.into_dimensions().map_err(|e| e.to_string())?;
-    if w as u64 * h as u64 > 120_000_000 { return Err(format!("그림이 너무 커서 미리보기를 건너뜀 ({w}×{h})")); }
-    image::open(p).map_err(|e| e.to_string())
+    if w as u64 * h as u64 > 60_000_000 { return Err(format!("그림이 너무 커서 미리보기를 건너뜀 ({w}×{h})")); } // 6천만 화소 = 풀면 약 240MB
+    let mut r = image::ImageReader::open(p).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
+    let mut lim = image::Limits::default(); lim.max_alloc = Some(384 * 1024 * 1024); r.limits(lim); // 풀 때 쓰는 메모리도 384MB 까지만
+    r.decode().map_err(|e| e.to_string())
 }
 /// 따로 떨어진 창: N-dir 창 밖으로 옮겨 둘 수 있음. 닫기 단추나 Esc 로 닫음
 fn subwin(ctx: &egui::Context, id: &str, title: &str, size: [f32; 2], open: &mut bool, add: impl FnOnce(&mut egui::Ui)) {
@@ -616,8 +619,8 @@ impl App {
                     let ctl = Arc::new(ops::Ctl::default()); self.ctl = Some(ctl.clone()); self.ctls.push(ctl.clone());
                     std::thread::spawn(move || {
                         let mut out = ops::Outcome::default();
-                        if unzip { for z in v.iter().filter(|p| p.extension().map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip")) { match ops::zip_extract_free(z, &dir, &ctl, disk_free_of(&dir)) { Ok(m) => { out.done.push(z.clone()); out.made.push(m); } Err(e) => out.failed.push((z.clone(), e)) } } }
-                        else { match ops::zip_make(&v, &dir, &ctl) { Ok(m) => { out.done = v.clone(); out.made.push(m); } Err(e) => out.failed.push((v[0].clone(), e)) } }
+                        if unzip { for z in v.iter().filter(|p| p.extension().map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip")) { match ops::zip_extract_free(z, &dir, &ctl, disk_free_of(&dir)) { Ok(m) => { out.done.push(z.clone()); out.made.push(m); } Err(_) if ctl.cancel.load(Ordering::Relaxed) => { out.cancelled = true; out.left.push(z.clone()); } Err(e) => out.failed.push((z.clone(), e)) } } }
+                        else { match ops::zip_make(&v, &dir, &ctl) { Ok(m) => { out.done = v.clone(); out.made.push(m); } Err(_) if ctl.cancel.load(Ordering::Relaxed) => { out.cancelled = true; out.left = v.clone(); } Err(e) => out.failed.push((v[0].clone(), e)) } }
                         if let Ok(mut n) = ctl.notes.lock() { out.notes.append(&mut n); }
                         let _ = tx.send(OpDone { cut: None, what: if unzip { "압축 풀기" } else { "압축" }, dest: Some(dir), out }); c2.request_repaint();
                     });
@@ -2057,5 +2060,6 @@ fn main() -> eframe::Result {
     if setup::is_installer() { setup::install(); return Ok(()); }                       // N-dir_Setup.exe 로 실행됨: 설치
     if std::env::args().any(|a| a == "--setup") { return setup::finish(); }             // 설치 마무리 창
     let opt = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_min_inner_size([420.0, 300.0]).with_title("N-dir").with_icon(app_icon()), ..Default::default() };
+    std::thread::spawn(fsx::clean_zip_temp);
     eframe::run_native("N-dir", opt, Box::new(|cc| { fonts(&cc.egui_ctx); Ok(Box::new(App::new())) }))
 }

@@ -52,12 +52,23 @@ pub fn zip_extract_one(p: &Path) -> Result<PathBuf, String> {
     if size > 2 * 1024 * 1024 * 1024 { return Err("2GB 가 넘는 파일은 ZIP 안에서 바로 열 수 없습니다. 압축을 푼 뒤 여세요".into()); }
     // ZIP 마다, 안쪽 경로마다 다른 임시 폴더: 이름이 같은 다른 파일과 섞이지 않게
     let tag = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); zf.hash(&mut h); inner.hash(&mut h); h.finish() };
-    let dir = std::env::temp_dir().join("N-dir_zip").join(format!("{tag:016x}")); std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join("N-dir_zip").join(format!("{tag:016x}-{}-{stamp}", std::process::id())); // 열 때마다 다른 폴더: 같은 파일을 두 번 열어도 서로 덮어쓰지 않음
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = dir.join(p.file_name().unwrap_or_default());
-    let mut o = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+    let mut o = std::fs::OpenOptions::new().write(true).create_new(true).open(&out).map_err(|e| e.to_string())?;
     let n = std::io::copy(&mut std::io::Read::take(&mut f, size.saturating_add(1)), &mut o).map_err(|e| e.to_string())?;
     if n > size { drop(o); let _ = std::fs::remove_file(&out); return Err("ZIP 에 적힌 크기보다 많이 풀려 중단했습니다".into()); }
     Ok(out)
+}
+
+/// ZIP 안 파일을 열려고 풀어 둔 임시 폴더 가운데 하루 넘은 것을 지움 (프로그램을 켤 때 한 번)
+pub fn clean_zip_temp() {
+    let Ok(rd) = std::fs::read_dir(std::env::temp_dir().join("N-dir_zip")) else { return };
+    for e in rd.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(false, |a| a.as_secs() > 24 * 3600);
+        if old { let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }; }
+    }
 }
 
 /// 드라이브 목록을 보여 주는 가상 폴더

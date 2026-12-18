@@ -28,25 +28,65 @@ pub fn free_name(dir: &Path, name: &str, tag: &str) -> PathBuf {
 
 fn stopped() -> std::io::Error { std::io::Error::new(std::io::ErrorKind::Interrupted, "취소됨") }
 
-/// 파일 하나 복사. 큰 파일은 조금씩 나눠 쓰면서 취소 신호를 확인하고, 취소되면 쓰다 만 파일을 지움
+/// 파일 하나 복사. 받는 자리를 '없을 때만 만들기'로 잡고, 그 열린 파일에 끝까지 직접 쓴다
+/// (이름 확인과 쓰기 사이에 다른 프로그램이 같은 이름을 만들어도 덮어쓰지 않고 실패). 조금씩 쓰면서 취소 신호를 확인하고,
+/// 취소·오류면 쓰다 만 파일을 지운다. 속성(수정 시각·읽기 전용·숨김)은 다 쓴 뒤에 맞춘다.
 fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
     use std::io::{Read, Write};
     let md = std::fs::metadata(src)?;
-    // 받는 자리를 '없을 때만 만들기'로 먼저 잡음: 이름을 확인한 뒤 만들기 전에 다른 작업이 같은 이름을 만들어도 덮어쓰지 않고 실패함
-    let mut o = std::fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
-    if md.len() < 16 * 1024 * 1024 { drop(o); return std::fs::copy(src, dst).map(|_| ()).map_err(|e| { let _ = std::fs::remove_file(dst); e }); } // 우리가 잡아 둔 빈 파일 위에 OS 복사(속성 보존)
     let mut i = std::fs::File::open(src)?;
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        if ctl.cancel.load(Ordering::Relaxed) { drop(o); let _ = std::fs::remove_file(dst); return Err(stopped()); }
-        let n = i.read(&mut buf)?;
-        if n == 0 { break; }
-        o.write_all(&buf[..n])?;
-    }
+    let mut o = std::fs::OpenOptions::new().write(true).create_new(true).open(dst)?; // 이미 있으면 여기서 AlreadyExists 로 끝남(남의 파일은 건드리지 않음)
+    let mut buf = vec![0u8; if md.len() < 1024 * 1024 { 64 * 1024 } else { 1024 * 1024 }];
+    let r = (|| -> std::io::Result<()> {
+        loop {
+            if ctl.cancel.load(Ordering::Relaxed) { return Err(stopped()); }
+            let n = i.read(&mut buf)?;
+            if n == 0 { return Ok(()); }
+            o.write_all(&buf[..n])?;
+        }
+    })();
+    if let Err(e) = r { drop(o); let _ = std::fs::remove_file(dst); return Err(e); } // 우리가 만든 파일이므로 지워도 됨
     if let Ok(t) = md.modified() { let _ = o.set_modified(t); }
     drop(o);
-    let _ = std::fs::set_permissions(dst, md.permissions()); // 읽기 전용 등 속성도 작은 파일과 같게 맞춤
+    copy_attrs(src, dst, &md);
     Ok(())
+}
+#[cfg(windows)]
+fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    let w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let a = md.file_attributes() & (0x1 | 0x2 | 0x4 | 0x20); // 읽기 전용·숨김·시스템·보관
+    if a != 0 { unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(w.as_ptr(), a); } }
+}
+#[cfg(not(windows))]
+fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) { let _ = std::fs::set_permissions(dst, md.permissions()); }
+
+/// 이름 바꿔 옮기기 — 받는 자리에 이미 무언가 있으면 덮어쓰지 않고 AlreadyExists 로 실패한다(운영체제가 한 번에 판단).
+/// 다른 드라이브라서 못 옮기는 경우 등은 그 밖의 오류로 돌려주고, 부르는 쪽이 복사 후 삭제로 넘어간다.
+#[cfg(windows)]
+pub fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (a, b) = (w(from), w(to));
+    // 옵션 0: 덮어쓰기(MOVEFILE_REPLACE_EXISTING)도, 드라이브 간 복사(MOVEFILE_COPY_ALLOWED)도 허용하지 않음
+    if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } != 0 { return Ok(()); }
+    let e = std::io::Error::last_os_error();
+    if matches!(e.raw_os_error(), Some(183) | Some(80)) { return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "같은 이름이 이미 있음")); } // ERROR_ALREADY_EXISTS / ERROR_FILE_EXISTS
+    Err(e)
+}
+#[cfg(unix)]
+pub fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("경로에 쓸 수 없는 글자가 있음"));
+    let (a, b) = (c(from)?, c(to)?);
+    #[cfg(target_os = "macos")]
+    let rc = { unsafe extern "C" { fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int; } unsafe { renamex_np(a.as_ptr(), b.as_ptr(), 0x4) } }; // RENAME_EXCL
+    #[cfg(not(target_os = "macos"))]
+    let rc = { unsafe extern "C" { fn renameat2(od: std::ffi::c_int, o: *const std::ffi::c_char, nd: std::ffi::c_int, n: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int; } unsafe { renameat2(-100, a.as_ptr(), -100, b.as_ptr(), 1) } }; // AT_FDCWD, RENAME_NOREPLACE
+    if rc == 0 { return Ok(()); }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == std::io::ErrorKind::AlreadyExists { return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "같은 이름이 이미 있음")); }
+    Err(e)
 }
 
 /// 폴더째 복사. 연결 폴더(심볼릭 링크·정션)는 탐색기처럼 내용을 따라가 복사하되,
@@ -85,7 +125,11 @@ pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &Ctl) -> Outcome 
             if to.exists() { Err(std::io::Error::other("같은 이름이 이미 있음")) }
             else {
                 // 같은 드라이브면 이름만 바꿔 옮기고, 다른 드라이브면 복사한 뒤 원본을 지움. 복사가 끝나기 전에는 원본을 건드리지 않음
-                std::fs::rename(s, &to).or_else(|_| copy_tree(s, &to, ctl).map_err(|e| { if e.kind() != std::io::ErrorKind::AlreadyExists { remove_any(&to); } e }).and_then(|_| (if s.is_dir() { std::fs::remove_dir_all(s) } else { std::fs::remove_file(s) }).map_err(|e| std::io::Error::other(format!("옮길 곳에 복사는 끝났지만 원본을 지우지 못함 (양쪽에 다 있음): {e}"))))).map(|_| to)
+                rename_noreplace(s, &to).or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists { return Err(e); } // 그사이 같은 이름이 생김: 덮어쓰지 않고 원본도 그대로
+                    copy_tree(s, &to, ctl).map_err(|e| { if e.kind() != std::io::ErrorKind::AlreadyExists { remove_any(&to); } e })
+                        .and_then(|_| (if s.is_dir() { std::fs::remove_dir_all(s) } else { std::fs::remove_file(s) }).map_err(|e| std::io::Error::other(format!("옮길 곳에 복사는 끝났지만 원본을 지우지 못함 (양쪽에 다 있음): {e}"))))
+                }).map(|_| to)
             }
         } else {
             let to = free_name(dest, &name, " - 복사본");
@@ -161,7 +205,10 @@ pub fn zip_make(srcs: &[PathBuf], dir: &Path, ctl: &Ctl) -> Result<PathBuf, Stri
             if is_link && p.is_dir() { if let Ok(mut n) = ctl.notes.lock() { n.push(format!("{} — 연결 폴더라 압축에 넣지 않음", p.display())); } continue; }
             if p.is_dir() {
                 zw.add_directory(format!("{name}/"), opt).map_err(|e| e.to_string())?;
-                let mut kids: Vec<_> = std::fs::read_dir(&p).map_err(|e| format!("{}: {e}", p.display()))?.flatten().map(|e| e.path()).collect(); kids.sort(); kids.reverse();
+                let (mut kids, mut bad) = (Vec::new(), 0usize);
+                for e in std::fs::read_dir(&p).map_err(|e| format!("{}: {e}", p.display()))? { match e { Ok(e) => kids.push(e.path()), Err(_) => bad += 1 } }
+                if bad > 0 { if let Ok(mut n) = ctl.notes.lock() { n.push(format!("{} — {bad}개 항목을 읽지 못해 압축에 넣지 못함", p.display())); } }
+                kids.sort(); kids.reverse();
                 for k in kids { let n = format!("{name}/{}", k.file_name().unwrap_or_default().to_string_lossy()); stack.push((k, n)); }
             } else {
                 zw.start_file(name, opt).map_err(|e| e.to_string())?;
@@ -287,5 +334,20 @@ mod tests {
         assert!(zip_extract(&z, &d, &c).is_err());
         assert!(!d.join("dup (2)").exists() && !d.join("dup - 복사본").exists(), "취소하면 풀던 폴더를 남기지 않음");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "ZIP 과 처음 푼 폴더만 있어야 함");
+    }
+    #[test] fn never_replaces_existing() {
+        let d = tmp("norep"); std::fs::write(d.join("a.txt"), "새것").unwrap(); std::fs::write(d.join("b.txt"), "원래것").unwrap();
+        let e = rename_noreplace(&d.join("a.txt"), &d.join("b.txt")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "원래것"); assert!(d.join("a.txt").exists(), "실패하면 원본은 그대로");
+        rename_noreplace(&d.join("a.txt"), &d.join("c.txt")).unwrap(); assert!(!d.join("a.txt").exists() && d.join("c.txt").exists());
+        std::fs::create_dir(d.join("폴더")).unwrap(); std::fs::create_dir(d.join("있는폴더")).unwrap();
+        assert!(rename_noreplace(&d.join("폴더"), &d.join("있는폴더")).is_err() && d.join("폴더").exists());
+        // 복사: 받는 자리에 이미 있으면 덮어쓰지 않고, 그 파일을 지우지도 않음
+        let e = copy_file(&d.join("c.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists); assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "원래것");
+        copy_file(&d.join("c.txt"), &d.join("d.txt"), &Ctl::default()).unwrap(); assert_eq!(std::fs::read_to_string(d.join("d.txt")).unwrap(), "새것");
+        let c = Ctl::default(); c.cancel.store(true, Ordering::Relaxed);
+        assert!(copy_file(&d.join("c.txt"), &d.join("e.txt"), &c).is_err() && !d.join("e.txt").exists(), "취소하면 쓰다 만 파일을 남기지 않음");
     }
 }
