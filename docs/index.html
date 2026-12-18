@@ -52,7 +52,7 @@
 
   <div class="dl">
     <a class="btn" id="dl-win" href="#">Windows 다운로드<small id="dl-win-sub">설치 파일 (.exe) · Windows 10/11</small></a>
-    <a class="btn" id="dl-mac" href="#">Mac 다운로드<small id="dl-mac-sub">디스크 이미지 (.dmg) · Apple Silicon (M1 이후)</small></a>
+    <a class="btn" id="dl-mac" href="#">Mac 다운로드<small id="dl-mac-sub">디스크 이미지 (.dmg) · Intel용 (Apple Silicon 은 Rosetta 로 실행)</small></a>
   </div>
   <p class="sub">무료 · 광고 없음 · 관리자 권한 없이 설치 ·
     <a id="dl-zip" href="#">Windows Zip</a> · <span id="dl-intel-wrap" style="display:none"><a id="dl-intel" href="#">Intel Mac용</a> · </span><a id="all" href="#">전체 버전</a></p>
@@ -94,7 +94,8 @@
     </div>
   </div>
   <div class="note"><b>실행 경고 안내</b>N-dir 는 개인이 만든 프로그램이라 유료 코드 서명이 없습니다. 그래서 Edge 가 내려받을 때, Windows 와 Mac 이 처음 실행할 때 한 번씩 확인을 요청합니다. Mac 에서는 dmg 창 안에서 바로 열지 말고 응용 프로그램 폴더로 옮긴 뒤에 엽니다. 새 버전은 같은 방법으로 다시 설치하면 되고, 즐겨찾기와 창 배치 같은 내 설정은 그대로 유지됩니다.</div>
-  <div class="note"><b>Mac용 안내</b>Mac용은 Windows용보다 늦게 만들어져 시험이 충분하지 않습니다. 문제가 있으면 아래 주소로 알려 주세요.</div>
+  <div class="note"><b>2.x 에서 3.0 으로</b>3.0 은 프로그램을 새로 만든 버전입니다. 설치 파일을 실행하면 같은 자리의 2.x 가 3.0 으로 바뀌고 바로가기는 그대로 쓸 수 있습니다. 즐겨찾기와 확장자 글자색은 이어받고, 창 배치와 열려 있던 탭은 새로 시작합니다.</div>
+  <div class="note"><b>Mac용 안내</b>Mac용은 Intel용 하나로 제공하며 Apple Silicon(M1 이후) 에서는 Rosetta 로 실행됩니다. Windows용보다 시험이 충분하지 않고, Windows 전용 기능(우클릭 메뉴, PDF 미리보기 등)은 빠져 있습니다. 문제가 있으면 아래 주소로 알려 주세요.</div>
 </section>
 
 <section>
@@ -104,9 +105,11 @@
     <tr><td>Ctrl + Tab</td><td>다음 탭 (Shift 를 함께 누르면 이전 탭)</td></tr>
     <tr><td>Tab</td><td>다음 창으로 이동</td></tr>
     <tr><td>Ctrl + 1 ~ 4</td><td>1창 / 2창 / 3창 / 4창 배치</td></tr>
+    <tr><td>Ctrl + B</td><td>창 추가 (방향키로 붙일 자리 선택)</td></tr>
     <tr><td>손잡이 끌기</td><td>창을 다른 자리로 옮기기 · 자리 바꾸기 · 화면 끝에 길게 붙이기</td></tr>
     <tr><td>Ctrl + Z</td><td>창 옮기기·창 닫기 되돌리기</td></tr>
     <tr><td>F3 / Ctrl + F</td><td>찾기 / 지금 폴더에서 필터</td></tr>
+    <tr><td>Alt + P / F9</td><td>미리보기 / 폴더 트리</td></tr>
     <tr><td>Ctrl + Enter</td><td>고른 폴더를 기본 탐색기(Finder) 창으로 열기</td></tr>
     <tr><td>F1</td><td>프로그램 안에서 전체 단축키 보기</td></tr>
   </table>
@@ -116,6 +119,7 @@
 <section>
   <h2>버전 이력</h2>
   <table>
+    <tr><td>3.0 · 2026.12.18</td><td>프로그램을 새로 만들어 실행 파일 하나로 가벼워짐(설치 파일 약 10MB) · 켜지는 속도 개선 · 맞닿은 구분선 함께 조절 · 미리보기 · ZIP 안 보기 · 큰 아이콘 보기 · 확장자별 글자색 고르기 · 이름 일괄 바꾸기 · 창 추가 단축키(Ctrl + B)</td></tr>
     <tr><td>2.5 · 2026.12.16</td><td>탭이 많아지면 탭 폭을 줄여 한 줄에 모두 표시 · Mac 설치 안내문 수정</td></tr>
     <tr><td>2.4 · 2026.12.16</td><td>화면 끝으로 끌어 긴 창으로 옮기기 · 동작 속도 개선과 오류 수정 · 설치 파일(Setup.exe) 제공 · Mac용 추가 · 오픈소스 라이선스 고지</td></tr>
     <tr><td>2.3 · 2026.12.15</td><td>Ctrl + Enter 로 기본 탐색기 창 열기 · 단축키 추가 · 설치할 때 바로가기 위치 선택</td></tr>
@@ -127,7 +131,7 @@
 <section>
   <h2>문의 · 오픈소스</h2>
   <p>오류 보고와 개선 제안: <a href="mailto:ndir.supply@gmail.com">ndir.supply@gmail.com</a> (프로그램의 <b>정보 → 오류 보고 / 개선 제안</b> 으로도 보낼 수 있습니다)</p>
-  <p>N-dir 는 Qt for Python(PySide6, LGPL v3) 등 오픈소스 소프트웨어를 사용합니다. 고지와 라이선스 전문은 프로그램의 <b>정보 → 오픈소스 라이선스</b> 와 <a id="lic" href="#">licenses 폴더</a>에서 볼 수 있습니다.</p>
+  <p>N-dir 3.0 은 egui / eframe 등 MIT · Apache-2.0 라이선스의 오픈소스 소프트웨어를 사용합니다. 목록은 프로그램의 <b>정보 → 오픈소스 라이선스</b> 에서 볼 수 있습니다. 이전 2.x 버전의 라이선스 문서는 <a id="lic" href="#">licenses 폴더</a>에 있습니다.</p>
 </section>
 
 <footer>© <span id="year">2026</span> N-dir · <a id="repo" href="#">GitHub</a></footer>
