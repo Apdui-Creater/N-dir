@@ -523,7 +523,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         .auto_shrink([false, false]);
     // 보기 방식: 자세히(한 줄에 하나) 또는 큰 아이콘(한 줄에 여러 칸)
     let tile = pane.view == 1;
-    let native_menu = cfg!(windows) && pane.tab().path.is_dir();
+    let native_menu = cfg!(windows) && pane.tab().real;
     let (tw, th) = if tile { (96.0f32, 84.0f32) } else { (0.0, ROW_H) };
     let per_row = if tile {
         ((list.width() - 14.0) / tw).floor().max(1.0) as usize

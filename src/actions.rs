@@ -898,6 +898,7 @@ impl App {
                     pp.cur = (pp.cur as i32 + d).rem_euclid(n) as usize;
                     pp.err = None;
                 }
+                self.refresh_shown(ctx, self.active);
             }
             Act::NextPane(d) => {
                 let v = self.tree.pane_list();
@@ -1404,6 +1405,7 @@ impl App {
                         pp.err = None;
                     }
                 }
+                self.refresh_shown(ctx, p);
             }
             Act::CloseTab(p, i) => {
                 let i = if i == usize::MAX {

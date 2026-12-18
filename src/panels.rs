@@ -212,11 +212,25 @@ impl App {
                 .as_ref()
                 .map_or(true, |d| d.0 != root || d.1.elapsed().as_secs() > 5)
         {
+            // 느리거나 끊긴 네트워크 드라이브에서 화면이 멈추지 않도록 다른 스레드에서 묻고, 답이 오면 아래에서 받아 적음
+            let keep = self.disk.as_ref().filter(|d| d.0 == root).and_then(|d| d.2);
+            self.disk = Some((root.clone(), std::time::Instant::now(), keep));
             #[cfg(windows)]
-            let v = win::disk_free(&root);
-            #[cfg(not(windows))]
-            let v: Option<(u64, u64)> = None;
-            self.disk = Some((root.clone(), std::time::Instant::now(), v));
+            {
+                let (slot, r2, c2) = (self.disk_in.clone(), root.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let v = win::disk_free(&r2);
+                    if let Ok(mut s) = slot.lock() {
+                        *s = Some((r2, v));
+                    }
+                    c2.request_repaint();
+                });
+            }
+        }
+        if let Some((r, v)) = self.disk_in.lock().ok().and_then(|mut s| s.take()) {
+            if let Some(d) = self.disk.as_mut().filter(|d| d.0 == r) {
+                d.2 = v;
+            }
         }
         let user = std::env::var("USERNAME")
             .or_else(|_| std::env::var("USER"))
@@ -398,7 +412,7 @@ impl App {
                 );
             }
             PvBody::Image(t) => {
-                let s = t.size_vec2();
+                let s = t.resolution_vec2();
                 let avail = pu.available_size();
                 let k = (avail.x / s.x).min(avail.y / s.y).min(1.0);
                 pu.image((t.id(), s * k));

@@ -16,6 +16,7 @@ impl App {
                 Ok((v, n)) => (Ok(v), n),
                 Err(e) => (Err(e), 0),
             };
+            let real = res.is_ok() && path != Path::new(fsx::PC) && path.is_dir();
             let _ = tx.send(ScanMsg {
                 tab,
                 seq,
@@ -23,6 +24,7 @@ impl App {
                 record,
                 res,
                 unread,
+                real,
             });
             ctx.request_repaint();
         });
@@ -54,6 +56,7 @@ impl App {
                         t.entries = v;
                         t.loaded = true;
                         t.unread = m.unread;
+                        t.real = m.real;
                         t.refresh(&filter, show_hidden);
                         let live: BTreeSet<&PathBuf> = t.entries.iter().map(|e| &e.path).collect();
                         t.sel = t.sel.iter().filter(|s| live.contains(s)).cloned().collect();
@@ -240,8 +243,9 @@ impl App {
             .pane_list()
             .iter()
             .filter_map(|p| self.panes.get(p))
-            .map(|pp| pp.tabs[pp.cur.min(pp.tabs.len() - 1)].path.clone())
-            .filter(|d| d != Path::new(fsx::PC) && d.is_dir())
+            .map(|pp| &pp.tabs[pp.cur.min(pp.tabs.len() - 1)])
+            .filter(|t| t.real) // 읽을 때 확인해 둔 값 (여기서 디스크에 다시 묻지 않음)
+            .map(|t| t.path.clone())
             .collect();
         for d in self.watched.difference(&want).cloned().collect::<Vec<_>>() {
             let _ = w.unwatch(&d);
@@ -282,6 +286,18 @@ impl App {
         }
         if !self.dirty.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+    /// 뒤에 있던 탭을 앞으로 꺼냈을 때: 감시는 보이는 탭만 하므로, 그사이 바뀐 것이 있을 수 있어 한 번 다시 읽는다
+    pub(crate) fn refresh_shown(&mut self, ctx: &egui::Context, pid: PaneId) {
+        let d = self
+            .panes
+            .get(&pid)
+            .map(|pp| &pp.tabs[pp.cur.min(pp.tabs.len() - 1)])
+            .filter(|t| t.loaded && t.real)
+            .map(|t| t.path.clone());
+        if let Some(d) = d {
+            self.reload_dirs(ctx, &[d], &[]);
         }
     }
     pub(crate) fn reload_dirs(&mut self, ctx: &egui::Context, dirs: &[PathBuf], select: &[PathBuf]) {

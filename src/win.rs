@@ -515,7 +515,10 @@ pub fn shell_menu(paths: &[PathBuf], extra: &[(u32, &str)], take: &[&str]) -> Sh
             let kids: Vec<*const ITEMIDLIST> = full.iter().map(|p| ILFindLastID(*p) as *const ITEMIDLIST).collect();
             let cm: IContextMenu = folder.GetUIObjectOf(hwnd, &kids, None)?;
             let menu = CreatePopupMenu()?;
-            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, 0).ok()?; // Windows 항목은 1 ~ 0x7FFF 번
+            // 0x10 = 이름 바꾸기 항목을 넣어도 된다는 신호(CMF_CANRENAME), 0x100 = Shift 를 누른 채면 확장 항목까지(CMF_EXTENDEDVERBS)
+            let shift = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) as u16 & 0x8000 != 0;
+            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, 0x10 | if shift { 0x100 } else { 0 })
+                .ok()?; // Windows 항목은 1 ~ 0x7FFF 번
             // N-dir 항목은 0x8000 번부터, 맨 위에. (0x400 = 자리 번호로 넣기, 0x800 = 구분선)
             if !extra.is_empty() {
                 let _ = InsertMenuW(menu, 0, MENU_ITEM_FLAGS(0x400 | 0x800), 0, PCWSTR::null());
@@ -658,15 +661,16 @@ mod droptarget {
             out
         }
         /// 메일 첨부 등: 이름 목록을 읽고, 파일마다 내용을 받아 임시 폴더에 씀 → (쓴 파일들, 못 받은 개수)
-        unsafe fn virtual_files(d: &IDataObject) -> (Vec<PathBuf>, usize) {
-            let (mut out, mut bad) = (vec![], 0usize);
+        /// → (받아 쓴 파일들, 받지 못한 항목과 이유)
+        unsafe fn virtual_files(d: &IDataObject) -> (Vec<PathBuf>, Vec<String>) {
+            let (mut out, mut bad): (Vec<PathBuf>, Vec<String>) = (vec![], vec![]);
             let Ok(mut m) = (unsafe { d.GetData(&fmt(reg(w!("FileGroupDescriptorW")), -1, TYMED_HGLOBAL.0 as u32)) }) else {
-                return (out, 0);
+                return (out, bad);
             };
             let bytes = unsafe { global_bytes(m.u.hGlobal) };
             unsafe { ReleaseStgMedium(&mut m) };
             if bytes.len() < 4 {
-                return (out, 0);
+                return (out, bad);
             }
             let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
             let (first, each) = (std::mem::offset_of!(FILEGROUPDESCRIPTORW, fgd), size_of::<FILEDESCRIPTORW>());
@@ -677,7 +681,20 @@ mod droptarget {
                 .join("N-dir_drop")
                 .join(format!("{}-{stamp}", std::process::id()));
             if std::fs::create_dir_all(&dir).is_err() {
-                return (out, count);
+                bad.push("임시 폴더를 만들지 못했습니다".into());
+                return (out, bad);
+            }
+            // 한도: 파일 하나 2GB, 한 번에 받는 전체는 8GB 와 '임시 드라이브 여유 − 500MB' 중 작은 쪽. 비정상적으로 큰 내용이 디스크를 다 채우지 못하게
+            const ONE: u64 = 2 * 1024 * 1024 * 1024;
+            let room = super::disk_free(&dir).map_or(8 * 1024 * 1024 * 1024, |f| {
+                f.0.saturating_sub(500 * 1024 * 1024).min(8 * 1024 * 1024 * 1024)
+            });
+            let mut total: u64 = 0;
+            if count > 2000 {
+                bad.push(format!(
+                    "한 번에 2,000개까지만 받습니다 — 나머지 {}개는 받지 않음",
+                    count - 2000
+                ));
             }
             let cf = reg(w!("FileContents"));
             for i in 0..count.min(2000) {
@@ -701,10 +718,13 @@ mod droptarget {
                     TYMED_HGLOBAL.0 as u32,
                 ];
                 let Some(mut c) = kinds.iter().find_map(|k| unsafe { d.GetData(&fmt(cf, i as i32, *k)) }.ok()) else {
-                    bad += 1;
+                    bad.push(format!("{name} (보낸 프로그램이 내용을 주지 않음)"));
                     continue;
                 };
                 let to = crate::ops::free_name(&dir, &name, "");
+                let c_was_storage = c.tymed == TYMED_ISTORAGE.0 as u32;
+                let mut why = "내용을 쓰지 못함";
+                let before = total;
                 let ok = if c.tymed == TYMED_ISTREAM.0 as u32 {
                     // 흐름으로 온 내용: 조금씩 읽어 파일에 씀
                     (|| -> std::io::Result<()> {
@@ -716,6 +736,10 @@ mod droptarget {
                             let mut got = 0u32;
                             let hr = unsafe { st.Read(buf.as_mut_ptr() as *mut _, buf.len() as u32, Some(&mut got)) };
                             if got > 0 {
+                                total += got as u64;
+                                if total - before > ONE || total > room {
+                                    return Err(std::io::Error::other("한도 초과"));
+                                }
                                 f.write_all(&buf[..got as usize])?;
                             }
                             if hr.is_err() || got == 0 {
@@ -727,6 +751,11 @@ mod droptarget {
                             }
                         }
                     })()
+                    .map_err(|e| {
+                        if e.to_string() == "한도 초과" {
+                            why = "너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지";
+                        }
+                    })
                     .is_ok()
                 } else if c.tymed == TYMED_ISTORAGE.0 as u32 {
                     // Outlook 에서 메일 한 통을 끌어온 경우: 저장소째 새 복합 파일(.msg)로 복사
@@ -755,16 +784,30 @@ mod droptarget {
                     if fd.dwFlags & 0x40 != 0 && size <= b.len() {
                         b.truncate(size); // 보낸 쪽이 크기를 알려 줬으면 그만큼만 (메모리 덩어리는 조금 더 크게 잡힐 수 있음)
                     }
-                    std::fs::write(&to, b).is_ok()
+                    total += b.len() as u64;
+                    if b.len() as u64 > ONE || total > room {
+                        why = "너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지";
+                        false
+                    } else {
+                        std::fs::write(&to, b).is_ok()
+                    }
                 } else {
                     false
                 };
                 unsafe { ReleaseStgMedium(&mut c) };
                 if ok {
+                    if c_was_storage {
+                        total += std::fs::metadata(&to).map_or(0, |m| m.len());
+                    }
                     out.push(to);
                 } else {
                     let _ = std::fs::remove_file(&to);
-                    bad += 1;
+                    total = before;
+                    bad.push(format!("{name} ({why})"));
+                }
+                if total > room {
+                    bad.push("임시 드라이브 여유 공간이 부족해 나머지는 받지 않음".into());
+                    break;
                 }
             }
             (out, bad)
@@ -813,12 +856,22 @@ mod droptarget {
                 }
             } else {
                 let (v, bad) = unsafe { Self::virtual_files(d) };
+                // 받지 못한 것은 이름과 이유를 알림 (많으면 앞의 세 개와 나머지 개수)
+                let note = (!bad.is_empty()).then(|| {
+                    let more = if bad.len() > 3 {
+                        format!(" 외 {}건", bad.len() - 3)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "받지 못한 항목: {}{more}",
+                        bad.iter().take(3).cloned().collect::<Vec<_>>().join(" · ")
+                    )
+                });
                 DropIn {
                     paths: v,
                     temp: true,
-                    note: (bad > 0).then(|| {
-                        format!("끌어온 항목 {bad}개는 내용을 받지 못했습니다 (이 프로그램이 내용을 넘겨주지 않는 항목입니다)")
-                    }),
+                    note,
                 }
             };
             if let Ok(mut q) = DROPS.lock() {

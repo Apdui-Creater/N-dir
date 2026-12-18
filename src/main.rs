@@ -66,11 +66,14 @@ struct Tab {
     dsized: BTreeSet<PathBuf>,     // 크기를 계산해 둔 폴더
     select_after: Option<PathBuf>, // 폴더를 다 읽은 뒤 선택할 항목(찾기 결과로 이동)
     unread: usize,                 // 읽지 못해 목록에서 빠진 항목 수
+    /// 실제 디스크의 폴더인가(내 PC·ZIP 안이 아님). 폴더를 읽을 때 한 번 확인해 적어 둠 — 화면을 그릴 때마다 디스크에 묻지 않기 위해
+    real: bool,
 }
 impl Tab {
     fn new(id: u64, path: PathBuf, sort: Sort) -> Self {
         Tab {
             unread: 0,
+            real: false,
             id,
             hist: vec![path.clone()],
             path,
@@ -273,6 +276,7 @@ struct ScanMsg {
     record: bool,
     res: Result<Vec<Entry>, String>,
     unread: usize,
+    real: bool,
 }
 
 enum Act {
@@ -491,6 +495,7 @@ struct App {
     title: String,
     notice_seen: (String, std::time::Instant),
     disk: Option<(PathBuf, std::time::Instant, Option<(u64, u64)>)>, // 맨 아래 줄에 보일 드라이브 여유 공간
+    disk_in: Arc<std::sync::Mutex<Option<(PathBuf, Option<(u64, u64)>)>>>, // 다른 스레드가 알아 온 디스크 여유 공간
     drop_ready: bool,                                                // Windows: 끌어 넣기를 직접 받도록 창에 등록했는가
     skip_drop: Option<std::time::Instant>, // 우리가 직접 처리한 끌어다 놓기: 곧이어 운영체제가 알려 주는 같은 파일 목록은 무시
     zones: Vec<(Rect, PathBuf)>,           // 지난 화면에서 각 창의 목록 자리와 폴더 (밖에서 끌어다 놓을 때 어느 창인지 알기 위해)
