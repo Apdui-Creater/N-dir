@@ -32,8 +32,10 @@ fn stopped() -> std::io::Error { std::io::Error::new(std::io::ErrorKind::Interru
 fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
     use std::io::{Read, Write};
     let md = std::fs::metadata(src)?;
-    if md.len() < 16 * 1024 * 1024 { return std::fs::copy(src, dst).map(|_| ()); }
-    let (mut i, mut o) = (std::fs::File::open(src)?, std::fs::File::create(dst)?);
+    // 받는 자리를 '없을 때만 만들기'로 먼저 잡음: 이름을 확인한 뒤 만들기 전에 다른 작업이 같은 이름을 만들어도 덮어쓰지 않고 실패함
+    let mut o = std::fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+    if md.len() < 16 * 1024 * 1024 { drop(o); return std::fs::copy(src, dst).map(|_| ()).map_err(|e| { let _ = std::fs::remove_file(dst); e }); } // 우리가 잡아 둔 빈 파일 위에 OS 복사(속성 보존)
+    let mut i = std::fs::File::open(src)?;
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
         if ctl.cancel.load(Ordering::Relaxed) { drop(o); let _ = std::fs::remove_file(dst); return Err(stopped()); }
@@ -83,11 +85,11 @@ pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &Ctl) -> Outcome 
             if to.exists() { Err(std::io::Error::other("같은 이름이 이미 있음")) }
             else {
                 // 같은 드라이브면 이름만 바꿔 옮기고, 다른 드라이브면 복사한 뒤 원본을 지움. 복사가 끝나기 전에는 원본을 건드리지 않음
-                std::fs::rename(s, &to).or_else(|_| copy_tree(s, &to, ctl).map_err(|e| { remove_any(&to); e }).and_then(|_| (if s.is_dir() { std::fs::remove_dir_all(s) } else { std::fs::remove_file(s) }).map_err(|e| std::io::Error::other(format!("옮길 곳에 복사는 끝났지만 원본을 지우지 못함 (양쪽에 다 있음): {e}"))))).map(|_| to)
+                std::fs::rename(s, &to).or_else(|_| copy_tree(s, &to, ctl).map_err(|e| { if e.kind() != std::io::ErrorKind::AlreadyExists { remove_any(&to); } e }).and_then(|_| (if s.is_dir() { std::fs::remove_dir_all(s) } else { std::fs::remove_file(s) }).map_err(|e| std::io::Error::other(format!("옮길 곳에 복사는 끝났지만 원본을 지우지 못함 (양쪽에 다 있음): {e}"))))).map(|_| to)
             }
         } else {
             let to = free_name(dest, &name, " - 복사본");
-            copy_tree(s, &to, ctl).map_err(|e| { remove_any(&to); e }).map(|_| to)
+            copy_tree(s, &to, ctl).map_err(|e| { if e.kind() != std::io::ErrorKind::AlreadyExists { remove_any(&to); } e }).map(|_| to) // '이미 있음'이면 남의 것이니 지우지 않음
         };
         match r {
             Ok(to) => { o.done.push(s.clone()); o.made.push(to); }
@@ -131,17 +133,32 @@ pub fn batch_name(name: &str, is_dir: bool, i: usize, find: &str, rep: &str, pat
 }
 
 /// 고른 항목들을 ZIP 하나로 묶음. 돌려주는 값: 만든 파일
+/// 조금씩 옮기면서 취소 신호를 확인 (큰 파일 하나를 압축·풀기 하는 중에도 바로 멈추게)
+fn copy_cancel(r: &mut impl std::io::Read, w: &mut impl std::io::Write, ctl: &Ctl) -> std::io::Result<u64> {
+    let (mut buf, mut n) = (vec![0u8; 256 * 1024], 0u64);
+    loop {
+        if ctl.cancel.load(Ordering::Relaxed) { return Err(stopped()); }
+        let k = r.read(&mut buf)?;
+        if k == 0 { return Ok(n); }
+        w.write_all(&buf[..k])?; n += k as u64;
+    }
+}
 pub fn zip_make(srcs: &[PathBuf], dir: &Path, ctl: &Ctl) -> Result<PathBuf, String> {
     use std::io::Write;
     let first = srcs.first().ok_or("고른 항목이 없음")?;
     let base = if srcs.len() == 1 { first.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "묶음".into()) };
     let out = free_name(dir, &format!("{base}.zip"), "");
-    let run = || -> Result<(), String> {
-        let mut zw = zip::ZipWriter::new(std::fs::File::create(&out).map_err(|e| e.to_string())?);
+    // '없을 때만 만들기': 이름을 고른 뒤 다른 작업이 같은 이름을 만들었으면 덮어쓰지 않고 실패
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out).map_err(|e| e.to_string())?;
+    let run = move || -> Result<(), String> {
+        let mut zw = zip::ZipWriter::new(file);
         let opt = zip::write::SimpleFileOptions::default();
         let mut stack: Vec<(PathBuf, String)> = srcs.iter().rev().map(|p| (p.clone(), p.file_name().unwrap_or_default().to_string_lossy().into_owned())).collect();
         while let Some((p, name)) = stack.pop() {
             if ctl.cancel.load(Ordering::Relaxed) { return Err("취소됨".into()); }
+            // 연결 폴더(심볼릭 링크·정션)는 따라가지 않음: 위쪽을 가리키면 끝없이 돌기 때문. 건너뛴 것은 알림에 적음
+            let is_link = std::fs::symlink_metadata(&p).map_or(false, |m| m.file_type().is_symlink());
+            if is_link && p.is_dir() { if let Ok(mut n) = ctl.notes.lock() { n.push(format!("{} — 연결 폴더라 압축에 넣지 않음", p.display())); } continue; }
             if p.is_dir() {
                 zw.add_directory(format!("{name}/"), opt).map_err(|e| e.to_string())?;
                 let mut kids: Vec<_> = std::fs::read_dir(&p).map_err(|e| format!("{}: {e}", p.display()))?.flatten().map(|e| e.path()).collect(); kids.sort(); kids.reverse();
@@ -149,7 +166,7 @@ pub fn zip_make(srcs: &[PathBuf], dir: &Path, ctl: &Ctl) -> Result<PathBuf, Stri
             } else {
                 zw.start_file(name, opt).map_err(|e| e.to_string())?;
                 let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                std::io::copy(&mut f, &mut zw).map_err(|e| e.to_string())?;
+                copy_cancel(&mut f, &mut zw, ctl).map_err(|e| e.to_string())?;
             }
         }
         zw.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())
@@ -166,6 +183,7 @@ pub fn zip_extract(zipf: &Path, dir: &Path, ctl: &Ctl) -> Result<PathBuf, String
 }
 pub fn zip_extract_free(zipf: &Path, dir: &Path, ctl: &Ctl, free: Option<u64>) -> Result<PathBuf, String> {
     let mut za = zip::ZipArchive::new(std::fs::File::open(zipf).map_err(|e| e.to_string())?).map_err(|e| format!("ZIP 을 읽지 못함: {e}"))?;
+    if za.len() > 500_000 { return Err(format!("항목이 {}개나 들어 있는 ZIP 이라 풀지 않았습니다 (한도 50만 개)", za.len())); }
     let mut total: u64 = 0;
     for i in 0..za.len() { if let Ok(f) = za.by_index_raw(i) { total = total.saturating_add(f.size()); } }
     if let Some(free) = free { if total > free { return Err(format!("풀면 {} 인데 디스크 여유가 {} 뿐이라 시작하지 않았습니다", crate::fsx::human(total), crate::fsx::human(free))); } }
@@ -187,7 +205,7 @@ pub fn zip_extract_free(zipf: &Path, dir: &Path, ctl: &Ctl, free: Option<u64>) -
             }
             let size = f.size();
             let mut o = std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map_err(|e| e.to_string())?;
-            let n = std::io::copy(&mut (&mut f).take(size.saturating_add(1)), &mut o).map_err(|e| e.to_string())?;
+            let n = copy_cancel(&mut (&mut f).take(size.saturating_add(1)), &mut o, ctl).map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { "취소됨 — 풀던 폴더는 지웠습니다".to_string() } else { e.to_string() })?;
             if n > size { return Err("ZIP 에 적힌 크기보다 많이 풀려 중단했습니다 (손상되었거나 비정상 ZIP)".into()); }
         }
         Ok(())

@@ -29,7 +29,8 @@ pub fn find(root: PathBuf, query: String, cancel: Arc<AtomicBool>, limit: usize,
     let _ = tx.send(FindMsg::Done { limit: hit_limit }); wake();
 }
 
-/// 폴더 전체 크기. 읽지 못한 하위 폴더 수를 skipped 에 더함
+/// 폴더 전체 크기. 읽지 못한 하위 폴더 수를 skipped 에 더함.
+/// 연결 폴더(심볼릭 링크·정션)는 따라가지 않음: 항목 자신의 정보(e.metadata)로 보면 폴더가 아니라 링크로 나오므로 그 안으로 들어가지 않는다 → 돌고 도는 구조에서도 끝남
 pub fn dir_size(root: &Path, skipped: &mut usize, cancel: &AtomicBool) -> u64 {
     let (mut stack, mut total) = (vec![root.to_path_buf()], 0u64);
     while let Some(d) = stack.pop() {

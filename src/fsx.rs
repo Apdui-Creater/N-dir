@@ -48,10 +48,15 @@ pub fn zip_extract_one(p: &Path) -> Result<PathBuf, String> {
     let (zf, inner) = split_zip(p).ok_or("ZIP 안의 파일이 아님")?;
     let mut za = zip::ZipArchive::new(std::fs::File::open(&zf).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let mut f = za.by_name(&inner).map_err(|e| e.to_string())?;
-    let dir = std::env::temp_dir().join("N-dir_zip"); std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let size = f.size();
+    if size > 2 * 1024 * 1024 * 1024 { return Err("2GB 가 넘는 파일은 ZIP 안에서 바로 열 수 없습니다. 압축을 푼 뒤 여세요".into()); }
+    // ZIP 마다, 안쪽 경로마다 다른 임시 폴더: 이름이 같은 다른 파일과 섞이지 않게
+    let tag = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); zf.hash(&mut h); inner.hash(&mut h); h.finish() };
+    let dir = std::env::temp_dir().join("N-dir_zip").join(format!("{tag:016x}")); std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = dir.join(p.file_name().unwrap_or_default());
     let mut o = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-    std::io::copy(&mut f, &mut o).map_err(|e| e.to_string())?;
+    let n = std::io::copy(&mut std::io::Read::take(&mut f, size.saturating_add(1)), &mut o).map_err(|e| e.to_string())?;
+    if n > size { drop(o); let _ = std::fs::remove_file(&out); return Err("ZIP 에 적힌 크기보다 많이 풀려 중단했습니다".into()); }
     Ok(out)
 }
 
@@ -70,21 +75,25 @@ fn drives() -> Vec<Entry> {
     }
 }
 
-pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
-    if dir == Path::new(PC) { return Ok(drives()); }
-    if let Some((zf, inner)) = split_zip(dir) { return scan_zip(&zf, &inner, dir); }
+pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> { scan_counted(dir).map(|r| r.0) }
+/// (항목들, 읽지 못해 빠진 항목 수)
+pub fn scan_counted(dir: &Path) -> Result<(Vec<Entry>, usize), String> {
+    if dir == Path::new(PC) { return Ok((drives(), 0)); }
+    if let Some((zf, inner)) = split_zip(dir) { return scan_zip(&zf, &inner, dir).map(|v| (v, 0)); }
+    let mut unread = 0usize;
     let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     let mut v = Vec::new();
-    for e in rd.flatten() {
+    for e in rd {
+        let e = match e { Ok(e) => e, Err(_) => { unread += 1; continue; } };
         let name = e.file_name().to_string_lossy().into_owned();
         // 목록에는 나오는데 막상 그 경로를 열면 '없음'으로 나오는 유령 항목은 건너뜀
         // (실제 사례: 내 문서의 "'6_H3S)" — dir 에는 없고 일부 조회 방식에서만 이름이 나옴. 지울 수도 열 수도 없음)
         let md = match std::fs::metadata(e.path()) {
             Ok(m) => m,
             Err(_) => match std::fs::symlink_metadata(e.path()) {
-                Ok(_) => match e.metadata() { Ok(m) => m, Err(_) => continue },   // 끊어진 바로가기·연결 폴더 등: 항목 자체는 있음
+                Ok(_) => match e.metadata() { Ok(m) => m, Err(_) => { unread += 1; continue } },   // 끊어진 바로가기·연결 폴더 등: 항목 자체는 있음
                 Err(er) if er.kind() == std::io::ErrorKind::NotFound => continue, // 항목 자체가 없음 = 유령
-                Err(_) => match e.metadata() { Ok(m) => m, Err(_) => continue },   // 권한 없음 등: 그대로 보여 줌
+                Err(_) => match e.metadata() { Ok(m) => m, Err(_) => { unread += 1; continue } },   // 권한 없음 등: 그대로 보여 줌
             },
         };
         let dir = md.is_dir();
@@ -93,7 +102,7 @@ pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
         let own = e.metadata().unwrap_or_else(|_| md.clone());
         v.push(Entry { hidden: is_hidden(&name, &own), path: e.path(), dir, size: if dir { 0 } else { md.len() }, mtime: md.modified().ok(), ext, name });
     }
-    Ok(v)
+    Ok((v, unread))
 }
 
 #[cfg(windows)]
@@ -173,13 +182,17 @@ pub fn matches(name: &str, filter: &str) -> bool {
 }
 /// 프로그램이 잠깐 만드는 임시 파일 (엑셀·워드의 ~$…, .tmp, Thumbs.db, desktop.ini)
 pub fn is_temp(name: &str) -> bool { let n = name.to_lowercase(); n.starts_with("~$") || n.ends_with(".tmp") || n == "thumbs.db" || n == "desktop.ini" }
+/// * 와 ? 를 쓰는 이름 맞추기. 되돌아갈 자리 하나만 기억하는 방식이라 * 가 많아도 느려지지 않음
 fn glob(p: &[char], s: &[char]) -> bool {
-    match p.first() {
-        None => s.is_empty(),
-        Some('*') => (0..=s.len()).any(|i| glob(&p[1..], &s[i..])),
-        Some('?') => !s.is_empty() && glob(&p[1..], &s[1..]),
-        Some(c) => s.first() == Some(c) && glob(&p[1..], &s[1..]),
+    let (mut pi, mut si, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) { pi += 1; si += 1; }
+        else if pi < p.len() && p[pi] == '*' { star = Some(pi); mark = si; pi += 1; }
+        else if let Some(st) = star { pi = st + 1; mark += 1; si = mark; }
+        else { return false; }
     }
+    while pi < p.len() && p[pi] == '*' { pi += 1; }
+    pi == p.len()
 }
 
 pub fn human(n: u64) -> String {
@@ -222,5 +235,11 @@ mod tests {
           let sub = scan(&zf.join("안")).unwrap(); assert_eq!(sub.len(), 1); assert_eq!(sub[0].size, 2);
           assert_eq!(std::fs::read_to_string(zip_extract_one(&zf.join("안").join("b.txt")).unwrap()).unwrap(), "BB"); assert!(split_zip(&d).is_none()); }
         assert_eq!(human(500), "500 B"); assert_eq!(human(1536), "1.5 KB");
+    }
+    #[test] fn glob_matches() {
+        let g = |p: &str, s: &str| glob(&p.chars().collect::<Vec<_>>(), &s.chars().collect::<Vec<_>>());
+        assert!(g("*.xlsx", "보고서.xlsx") && g("a*b*c", "aXXbYYc") && g("?bc", "abc") && g("*", "") && g("a**", "a"));
+        assert!(!g("*.xlsx", "보고서.xls") && !g("?bc", "bc") && !g("a*b", "ac") && !g("", "a"));
+        assert!(!g(&"*a".repeat(30), &"a".repeat(29)), "별표가 많아도 바로 끝나야 함");
     }
 }

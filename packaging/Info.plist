@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>N-dir</string>
+  <key>CFBundleDisplayName</key><string>N-dir</string>
+  <key>CFBundleIdentifier</key><string>io.github.apdui-creater.ndir</string>
+  <key>CFBundleExecutable</key><string>N-dir</string>
+  <key>CFBundleIconFile</key><string>ndir</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VER@</string>
+  <key>CFBundleVersion</key><string>@VER@</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>

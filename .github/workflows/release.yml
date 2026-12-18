@@ -1,0 +1,83 @@
+name: N-dir release
+# Rust 판(3.x) 배포 파일을 만들어 Releases 에 올린다. 버전은 src/main.rs 의 VERSION.
+# 버전에 alpha/beta 가 들어 있으면 미리보기(pre-release)로 올려서 사이트의 '최신 버전' 단추에는 잡히지 않는다.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v3*']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          VER=$(grep -m1 'const VERSION' src/main.rs | sed -E 's/.*"([^"]+)".*/\1/')
+          mkdir -p out zipdir
+          cp target/release/ndir.exe out/N-dir_Setup.exe
+          cp target/release/ndir.exe zipdir/N-dir.exe
+          sed -e "s/@VER@/$VER/" -e "s/@DATE@/$(date +%Y-%m-%d)/" packaging/win_readme.txt > zipdir/README.txt
+          (cd zipdir && 7z a -tzip ../out/N-dir_windows.zip . >/dev/null)
+          ls -la out
+      - name: Package (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          VER=$(grep -m1 'const VERSION' src/main.rs | sed -E 's/.*"([^"]+)".*/\1/')
+          APP=dmgroot/N-dir.app
+          mkdir -p $APP/Contents/MacOS $APP/Contents/Resources out
+          cp target/release/ndir $APP/Contents/MacOS/N-dir
+          sed -e "s/@VER@/$VER/g" packaging/Info.plist > $APP/Contents/Info.plist
+          mkdir ndir.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s ndir.png --out ndir.iconset/icon_${s}x${s}.png >/dev/null
+            d=$((s*2)); sips -z $d $d ndir.png --out ndir.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns ndir.iconset -o $APP/Contents/Resources/ndir.icns
+          codesign --force --deep -s - $APP
+          ln -s /Applications dmgroot/Applications
+          sed -e "s/@VER@/$VER/" -e "s/@DATE@/$(date +%Y-%m-%d)/" packaging/mac_readme.txt > dmgroot/README.txt
+          for i in 1 2 3 4 5; do hdiutil create -volname "N-dir" -srcfolder dmgroot -ov -format UDZO out/N-dir_mac_intel.dmg && break || sleep 5; done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.os }}
+          path: out/
+          if-no-files-found: error
+  release:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep -m1 'const VERSION' src/main.rs | sed -E 's/.*"([^"]+)".*/\1/')
+          ls -la out || true
+          if [ ! -f out/N-dir_Setup.exe ]; then echo "Windows 설치 파일이 만들어지지 않았습니다"; exit 1; fi
+          case "$VER" in *alpha*|*beta*) PRE="--prerelease --latest=false"; KIND="시험판(미리보기)";; *) PRE="--latest"; KIND="정식";; esac
+          NOTES="N-dir $VER ($KIND) — Windows: N-dir_Setup.exe 실행 / 설치 없이 쓰려면 N-dir_windows.zip / Mac(Intel, Apple Silicon 은 Rosetta): N-dir_mac_intel.dmg"
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" out/* --clobber
+          else
+            gh release create "v$VER" out/* --title "N-dir $VER" --notes "$NOTES" --target "$GITHUB_SHA" $PRE
+          fi

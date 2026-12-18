@@ -1,7 +1,9 @@
 [package]
 name = "ndir"
-version = "3.0.0-alpha.1"
+version = "3.0.0-beta.1"
 edition = "2024"
+description = "N-dir 파일 탐색기"
+build = "build.rs"
 
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
@@ -32,3 +34,6 @@ strip = false
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Data_Pdf", "Storage", "Storage_Streams", "Foundation", "Win32_System_WinRT"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[build-dependencies]
+winresource = "0.1"
