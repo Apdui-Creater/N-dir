@@ -331,11 +331,19 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
     let same = srcs.iter().all(|s| s.parent() == Some(dest));
     // ZIP 안에서 꺼내는 경우, 같은 자리로 '이동'(할 일 없음)은 직접 처리
     if (cut && same) || srcs.iter().any(|s| !s.exists()) || !dest.is_dir() { return ops::transfer(srcs, dest, cut, ctl); }
+    // 시작하기 전에 받는 자리의 상태를 적어 둠: 끝난 뒤 '원래 있던 파일'과 '이번에 생기거나 바뀐 파일'을 구분하기 위해
+    let stamp = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| (m.len(), m.modified().ok(), m.is_dir()));
+    let before: Vec<Option<(u64, Option<std::time::SystemTime>, bool)>> = srcs.iter().map(|s| s.file_name().and_then(|n| stamp(&dest.join(n)))).collect();
     let (ok, aborted) = win::shell_transfer(srcs, dest, cut, !cut && same);
     let mut o = ops::Outcome::default();
-    for s in srcs {
+    for (s, was) in srcs.iter().zip(before) {
         let there = s.file_name().map(|n| dest.join(n));
-        let finished = ok || if cut { !s.exists() } else { !same && there.as_ref().map_or(false, |t| t.exists()) };
+        let now = there.as_ref().and_then(|t| stamp(t));
+        // 전부 끝났다고 Windows 가 알려 준 경우가 아니면 증거가 있어야 '됨'으로 침:
+        //  이동 = 원본이 없어짐 / 복사 = 받는 자리에 새로 생겼거나, 원래 있던 파일이 이번에 바뀜(크기·수정 시각이 달라짐).
+        //  원래 있던 것이 그대로면(건너뜀·취소·실패) 된 것이 아님. 원래 있던 '폴더'는 안쪽이 어디까지 복사됐는지 알 수 없어 된 것으로 치지 않음
+        let changed = match (&was, &now) { (None, Some(_)) => true, (Some(a), Some(b)) => !a.2 && (a.0 != b.0 || a.1 != b.1), _ => false };
+        let finished = ok || if cut { !s.exists() } else { !same && changed };
         if finished { o.done.push(s.clone()); if let Some(t) = there.filter(|t| !same && t.exists()) { o.made.push(t); } }
         else if aborted { o.left.push(s.clone()); }
         else { o.failed.push((s.clone(), "Windows 가 이 항목을 끝내지 못했습니다".into())); }
