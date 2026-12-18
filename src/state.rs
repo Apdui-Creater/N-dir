@@ -1,0 +1,413 @@
+//! 프로그램 상태: 처음 만들기, 설정 읽기·쓰기, 배치 저장·불러오기, 되돌리기
+use super::*;
+
+impl App {
+    pub(crate) fn new() -> Self {
+        let (tx, rx) = channel();
+        let (op_tx, op_rx) = channel();
+        let (tree_tx, tree_rx) = channel();
+        let (size_tx, size_rx) = channel();
+        let (pv_tx, pv_rx) = channel();
+        let mut a = App {
+            tree: Node::Pane(0),
+            panes: HashMap::new(),
+            hidden: vec![],
+            saved_tree: None,
+            undo: vec![],
+            active: 0,
+            next_pane: 0,
+            next_tab: 0,
+            show_hidden: false,
+            tx,
+            rx,
+            ctls: vec![],
+            drag: None,
+            pane_drag: None,
+            tabs_in: vec![],
+            watcher: None,
+            watch_rx: None,
+            watched: Default::default(),
+            dirty: HashMap::new(),
+            alt_menu: None,
+            icons: Icons::default(),
+            favorites: vec![],
+            show_tree: false,
+            tree_w: 220.0,
+            tree_open: BTreeSet::new(),
+            tree_kids: HashMap::new(),
+            tree_wait: BTreeSet::new(),
+            tree_tx,
+            tree_rx,
+            find: None,
+            size_tx,
+            size_rx,
+            size_cancel: Arc::new(AtomicBool::new(false)),
+            focus: None,
+            purge: None,
+            show_cols: [true; 3],
+            statusbar: true,
+            ontop: false,
+            start: -1,
+            about: false,
+            lic: false,
+            sendto: None,
+            title: String::new(),
+            notice_seen: (String::new(), std::time::Instant::now()),
+            disk: None,
+            skip_drop: None,
+            zones: vec![],
+            preview: false,
+            pv_ready: None,
+            pv: None,
+            pv_tx,
+            pv_rx,
+            layouts: vec![],
+            name_input: None,
+            batch: None,
+            keep_dirs: false,
+            hide_temp: false,
+            filters: vec![],
+            sync: false,
+            ctl: None,
+            file_drag: None,
+            color_edit: None,
+            v_down: false,
+            help: false,
+            fullscreen: false,
+            zoom: 1.0,
+            ext_colors: default_colors(),
+            use_colors: true,
+            colors: HashMap::new(),
+            clip: None,
+            clip_seq: 0,
+            op_tx,
+            op_rx,
+            running: 0,
+            notice: None,
+            rename: None,
+            inject: vec![],
+            script: vec![],
+            t0: std::time::Instant::now(),
+        };
+        if !a.load() {
+            a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
+            let ids: Vec<PaneId> = start_dirs()
+                .into_iter()
+                .map(|d| a.new_pane(vec![(d, Sort::default())], 0))
+                .collect();
+            a.tree = layout::preset(&ids);
+            a.active = ids[0];
+        }
+        a.colors = a
+            .ext_colors
+            .iter()
+            .filter_map(|(k, v)| Some((k.trim_start_matches('.').to_lowercase(), hex(v)?)))
+            .collect();
+        a.scan_layouts();
+        if a.start >= 0 {
+            let k = a.start as usize;
+            a.preset(k);
+            a.undo.clear();
+        } // '항상 이 배치로 시작'
+        if let Ok(sc) = std::env::var("NDIR_SCRIPT") {
+            a.script = sc
+                .split('|')
+                .filter_map(|c| {
+                    let (t, cmd) = c.trim().split_once(' ')?;
+                    Some((t.parse().ok()?, cmd.to_string()))
+                })
+                .collect();
+        }
+        a
+    }
+    /// 2.5(파이썬판)의 settings.json 에서 즐겨찾기·확장자 색상·숨김 파일 표시를 가져옴
+    pub(crate) fn import_old(&mut self) {
+        let Ok(t) = std::fs::read_to_string(data_dir().join("settings.json")) else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else {
+            return;
+        };
+        if let Some(f) = v["favorites"].as_array() {
+            self.favorites = f.iter().filter_map(|x| x.as_str()).map(PathBuf::from).collect();
+        }
+        if let Some(c) = v["ext_colors"].as_object() {
+            self.ext_colors = c
+                .iter()
+                .filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string())))
+                .collect();
+        }
+        if let Some(b) = v["use_colors"].as_bool() {
+            self.use_colors = b;
+        }
+        if let Some(b) = v["show_hidden"].as_bool() {
+            self.show_hidden = b;
+        }
+    }
+    pub(crate) fn new_pane(&mut self, tabs: Vec<(PathBuf, Sort)>, cur: usize) -> PaneId {
+        let id = self.next_pane;
+        self.next_pane += 1;
+        let tabs: Vec<Tab> = tabs
+            .into_iter()
+            .map(|(p, s)| {
+                self.next_tab += 1;
+                Tab::new(self.next_tab, p, s)
+            })
+            .collect();
+        let cur = cur.min(tabs.len().saturating_sub(1));
+        self.panes.insert(
+            id,
+            Pane {
+                view: 0,
+                tree: false,
+                tree_rect: None,
+                colw: COLW,
+                tabs,
+                cur,
+                closed: vec![],
+                filter: String::new(),
+                addr: String::new(),
+                addr_edit: false,
+                err: None,
+            },
+        );
+        id
+    }
+    pub(crate) fn load(&mut self) -> bool {
+        let Ok(t) = std::fs::read_to_string(data_dir().join("state3.json")) else {
+            return false;
+        };
+        let Ok(s) = serde_json::from_str::<Saved>(&t) else {
+            return false;
+        };
+        self.show_hidden = s.show_hidden;
+        self.favorites = s.favorites.clone();
+        self.show_tree = s.show_tree;
+        self.zoom = s.zoom.unwrap_or(1.0);
+        if let Some(c) = s.ext_colors.clone() {
+            self.ext_colors = c;
+        }
+        self.use_colors = s.use_colors.unwrap_or(true);
+        self.keep_dirs = s.keep_dirs;
+        self.hide_temp = s.hide_temp;
+        self.filters = s.filters.clone();
+        self.tree_w = s.tree_w.unwrap_or(220.0);
+        self.show_cols = s.show_cols.unwrap_or([true; 3]);
+        self.statusbar = s.statusbar.unwrap_or(true);
+        self.ontop = s.ontop;
+        self.start = s.start.unwrap_or(-1);
+        self.set_layout(s)
+    }
+    /// 저장된 배치(창 나무와 창마다의 탭)를 지금 화면에 적용. 창은 새로 만들고, 이전 창들은 되돌리기를 위해 남겨 둠
+    pub(crate) fn set_layout(&mut self, s: Saved) -> bool {
+        let mut map = HashMap::new();
+        for p in s.panes {
+            if p.tabs.is_empty() {
+                continue;
+            }
+            let id = self.new_pane(p.tabs, p.cur);
+            if let Some(pp) = self.panes.get_mut(&id) {
+                if let Some(c) = p.colw {
+                    pp.colw = c;
+                }
+                pp.filter = p.filter;
+                pp.view = p.view;
+                pp.tree = p.tree;
+            }
+            map.insert(p.id, id);
+        }
+        fn remap(n: &Node, m: &HashMap<PaneId, PaneId>) -> Option<Node> {
+            Some(match n {
+                Node::Pane(p) => Node::Pane(*m.get(p)?),
+                Node::Split { side, kids, fr } => Node::Split {
+                    side: *side,
+                    kids: kids.iter().map(|k| remap(k, m)).collect::<Option<Vec<_>>>()?,
+                    fr: fr.clone(),
+                },
+            })
+        }
+        let Some(tree) = remap(&s.tree, &map) else {
+            for id in map.values() {
+                self.panes.remove(id);
+            }
+            return false;
+        };
+        self.tree = tree;
+        self.hidden = s.hidden.iter().filter_map(|p| map.get(p).copied()).collect();
+        self.active = map.get(&s.active).copied().unwrap_or_else(|| self.tree.pane_list()[0]);
+        true
+    }
+    pub(crate) fn vo(&self) -> Vo {
+        Vo {
+            hidden: self.show_hidden,
+            keep_dirs: self.keep_dirs,
+            hide_temp: self.hide_temp,
+        }
+    }
+    pub(crate) fn snapshot(&self) -> Saved {
+        let mut ids = self.tree.pane_list();
+        ids.extend(&self.hidden);
+        let panes = ids
+            .iter()
+            .filter_map(|id| {
+                self.panes.get(id).map(|p| SavedPane {
+                    id: *id,
+                    cur: p.cur,
+                    tabs: p.tabs.iter().map(|t| (t.path.clone(), t.sort)).collect(),
+                    colw: Some(p.colw),
+                    filter: p.filter.clone(),
+                    view: p.view,
+                    tree: p.tree,
+                })
+            })
+            .collect();
+        Saved {
+            tree: self.tree.clone(),
+            hidden: self.hidden.clone(),
+            active: self.active,
+            panes,
+            show_hidden: self.show_hidden,
+            favorites: self.favorites.clone(),
+            show_tree: self.show_tree,
+            zoom: Some(self.zoom),
+            ext_colors: Some(self.ext_colors.clone()),
+            use_colors: Some(self.use_colors),
+            keep_dirs: self.keep_dirs,
+            hide_temp: self.hide_temp,
+            filters: self.filters.clone(),
+            tree_w: Some(self.tree_w),
+            show_cols: Some(self.show_cols),
+            statusbar: Some(self.statusbar),
+            ontop: self.ontop,
+            start: Some(self.start),
+        }
+    }
+    pub(crate) fn scan_layouts(&mut self) {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(layout_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().map_or(false, |x| x == "ndir"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_by(|a, b| fsx::natural(&a.to_string_lossy(), &b.to_string_lossy()));
+        self.layouts = v;
+    }
+    pub(crate) fn load_layout_file(&mut self, p: &Path) {
+        match std::fs::read_to_string(p)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+        {
+            Some(s) => {
+                self.push_undo();
+                let (t0, h0, a0) = (self.tree.clone(), self.hidden.clone(), self.active);
+                self.hidden.clear();
+                if self.set_layout(s) {
+                    self.saved_tree = None;
+                    self.notice = Some(Notice {
+                        text: format!(
+                            "배치를 불러옴: {} (되돌리기 Ctrl+Z)",
+                            p.file_stem().unwrap_or_default().to_string_lossy()
+                        ),
+                        bad: false,
+                        retry: None,
+                    });
+                } else {
+                    self.tree = t0;
+                    self.hidden = h0;
+                    self.active = a0;
+                    self.undo.pop();
+                    self.notice = Some(Notice {
+                        text: "배치 파일 내용이 맞지 않아 불러오지 못했습니다".into(),
+                        bad: true,
+                        retry: None,
+                    });
+                }
+            }
+            None => {
+                self.notice = Some(Notice {
+                    text: "배치 파일을 읽지 못했습니다".into(),
+                    bad: true,
+                    retry: None,
+                })
+            }
+        }
+    }
+    /// 창 연동: 한 창에서 하위 폴더로 들어가거나 위로 올라가면, 보이는 다른 창도 같은 이름의 폴더로 따라감
+    pub(crate) fn sync_others(&mut self, ctx: &egui::Context, p: PaneId, old: &Path, new: &Path) {
+        if !self.sync {
+            return;
+        }
+        for q in self.tree.pane_list() {
+            if q == p {
+                continue;
+            }
+            let Some(d) = self.cur_dir(q).filter(|d| d != Path::new(fsx::PC)) else {
+                continue;
+            };
+            let to = if new.parent() == Some(old) {
+                new.file_name().map(|n| d.join(n)).filter(|c| c.is_dir())
+            } else if old.parent() == Some(new) {
+                d.parent().map(Path::to_path_buf)
+            } else {
+                None
+            };
+            if let Some(t) = to {
+                self.nav(ctx, q, t, true);
+            }
+        }
+    }
+    pub(crate) fn save_state(&self) {
+        let s = self.snapshot();
+        let d = data_dir();
+        let _ = std::fs::create_dir_all(&d);
+        if let Ok(t) = serde_json::to_string_pretty(&s) {
+            let tmp = d.join("state3.json.tmp");
+            if std::fs::write(&tmp, t).is_ok() {
+                let _ = std::fs::rename(tmp, d.join("state3.json"));
+            }
+        }
+    }
+
+    pub(crate) fn push_undo(&mut self) {
+        self.undo.push((self.tree.clone(), self.hidden.clone(), self.active));
+        if self.undo.len() > 20 {
+            self.undo.remove(0);
+        }
+    }
+    pub(crate) fn preset(&mut self, kind: usize) {
+        let kind = kind.min(5);
+        let k = layout::PRESET_N[kind];
+        let vis = self.tree.pane_list();
+        if vis.len() == k && self.tree == layout::preset_kind(kind, &vis) {
+            return;
+        } // 같은 배치를 다시 누르면 그대로
+        self.push_undo();
+        if let Some(s) = self.saved_tree.clone() {
+            let ids = s.pane_list();
+            if vis.len() < k && ids.len() == k && ids.iter().all(|p| self.panes.contains_key(p)) {
+                // 줄였다가 원래 수로 돌아옴: 비율·순서까지 그대로
+                self.tree = s;
+                self.hidden.retain(|p| !ids.contains(p));
+                self.saved_tree = None;
+                return;
+            }
+        }
+        if k < vis.len() && self.saved_tree.as_ref().map_or(true, |s| s.pane_list().len() < vis.len()) {
+            self.saved_tree = Some(self.tree.clone());
+        }
+        let (mut shown, hid, need) = layout::choose(&vis, &self.hidden, self.active, k);
+        let dirs = start_dirs();
+        for i in 0..need {
+            let d = dirs[(shown.len() + i) % dirs.len()].clone();
+            let id = self.new_pane(vec![(d, Sort::default())], 0);
+            shown.push(id);
+        }
+        self.hidden = hid;
+        self.tree = layout::preset_kind(kind, &shown);
+        if !shown.contains(&self.active) {
+            self.active = shown[0];
+        }
+    }
+}

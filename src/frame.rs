@@ -1,0 +1,1203 @@
+//! 화면 한 장 그리기: 위쪽 메뉴, 배치 단추, 창 배치와 구분선, 창 끌어 옮기기, 시험용 명령
+use super::*;
+
+impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.save_state();
+    }
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        raw.events.append(&mut self.inject);
+        if raw.viewport_id == egui::ViewportId::ROOT {
+            let tabs = &mut self.tabs_in;
+            raw.events.retain(|e| match e {
+                egui::Event::Key {
+                    key: Key::Tab,
+                    pressed,
+                    modifiers,
+                    ..
+                } if !modifiers.alt => {
+                    if *pressed {
+                        tabs.push((modifiers.shift, modifiers.command || modifiers.ctrl));
+                    }
+                    false
+                }
+                _ => true,
+            });
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive();
+        self.icons.budget = 8;
+        self.ops_done(&ctx);
+        self.background();
+        self.auto_refresh(&ctx);
+        let mut acts: Vec<Act> = vec![];
+        self.keys(&ctx, &mut acts);
+
+        // 맨 위 줄: 배치 단추
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full, 0.0, Color32::from_rgb(205, 210, 216));
+        let top = Rect::from_min_size(full.min, vec2(full.width(), 30.0));
+        ui.painter().rect_filled(top, 0.0, Color32::from_rgb(243, 243, 243));
+        let mut bar = ui.new_child(
+            UiBuilder::new()
+                .max_rect(top.shrink2(vec2(6.0, 1.0)))
+                .layout(Layout::right_to_left(Align::Center))
+                .id_salt("top"),
+        );
+        bar.spacing_mut().item_spacing.x = 2.0;
+        for kind in (0..6usize).rev() {
+            if preset_icon(&mut bar, kind).clicked() {
+                acts.push(Act::Preset(kind));
+            }
+        }
+        let mut left = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    top.min + vec2(4.0, 3.0),
+                    Pos2::new(top.max.x - 190.0, top.max.y - 2.0),
+                ))
+                .layout(Layout::left_to_right(Align::Center))
+                .id_salt("menu"),
+        );
+        {
+            let ui = &mut left;
+            let mi = menu_item;
+            egui::MenuBar::new().ui(ui, |ui| {
+                let a = self.active;
+                let mr = ui
+                    .menu_button("파일(F)", |ui| {
+                        if mi(ui, "창 복제 (N-dir 를 하나 더 열기)", "") {
+                            acts.push(Act::Run(0));
+                        }
+                        ui.menu_button("상태 열기 (*.ndir)", |ui| {
+                            if self.layouts.is_empty() {
+                                ui.label("저장한 상태가 없습니다");
+                            }
+                            for f in &self.layouts {
+                                if mi(ui, &f.file_stem().unwrap_or_default().to_string_lossy(), "") {
+                                    acts.push(Act::LayoutLoad(f.clone()));
+                                }
+                            }
+                            if mi(ui, "상태 파일 폴더 열기 (다른 PC 로 옮길 때)", "") {
+                                acts.push(Act::LayoutFolder);
+                            }
+                        });
+                        if mi(ui, "현재 상태 저장… (*.ndir)", "") {
+                            acts.push(Act::LayoutAsk);
+                        }
+                        ui.separator();
+                        if cfg!(windows) {
+                            if mi(ui, "명령 프롬프트 (지금 폴더에서)", "") {
+                                acts.push(Act::Run(1));
+                            }
+                            if mi(ui, "PowerShell (지금 폴더에서)", "") {
+                                acts.push(Act::Run(2));
+                            }
+                            if mi(ui, "실행…", "") {
+                                acts.push(Act::Run(3));
+                            }
+                        } else if mi(ui, "터미널 (지금 폴더에서)", "") {
+                            acts.push(Act::Run(1));
+                        }
+                        if mi(ui, "찾기…", "F3") {
+                            acts.push(Act::FindOpen);
+                        }
+                        ui.separator();
+                        if mi(
+                            ui,
+                            if cfg!(target_os = "macos") {
+                                "Finder 로 지금 폴더 열기"
+                            } else {
+                                "윈도우 탐색기로 지금 폴더 열기"
+                            },
+                            "Ctrl+Enter",
+                        ) {
+                            acts.push(Act::OpenOutside);
+                        }
+                        ui.menu_button("목록 내보내기", |ui| {
+                            for (k, l) in [(1u8, "CSV (엑셀용)"), (2, "HTML (인쇄용)"), (0, "TXT")] {
+                                if mi(ui, l, "") {
+                                    acts.push(Act::ExportList(k));
+                                }
+                            }
+                        });
+                        if mi(ui, "이름 일괄 바꾸기…", "") {
+                            acts.push(Act::BatchOpen);
+                        }
+                        if mi(ui, "ZIP 으로 묶기", "") {
+                            acts.push(Act::Zip);
+                        }
+                        if mi(ui, "ZIP 풀기 (새 폴더에)", "") {
+                            acts.push(Act::Unzip);
+                        }
+                        ui.separator();
+                        if mi(ui, "다시 시작", "Alt+F11") {
+                            acts.push(Act::Run(4));
+                        }
+                        if cfg!(windows) && mi(ui, "관리자로 다시 시작", "") {
+                            acts.push(Act::Run(5));
+                        }
+                        if mi(ui, "종료", "Alt+F4") {
+                            acts.push(Act::Quit);
+                        }
+                    })
+                    .response;
+                if self.alt_menu == Some('F') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+                let mr = ui
+                    .menu_button("편집(E)", |ui| {
+                        if mi(ui, "창 옮기기·창 닫기 되돌리기", "Ctrl+Z") {
+                            acts.push(Act::Undo);
+                        }
+                        ui.separator();
+                        if mi(ui, "모두 선택", "Ctrl+A") {
+                            acts.push(Act::SelectAll);
+                        }
+                        if mi(ui, "선택 반전", "Ctrl+Shift+A") {
+                            acts.push(Act::InvertSel);
+                        }
+                        ui.separator();
+                        if mi(ui, "잘라내기", "Ctrl+X") {
+                            acts.push(Act::Copy(true));
+                        }
+                        if mi(ui, "복사", "Ctrl+C") {
+                            acts.push(Act::Copy(false));
+                        }
+                        if mi(ui, "붙여넣기", "Ctrl+V") {
+                            acts.push(Act::Paste);
+                        }
+                        if mi(ui, "이름 바꾸기", "F2") {
+                            acts.push(Act::StartRename);
+                        }
+                        if mi(ui, "삭제 (휴지통)", "Del") {
+                            acts.push(Act::Delete);
+                        }
+                        ui.separator();
+                        if mi(ui, "새 탭", "Ctrl+T") {
+                            acts.push(Act::NewTab(a));
+                        }
+                        if mi(ui, "탭 복제", "Ctrl+K") {
+                            acts.push(Act::DupTab(a, usize::MAX));
+                        }
+                        if mi(ui, "고른 폴더를 새 탭에서 열기", "Shift+Enter") {
+                            acts.push(Act::NewTabAt);
+                        }
+                        if mi(ui, "탭 닫기", "Ctrl+W") {
+                            acts.push(Act::CloseTab(a, usize::MAX));
+                        }
+                        if mi(ui, "닫은 탭 다시 열기", "") {
+                            acts.push(Act::ReopenTab(a));
+                        }
+                        ui.separator();
+                        if mi(ui, "폴더로 복사…", "Alt+K") {
+                            acts.push(Act::SendTo(false));
+                        }
+                        if mi(ui, "폴더로 이동…", "Alt+M") {
+                            acts.push(Act::SendTo(true));
+                        }
+                        if mi(ui, "경로 복사", "Ctrl+Shift+C") {
+                            acts.push(Act::CopyPath);
+                        }
+                    })
+                    .response;
+                if self.alt_menu == Some('E') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+                let mr = ui
+                    .menu_button("배치(L)", |ui| {
+                        for (kind, key) in [
+                            (0usize, "Ctrl+1"),
+                            (1, "Ctrl+2"),
+                            (2, ""),
+                            (3, "Ctrl+3"),
+                            (4, ""),
+                            (5, "Ctrl+4"),
+                        ] {
+                            if mi(ui, PRESET_NAMES[kind], key) {
+                                acts.push(Act::Preset(kind));
+                            }
+                        }
+                        ui.separator();
+                        if mi(ui, "창 추가하기… (붙일 자리 고르기)", "Ctrl+B") {
+                            acts.push(Act::Focus(5));
+                        }
+                        if mi(ui, "창 추가하기 — 전체 오른쪽에 한 줄", "") {
+                            acts.push(Act::AddEdge(true));
+                        }
+                        if mi(ui, "창 추가하기 — 전체 아래에 한 줄", "") {
+                            acts.push(Act::AddEdge(false));
+                        }
+                        if mi(ui, "활성 창 오른쪽에 붙이기", "Ctrl+Shift+→") {
+                            acts.push(Act::Split(a, true));
+                        }
+                        if mi(ui, "활성 창 아래에 붙이기", "Ctrl+Shift+↓") {
+                            acts.push(Act::Split(a, false));
+                        }
+                        if mi(ui, "활성 창 닫기", "Ctrl+Shift+W") {
+                            acts.push(Act::ClosePane(a));
+                        }
+                        if mi(ui, "창 크기 고르게", "") {
+                            acts.push(Act::Equalize);
+                        }
+                        ui.separator();
+                        if mi(ui, "현재 배치 저장…", "") {
+                            acts.push(Act::LayoutAsk);
+                        }
+                        ui.menu_button("저장한 배치 불러오기", |ui| {
+                            if self.layouts.is_empty() {
+                                ui.label("저장한 배치가 없습니다");
+                            }
+                            for f in &self.layouts {
+                                if mi(ui, &f.file_stem().unwrap_or_default().to_string_lossy(), "") {
+                                    acts.push(Act::LayoutLoad(f.clone()));
+                                }
+                            }
+                        });
+                        ui.menu_button("저장한 배치 삭제", |ui| {
+                            if self.layouts.is_empty() {
+                                ui.label("저장한 배치가 없습니다");
+                            }
+                            for f in &self.layouts {
+                                if mi(ui, &f.file_stem().unwrap_or_default().to_string_lossy(), "") {
+                                    acts.push(Act::LayoutDel(f.clone()));
+                                }
+                            }
+                        });
+                    })
+                    .response;
+                if self.alt_menu == Some('L') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+                let mr = ui
+                    .menu_button("즐겨찾기(A)", |ui| {
+                        if mi(ui, "지금 폴더를 즐겨찾기에 추가", "Ctrl+D") {
+                            acts.push(Act::FavAdd);
+                        }
+                        ui.add_enabled_ui(!self.favorites.is_empty(), |ui| {
+                            ui.menu_button("즐겨찾기에서 빼기", |ui| {
+                                for (i, f) in self.favorites.iter().enumerate() {
+                                    if mi(ui, &f.to_string_lossy(), "") {
+                                        acts.push(Act::FavDel(i));
+                                    }
+                                }
+                            });
+                        });
+                        ui.separator();
+                        for f in &self.favorites {
+                            let name = f
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| f.to_string_lossy().into_owned());
+                            if mi(ui, &name, "") {
+                                acts.push(Act::Nav(a, f.clone()));
+                            }
+                        }
+                    })
+                    .response;
+                if self.alt_menu == Some('A') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+                let mr = ui
+                    .menu_button("보기(V)", |ui| {
+                        if mi(ui, &chk(self.show_tree, "폴더 트리"), "F9, Ctrl+E") {
+                            acts.push(Act::ToggleTree);
+                        }
+                        if mi(ui, &chk(self.preview, "미리보기 창"), "Alt+P") {
+                            acts.push(Act::TogglePreview);
+                        }
+                        if mi(ui, &chk(self.show_hidden, "숨김 파일 표시"), "") {
+                            acts.push(Act::ToggleHidden);
+                        }
+                        if mi(ui, "모두 새로 고침", "Ctrl+F5") {
+                            acts.push(Act::ReloadAll);
+                        }
+                        ui.separator();
+                        let cur = self
+                            .panes
+                            .get(&a)
+                            .map(|pp| (pp.tabs[pp.cur.min(pp.tabs.len() - 1)].sort, pp.view));
+                        if let Some((so, view)) = cur {
+                            ui.menu_button("       정렬 기준 (지금 쓰는 창)", |ui| {
+                                sort_menu(ui, a, so, &mut acts);
+                            });
+                            ui.menu_button("       보기 방식 (지금 쓰는 창)", |ui| {
+                                for (v, l) in [(0u8, "자세히"), (1, "큰 아이콘")] {
+                                    if mi(ui, &chk(view == v, l), "") {
+                                        acts.push(Act::ViewMode(a, v));
+                                    }
+                                }
+                            });
+                        }
+                        ui.menu_button("       열 표시", |ui| {
+                            for (k, l) in ["수정한 날짜", "종류", "크기"].iter().enumerate() {
+                                if mi(ui, &chk(self.show_cols[k], l), "") {
+                                    acts.push(Act::ToggleCol(k));
+                                }
+                            }
+                        });
+                        if mi(ui, "폴더 크기 계산 (지금 쓰는 창)", "Ctrl+F9") {
+                            acts.push(Act::FolderSizes);
+                        }
+                        ui.menu_button("       필터", |ui| {
+                            if mi(ui, &chk(self.keep_dirs, "필터를 걸어도 폴더는 보이기"), "") {
+                                acts.push(Act::ViewOpt(0));
+                            }
+                            if mi(ui, &chk(self.hide_temp, "임시 파일 숨기기 (~$…, .tmp)"), "") {
+                                acts.push(Act::ViewOpt(1));
+                            }
+                            if mi(ui, "지금 창의 필터 저장", "") {
+                                acts.push(Act::FilterSave);
+                            }
+                            if mi(ui, "필터 지우기", "") {
+                                acts.push(Act::FilterUse(String::new()));
+                            }
+                            if !self.filters.is_empty() {
+                                ui.separator();
+                            }
+                            for f in &self.filters {
+                                if mi(ui, &format!("쓰기: {f}"), "") {
+                                    acts.push(Act::FilterUse(f.clone()));
+                                }
+                            }
+                            if !self.filters.is_empty() {
+                                ui.menu_button("저장한 필터 지우기", |ui| {
+                                    for (i, f) in self.filters.iter().enumerate() {
+                                        if mi(ui, f, "") {
+                                            acts.push(Act::FilterDel(i));
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        ui.separator();
+                        if mi(ui, &chk(self.statusbar, "상태 표시줄"), "") {
+                            acts.push(Act::ToggleStatus);
+                        }
+                        if mi(ui, "전체 화면", "F11") {
+                            acts.push(Act::Fullscreen);
+                        }
+                        ui.separator();
+                        ui.menu_button("       새로 만들기", |ui| {
+                            if mi(ui, "폴더", "Ctrl+Shift+N") {
+                                acts.push(Act::NewFolder);
+                            }
+                            if mi(ui, "텍스트 문서", "") {
+                                acts.push(Act::NewText);
+                            }
+                        });
+                        if mi(ui, "터미널에서 열기", "") {
+                            acts.push(Act::Run(1));
+                        }
+                        if mi(ui, "속성", "Alt+Enter") {
+                            acts.push(Act::Props);
+                        }
+                    })
+                    .response;
+                if self.alt_menu == Some('V') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+                let mr = ui
+                    .menu_button("추가 기능(X)", |ui| {
+                        if mi(ui, &chk(self.ontop, "N-dir 를 항상 위에"), "") {
+                            acts.push(Act::OnTop);
+                        }
+                        ui.menu_button("       시작할 때 창 배치", |ui| {
+                            if mi(ui, &chk(self.start < 0, "마지막으로 쓰던 상태 그대로"), "") {
+                                acts.push(Act::StartMode(-1));
+                            }
+                            for k in 0..6i8 {
+                                if mi(ui, &chk(self.start == k, &format!("항상 {}", PRESET_NAMES[k as usize])), "") {
+                                    acts.push(Act::StartMode(k));
+                                }
+                            }
+                        });
+                        ui.menu_button("       글자 크기", |ui| {
+                            if mi(ui, "크게", "Ctrl++") {
+                                acts.push(Act::Zoom(1));
+                            }
+                            if mi(ui, "작게", "Ctrl+-") {
+                                acts.push(Act::Zoom(-1));
+                            }
+                            if mi(ui, "기본 크기", "Ctrl+0") {
+                                acts.push(Act::Zoom(0));
+                            }
+                        });
+                        if mi(ui, &chk(self.use_colors, "확장자별 글자색"), "") {
+                            acts.push(Act::ToggleColors);
+                        }
+                        if mi(ui, "확장자별 글자색 고르기…", "") {
+                            acts.push(Act::ColorsOpen);
+                        }
+                        if mi(ui, &chk(self.sync, "창 연동 이동"), "") {
+                            acts.push(Act::ToggleSync);
+                        }
+                        if mi(ui, "화면 돋보기 (Windows 돋보기)", "") {
+                            acts.push(Act::Magnify);
+                        }
+                        ui.separator();
+                        if cfg!(windows) {
+                            if mi(ui, &chk(autostart_on(), "윈도우 시작할 때 N-dir 자동 실행"), "") {
+                                acts.push(Act::Run(9));
+                            }
+                            if mi(ui, "네트워크 드라이브 연결…", "") {
+                                acts.push(Act::Run(6));
+                            }
+                        }
+                        if mi(ui, "설정 파일 열기", "") {
+                            acts.push(Act::Run(7));
+                        }
+                    })
+                    .response;
+                if self.alt_menu == Some('X') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+                let mr = ui
+                    .menu_button("이동(G)", |ui| {
+                        let h = home();
+                        for (label, p) in [
+                            ("바탕화면", h.join("Desktop")),
+                            ("문서", h.join("Documents")),
+                            ("다운로드", h.join("Downloads")),
+                        ] {
+                            if mi(ui, label, "") {
+                                acts.push(Act::Nav(a, p));
+                            }
+                        }
+                        ui.separator();
+                        if mi(ui, fsx::PC, "") {
+                            acts.push(Act::Nav(a, PathBuf::from(fsx::PC)));
+                        }
+                        for (n, p) in self.tree_kids.get(Path::new(fsx::PC)).cloned().unwrap_or_default() {
+                            if mi(ui, &n, "") {
+                                acts.push(Act::Nav(a, p));
+                            }
+                        }
+                        ui.separator();
+                        if mi(ui, "뒤로", "Alt+←") {
+                            acts.push(Act::Back(a));
+                        }
+                        if mi(ui, "앞으로", "Alt+→") {
+                            acts.push(Act::Fwd(a));
+                        }
+                        if mi(ui, "상위 폴더", "Backspace") {
+                            acts.push(Act::Up(a));
+                        }
+                    })
+                    .response;
+                if self.alt_menu == Some('G') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+                let mr = ui
+                    .menu_button("정보(H)", |ui| {
+                        if mi(ui, "단축키 보기", "F1") {
+                            acts.push(Act::Help);
+                        }
+                        if mi(ui, "N-dir 정보", "") {
+                            acts.push(Act::About);
+                        }
+                        if mi(ui, "오픈소스 라이선스", "") {
+                            acts.push(Act::Licenses);
+                        }
+                        ui.separator();
+                        if mi(ui, "오류 보고…", "") {
+                            acts.push(Act::MailTo("오류 보고"));
+                        }
+                        if mi(ui, "개선 제안…", "") {
+                            acts.push(Act::MailTo("개선 제안"));
+                        }
+                        if mi(ui, &format!("연락처: {CONTACT} (누르면 주소 복사)"), "") {
+                            acts.push(Act::CopyContact);
+                        }
+                    })
+                    .response;
+                if self.alt_menu == Some('H') {
+                    self.alt_menu = None;
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
+                }
+            });
+            if self.running > 0 {
+                let prog = self
+                    .ctl
+                    .as_ref()
+                    .map(|c| (c.done.load(Ordering::Relaxed), c.total.load(Ordering::Relaxed)))
+                    .filter(|p| p.1 > 0);
+                ui.label(match prog {
+                    Some((d, t)) => format!("작업 중… {d}/{t}"),
+                    None => "작업 중…".to_string(),
+                });
+                if self.ctl.is_some()
+                    && ui
+                        .small_button("취소")
+                        .on_hover_text("지금 하던 항목까지만 하고 멈춥니다. 남은 것은 원래 자리에 그대로 있습니다")
+                        .clicked()
+                {
+                    acts.push(Act::CancelOp);
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            if let Some(n) = &self.notice {
+                if n.retry.is_some() && ui.small_button("남은 것만 다시 시도").clicked() {
+                    acts.push(Act::Retry);
+                }
+            }
+        }
+
+        // 배치 계산
+        let foot = Rect::from_min_max(
+            Pos2::new(full.min.x, full.max.y - if self.statusbar { 22.0 } else { 0.0 }),
+            full.max,
+        );
+        if self.statusbar {
+            self.status_ui(ui, foot);
+        }
+        // 창 제목: 고른 항목 하나의 경로(없으면 지금 폴더) — N-dir
+        {
+            let sel = self.selection(self.active);
+            let t = if sel.len() == 1 {
+                sel[0].to_string_lossy().into_owned()
+            } else {
+                self.cur_dir(self.active)
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            let t = if t.is_empty() {
+                "N-dir".to_string()
+            } else {
+                format!("{t} — N-dir")
+            };
+            if t != self.title {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
+                self.title = t;
+            }
+        }
+        let outer = Rect::from_min_max(Pos2::new(full.min.x, top.max.y), Pos2::new(full.max.x, foot.min.y)).shrink(3.0);
+        let tree_w = if self.show_tree {
+            self.tree_w.clamp(100.0, (outer.width() * 0.6).max(100.0))
+        } else {
+            0.0
+        };
+        if self.show_tree {
+            // 트리와 창 사이 경계를 끌어 너비 조절
+            let gr = Rect::from_min_size(Pos2::new(outer.min.x + tree_w, outer.min.y), vec2(4.0, outer.height()));
+            let g = ui.interact(gr.expand2(vec2(1.5, 0.0)), ui.scope_id().with("treew"), Sense::drag());
+            if g.hovered() || g.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                ui.painter().rect_filled(gr, 0.0, GREEN.gamma_multiply(0.55));
+            }
+            if g.dragged() {
+                if let Some(pp) = g.interact_pointer_pos() {
+                    self.tree_w = (pp.x - outer.min.x - 2.0).clamp(100.0, (outer.width() * 0.6).max(100.0));
+                }
+            }
+            if g.double_clicked() {
+                self.tree_w = 220.0;
+            }
+        }
+        let pv_w = if self.preview { (outer.width() * 0.3).min(340.0) } else { 0.0 };
+        let area = Rect::from_min_max(
+            outer.min + vec2(if self.show_tree { tree_w + 4.0 } else { 0.0 }, 0.0),
+            outer.max - vec2(15.0 + if self.preview { pv_w + 4.0 } else { 0.0 }, 15.0),
+        );
+        if self.preview {
+            self.preview_ui(ui, Rect::from_min_max(Pos2::new(outer.max.x - pv_w, outer.min.y), outer.max));
+        }
+        if self.show_tree {
+            self.tree_ui(
+                ui,
+                Rect::from_min_size(outer.min, vec2(tree_w, outer.height())),
+                &mut acts,
+                None,
+            );
+        }
+        // 오른쪽·아래쪽 끝의 "창 추가" 띠
+        for (side, r, tip) in [
+            (
+                true,
+                Rect::from_min_max(
+                    Pos2::new(area.max.x + 2.0, area.min.y),
+                    Pos2::new(area.max.x + 15.0, area.max.y),
+                ),
+                "오른쪽 끝에 창 추가",
+            ),
+            (
+                false,
+                Rect::from_min_max(Pos2::new(area.min.x, area.max.y + 2.0), Pos2::new(area.max.x, outer.max.y)),
+                "아래쪽 끝에 창 추가",
+            ),
+        ] {
+            let resp = ui
+                .interact(r, ui.scope_id().with(("addstrip", side)), Sense::click())
+                .on_hover_text(tip);
+            ui.painter().rect_filled(
+                r,
+                2.0,
+                if resp.hovered() {
+                    GREEN.gamma_multiply(0.35)
+                } else {
+                    Color32::from_rgb(219, 223, 228)
+                },
+            );
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                "+",
+                FontId::proportional(13.0),
+                Color32::from_rgb(70, 70, 70),
+            );
+            if resp.clicked() {
+                acts.push(Act::AddEdge(side));
+            }
+        }
+        let (mut rects, mut divs): (Vec<(PaneId, R)>, Vec<Div>) = (vec![], vec![]);
+        self.tree.place(
+            R {
+                x: area.min.x,
+                y: area.min.y,
+                w: area.width(),
+                h: area.height(),
+            },
+            &mut vec![],
+            &mut rects,
+            &mut divs,
+        );
+
+        // 구분선: 위치가 맞고 맞닿은 것은 묶어서 함께, Shift 를 누르면 그 줄만
+        for (i, d) in divs.iter().enumerate() {
+            let r = if d.side {
+                Rect::from_min_max(
+                    Pos2::new(d.pos - layout::GAP / 2.0, d.lo),
+                    Pos2::new(d.pos + layout::GAP / 2.0, d.hi),
+                )
+            } else {
+                Rect::from_min_max(
+                    Pos2::new(d.lo, d.pos - layout::GAP / 2.0),
+                    Pos2::new(d.hi, d.pos + layout::GAP / 2.0),
+                )
+            };
+            let resp = ui.interact(r.expand(1.0), ui.scope_id().with(("div", &d.path, d.idx)), Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(if d.side {
+                    egui::CursorIcon::ResizeHorizontal
+                } else {
+                    egui::CursorIcon::ResizeVertical
+                });
+            }
+            if resp.drag_started() {
+                self.push_undo();
+                self.drag = Some(if ui.input(|i| i.modifiers.shift) {
+                    vec![i]
+                } else {
+                    layout::linked(&divs, i)
+                });
+            }
+            if resp.dragged() {
+                if let (Some(g), Some(p)) = (&self.drag, resp.interact_pointer_pos()) {
+                    let t = layout::target(&divs, g, if d.side { p.x } else { p.y });
+                    for &j in g {
+                        self.tree.move_div(&divs[j], t);
+                    }
+                    self.saved_tree = None;
+                }
+            }
+            if resp.drag_stopped() {
+                self.drag = None;
+            }
+            let hot = self.drag.as_ref().map_or(resp.hovered(), |g| g.contains(&i));
+            if hot {
+                ui.painter().rect_filled(r, 0.0, GREEN.gamma_multiply(0.55));
+            }
+        }
+
+        // 창을 끌어 옮기는 중: 놓일 자리를 보여 주고, 놓으면 옮김
+        if let Some(src) = self.pane_drag {
+            let ar = R {
+                x: area.min.x,
+                y: area.min.y,
+                w: area.width(),
+                h: area.height(),
+            };
+            let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+            let d = pos.and_then(|p| layout::drop_at(&rects, ar, src, p.x, p.y));
+            if down {
+                // 끄는 창을 작게 줄인 반투명 그림이 마우스를 따라옴 (2.5 와 같이 폭 220)
+                if let (Some(pos), Some((_, sr)), Some(pp)) = (pos, rects.iter().find(|(p, _)| *p == src), self.panes.get(&src)) {
+                    let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("panedrag")));
+                    let k = 220.0 / sr.w.max(1.0);
+                    let g = Rect::from_min_size(pos - vec2(20.0, 12.0), vec2(220.0, (sr.h * k).clamp(70.0, 260.0)));
+                    let al = |c: Color32| c.gamma_multiply(0.72);
+                    lp.rect_filled(g, 3.0, al(Color32::WHITE));
+                    lp.rect_filled(Rect::from_min_size(g.min, vec2(g.width(), 14.0)), 3.0, al(PALE));
+                    let t = &pp.tabs[pp.cur.min(pp.tabs.len() - 1)];
+                    let name = t
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| t.path.to_string_lossy().into_owned());
+                    lp.rect_filled(
+                        Rect::from_min_size(g.min + vec2(2.0, 16.0), vec2(70.0, 12.0)),
+                        1.0,
+                        al(Color32::from_rgb(255, 243, 224)),
+                    );
+                    lp.text(
+                        g.min + vec2(5.0, 22.0),
+                        Align2::LEFT_CENTER,
+                        &name,
+                        FontId::proportional(8.5),
+                        al(Color32::from_rgb(30, 30, 30)),
+                    );
+                    let rows = ((g.height() - 36.0) / 10.0) as usize;
+                    for (n, ix) in t.shown.iter().take(rows).enumerate() {
+                        if let Some(e) = t.entries.get(*ix) {
+                            let y = g.min.y + 36.0 + n as f32 * 10.0;
+                            lp.rect_filled(
+                                Rect::from_min_size(Pos2::new(g.min.x + 5.0, y - 3.0), vec2(7.0, 6.0)),
+                                1.0,
+                                al(if e.dir {
+                                    Color32::from_rgb(245, 196, 81)
+                                } else {
+                                    Color32::from_rgb(170, 178, 188)
+                                }),
+                            );
+                            lp.with_clip_rect(g.shrink(2.0)).text(
+                                Pos2::new(g.min.x + 16.0, y),
+                                Align2::LEFT_CENTER,
+                                &e.name,
+                                FontId::proportional(8.0),
+                                al(Color32::from_rgb(40, 40, 40)),
+                            );
+                        }
+                    }
+                    lp.rect_stroke(g, 3.0, Stroke::new(1.0, al(GREEN)), StrokeKind::Inside);
+                }
+                hand_cursor(&ctx, true);
+                if let Some(d) = d {
+                    let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
+                    let r = to_rect(layout::drop_rect(&rects, ar, d));
+                    lp.rect_filled(r, 2.0, GREEN.gamma_multiply(0.28));
+                    lp.rect_stroke(r, 2.0, Stroke::new(2.0, GREEN), StrokeKind::Inside);
+                    let label = match d {
+                        layout::Drop::Swap(_) => "자리 바꾸기",
+                        layout::Drop::Edge { .. } => "이쪽 끝에 길게 붙이기",
+                        _ => "여기에 붙이기",
+                    };
+                    lp.text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(13.0),
+                        Color32::from_rgb(0, 80, 66),
+                    );
+                }
+            } else {
+                if let Some(d) = d {
+                    self.push_undo();
+                    self.tree.apply_drop(src, d);
+                    self.saved_tree = None;
+                }
+                self.pane_drag = None;
+            }
+        }
+
+        let mut drop_to: Option<PathBuf> = None;
+        let drives: Vec<(String, PathBuf)> = self.tree_kids.get(Path::new(fsx::PC)).cloned().unwrap_or_default();
+        self.tree_load(&ctx, PathBuf::from(fsx::PC));
+        let mut zones: Vec<(Rect, PathBuf)> = vec![];
+        for (pid, r) in rects {
+            let Some(mut pane) = self.panes.remove(&pid) else { continue };
+            if !pane.tab().loaded && pane.tab().pending.is_none() {
+                let p = pane.tab().path.clone();
+                self.panes.insert(pid, pane);
+                self.nav(&ctx, pid, p, false);
+                pane = self.panes.remove(&pid).unwrap();
+            }
+            let cut: BTreeSet<PathBuf> = self
+                .clip
+                .as_ref()
+                .filter(|c| c.cut)
+                .map(|c| c.paths.iter().cloned().collect())
+                .unwrap_or_default();
+            let empty = HashMap::new();
+            let px = Px {
+                rename: &mut self.rename,
+                cut: &cut,
+                icons: &mut self.icons,
+                colors: if self.use_colors { &self.colors } else { &empty },
+                focus: &mut self.focus,
+                places: (&drives, &self.favorites),
+                cols_on: self.show_cols,
+                dragging: self.file_drag.as_deref(),
+                drop: &mut drop_to,
+                zones: &mut zones,
+            };
+            pane_ui(ui, pid, to_rect(r), &mut pane, pid == self.active, &mut acts, px);
+            let tr = pane.tree_rect;
+            self.panes.insert(pid, pane);
+            if let Some(r) = tr {
+                self.tree_ui(ui, r, &mut acts, Some(pid));
+            }
+        }
+
+        // 파일을 끌어다 놓기: 폴더 줄 위면 그 폴더로, 아니면 그 창의 폴더로. Ctrl 을 누르면 복사, 다른 드라이브면 복사, 그 밖에는 이동
+        if let Some(files) = self.file_drag.clone() {
+            let (pos, down, ctrl) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.modifiers.command));
+            let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
+            let target = drop_to.clone().filter(|t| {
+                files.iter().all(|f| f.parent() != Some(t.as_path()) || ctrl) && !files.iter().any(|f| t.starts_with(f))
+            });
+            let copy = ctrl
+                || target
+                    .as_ref()
+                    .map_or(false, |t| files.first().map_or(false, |f| root(f) != root(t)));
+            if down {
+                if let Some(p) = pos {
+                    let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("filedrag")));
+                    let label = match &target {
+                        Some(t) => format!(
+                            "{}개 {} → {}",
+                            files.len(),
+                            if copy { "복사" } else { "이동" },
+                            t.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| t.to_string_lossy().into_owned())
+                        ),
+                        None => format!("{}개", files.len()),
+                    };
+                    let g = lp.layout_no_wrap(label, FontId::proportional(FONT), Color32::WHITE);
+                    let r = Rect::from_min_size(p + vec2(14.0, 14.0), g.size() + vec2(12.0, 6.0));
+                    lp.rect_filled(
+                        r,
+                        4.0,
+                        if target.is_some() {
+                            GREEN
+                        } else {
+                            Color32::from_rgb(120, 120, 120)
+                        },
+                    );
+                    lp.galley(r.min + vec2(6.0, 3.0), g, Color32::WHITE);
+                }
+            } else {
+                if let Some(t) = target {
+                    self.run_transfer(&ctx, files, t, !copy, None);
+                }
+                self.file_drag = None;
+            }
+        }
+        // 탐색기에서 끌어다 놓은 파일: 마우스가 있는 창(없으면 활성 창)의 폴더로 복사
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        let (lay, dropped): (Vec<PathBuf>, Vec<PathBuf>) = dropped
+            .into_iter()
+            .partition(|p| p.extension().map_or(false, |x| x == "ndir"));
+        if let Some(f) = lay.first() {
+            let d = layout_dir();
+            let _ = std::fs::create_dir_all(&d);
+            let to = ops::free_name(&d, &f.file_name().unwrap_or_default().to_string_lossy(), "");
+            let _ = std::fs::copy(f, &to);
+            self.scan_layouts();
+            self.load_layout_file(&to);
+        }
+        if self.skip_drop.map_or(false, |t| t.elapsed().as_secs_f32() < 2.0) && !dropped.is_empty() {
+            self.skip_drop = None;
+        } else if !dropped.is_empty() {
+            // 어느 창에 놓았는지: Windows 는 끄는 동안 마우스 위치가 전달되지 않아 직접 물어봄
+            #[cfg(windows)]
+            let at = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
+            #[cfg(not(windows))]
+            let at: Option<Pos2> = None;
+            let target = at
+                .and_then(|p| self.zones.iter().find(|(r, _)| r.contains(p)).map(|z| z.1.clone()))
+                .or_else(|| drop_to.clone())
+                .or_else(|| self.cur_dir(self.active))
+                .filter(|d| d != Path::new(fsx::PC));
+            if let Some(t) = target {
+                let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
+                let files: Vec<PathBuf> = dropped
+                    .into_iter()
+                    .filter(|f| f.parent() != Some(t.as_path()) && !t.starts_with(f))
+                    .collect();
+                // 탐색기와 같은 규칙: 같은 드라이브면 이동, 다른 드라이브면 복사 (Ctrl 을 누르고 있으면 복사)
+                let copy = ctx.input(|i| i.modifiers.command) || files.first().map_or(true, |f| root(f) != root(&t));
+                if !files.is_empty() {
+                    self.run_transfer(&ctx, files, t, !copy, None);
+                }
+            }
+        }
+        self.zones = zones;
+        self.windows_ui(&ctx, &mut acts);
+        for a in acts {
+            let a = match a {
+                Act::CloseTab(p, usize::MAX) => Act::CloseTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),
+                Act::DupTab(p, usize::MAX) => Act::DupTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),
+                x => x,
+            };
+            self.apply(&ctx, a);
+        }
+
+        if !self.script.is_empty() {
+            // 시험용 명령 실행 (NDIR_SCRIPT)
+            ctx.request_repaint();
+            let now = self.t0.elapsed().as_secs_f32();
+            while self.script.first().map_or(false, |c| c.0 <= now) {
+                let (_, cmd) = self.script.remove(0);
+                let a = self.active;
+                let (op, arg) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
+                match op {
+                    "preset" => self.apply(
+                        &ctx,
+                        Act::Preset(match arg.parse().unwrap_or(4) {
+                            1 => 0,
+                            2 => 1,
+                            3 => 4,
+                            _ => 5,
+                        }),
+                    ),
+                    "kind" => self.apply(&ctx, Act::Preset(arg.parse().unwrap_or(5))),
+                    "newtab" => self.apply(&ctx, Act::NewTab(a)),
+                    "closetab" => {
+                        let i = arg.parse().unwrap_or(0);
+                        self.apply(&ctx, Act::CloseTab(a, i));
+                    }
+                    "seltab" => {
+                        let i = arg.parse().unwrap_or(0);
+                        self.apply(&ctx, Act::SelTab(a, i));
+                    }
+                    "reopen" => self.apply(&ctx, Act::ReopenTab(a)),
+                    "nav" => self.apply(&ctx, Act::Nav(a, home().join(arg))),
+                    "active" => {
+                        let v = self.tree.pane_list();
+                        self.active = v[arg.parse::<usize>().unwrap_or(0).min(v.len() - 1)];
+                    }
+                    "filter" => {
+                        if let Some(p) = self.panes.get_mut(&a) {
+                            p.filter = arg.to_string();
+                        }
+                        self.apply(&ctx, Act::Refilter(a));
+                    }
+                    "selall" => {
+                        if let Some(p) = self.panes.get_mut(&a) {
+                            let t = p.tab();
+                            t.sel = t.shown.iter().map(|&i| t.entries[i].path.clone()).collect();
+                        }
+                    }
+                    "sort" => self.apply(&ctx, Act::SortBy(a, arg.parse().unwrap_or(0))),
+                    "undo" => self.apply(&ctx, Act::Undo),
+                    "split" => self.apply(&ctx, Act::Split(a, arg == "r")),
+                    "addedge" => self.apply(&ctx, Act::AddEdge(arg == "r")),
+                    "up" => self.apply(&ctx, Act::Up(a)),
+                    "move" => {
+                        let w: Vec<&str> = arg.split(' ').collect();
+                        self.apply(&ctx, Act::Move(w[0].parse().unwrap_or(1), w.len() > 1));
+                    }
+                    "tree" => self.apply(&ctx, Act::ToggleTree),
+                    "treeopen" => self.apply(&ctx, Act::TreeToggle(home().join(arg))),
+                    "fav" => self.apply(&ctx, Act::FavAdd),
+                    "sizes" => self.apply(&ctx, Act::FolderSizes),
+                    "help" => self.apply(&ctx, Act::Help),
+                    "find" => {
+                        self.apply(&ctx, Act::FindOpen);
+                        if let Some(f) = &mut self.find {
+                            f.query = arg.to_string();
+                            f.running = true;
+                            let (tx, rx) = channel();
+                            f.rx = Some(rx);
+                            let (root, q, cancel, c2) = (f.root.clone(), f.query.clone(), f.cancel.clone(), ctx.clone());
+                            std::thread::spawn(move || {
+                                extra::find(root, q, cancel, FIND_LIMIT, tx, move || c2.request_repaint())
+                            });
+                        }
+                    }
+                    "reveal" => self.apply(&ctx, Act::Reveal(home().join(arg))),
+                    "preview" => self.apply(&ctx, Act::TogglePreview),
+                    "zip" => self.apply(&ctx, Act::Zip),
+                    "unzip" => self.apply(&ctx, Act::Unzip),
+                    "laysave" => self.apply(&ctx, Act::LayoutSave(arg.to_string())),
+                    "layload" => {
+                        let f = layout_dir().join(format!("{arg}.ndir"));
+                        self.apply(&ctx, Act::LayoutLoad(f));
+                    }
+                    "sync" => self.apply(&ctx, Act::ToggleSync),
+                    "export" => self.apply(&ctx, Act::ExportList(arg.parse().unwrap_or(0))),
+                    "batch" => {
+                        self.apply(&ctx, Act::BatchOpen);
+                        if let Some(b) = &mut self.batch {
+                            b.pattern = arg.to_string();
+                        }
+                    }
+                    "batchgo" => self.apply(&ctx, Act::BatchApply),
+                    "view" => self.apply(&ctx, Act::ViewMode(a, arg.parse().unwrap_or(1))),
+                    "panetree" => self.apply(&ctx, Act::PaneTree(a)),
+                    "open" => self.apply(&ctx, Act::Open(home().join(arg))),
+                    "colors" => self.apply(&ctx, Act::ColorsOpen),
+                    "nexttab" => self.apply(&ctx, Act::NextTab(1)),
+                    "nextpane" => self.apply(&ctx, Act::NextPane(1)),
+                    "tabkey" => self.inject.push(egui::Event::Key {
+                        key: Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }),
+                    "sendto" => self.apply(&ctx, Act::SendTo(false)),
+                    "altmenu" => self.alt_menu = arg.chars().next(),
+                    "f4" => self.apply(&ctx, Act::Focus(4)),
+                    "f8" => self.apply(&ctx, Act::Focus(3)),
+                    "addpane" => self.apply(&ctx, Act::Focus(5)),
+                    "keyleft" => self.inject.push(egui::Event::Key {
+                        key: Key::ArrowLeft,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }),
+                    "keydown" => self.inject.push(egui::Event::Key {
+                        key: Key::ArrowDown,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }),
+                    "closelast" => {
+                        let a = self.active;
+                        self.apply(&ctx, Act::CloseTab(a, usize::MAX));
+                    }
+                    "drop" => {
+                        // drop <옮길 창 번호> <x> <y>
+                        let w: Vec<f32> = arg.split(' ').filter_map(|x| x.parse().ok()).collect();
+                        let (mut rc, mut dv) = (vec![], vec![]);
+                        let ar = R {
+                            x: 3.0,
+                            y: 27.0,
+                            w: 1179.0,
+                            h: 715.0,
+                        };
+                        self.tree.place(ar, &mut vec![], &mut rc, &mut dv);
+                        let src = self.tree.pane_list()[w[0] as usize];
+                        if let Some(d) = layout::drop_at(&rc, ar, src, w[1], w[2]) {
+                            self.push_undo();
+                            self.tree.apply_drop(src, d);
+                        }
+                    }
+                    "sel" => {
+                        if let Some(p) = self.panes.get_mut(&a) {
+                            let t = p.tab();
+                            t.sel = t
+                                .entries
+                                .iter()
+                                .filter(|e| arg.split(',').any(|n| n == e.name))
+                                .map(|e| e.path.clone())
+                                .collect();
+                        }
+                    }
+                    "copy" => self.apply(&ctx, Act::Copy(false)),
+                    "cut" => self.apply(&ctx, Act::Copy(true)),
+                    "paste" => self.apply(&ctx, Act::Paste),
+                    "retry" => self.apply(&ctx, Act::Retry),
+                    "delete" => self.apply(&ctx, Act::Delete),
+                    "newfolder" => self.apply(&ctx, Act::NewFolder),
+                    "rename" => {
+                        let v = self.selection(a);
+                        if let Some(p) = v.first() {
+                            self.apply(&ctx, Act::CommitRename(p.clone(), arg.to_string()));
+                        }
+                    }
+                    "show" => {}
+                    "mmove" | "mdown" | "mup" => {
+                        let w: Vec<f32> = arg.split(' ').filter_map(|x| x.parse().ok()).collect();
+                        let pos = Pos2::new(w[0], w[1]);
+                        self.inject.push(egui::Event::PointerMoved(pos));
+                        if op != "mmove" {
+                            self.inject.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: op == "mdown",
+                                modifiers: Modifiers::NONE,
+                            });
+                        }
+                    }
+                    "div" => {
+                        // div <세로줄 번호> <위치> [shift]
+                        let w: Vec<&str> = arg.split(' ').collect();
+                        let (mut rc, mut dv) = (vec![], vec![]);
+                        self.tree.place(
+                            R {
+                                x: 3.0,
+                                y: 29.0,
+                                w: 1194.0,
+                                h: 728.0,
+                            },
+                            &mut vec![],
+                            &mut rc,
+                            &mut dv,
+                        );
+                        let v: Vec<usize> = (0..dv.len()).filter(|&i| dv[i].side).collect();
+                        let g = if w.len() > 2 {
+                            vec![v[w[0].parse::<usize>().unwrap()]]
+                        } else {
+                            layout::linked(&dv, v[w[0].parse::<usize>().unwrap()])
+                        };
+                        let t = layout::target(&dv, &g, w[1].parse().unwrap());
+                        for &j in &g {
+                            self.tree.move_div(&dv[j], t);
+                        }
+                    }
+                    _ => {}
+                }
+                let st: Vec<String> = self
+                    .tree
+                    .pane_list()
+                    .iter()
+                    .map(|id| {
+                        let p = &self.panes[id];
+                        format!(
+                            "[{}{}{}]",
+                            if *id == self.active { "*" } else { "" },
+                            p.tabs
+                                .iter()
+                                .enumerate()
+                                .map(|(i, t)| format!("{}{}", if i == p.cur { ">" } else { "" }, t.name()))
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            p.err
+                                .as_ref()
+                                .map(|e| format!(" ERR:{}", e.0.file_name().unwrap_or_default().to_string_lossy()))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                let p = &self.panes[&self.active];
+                let t = &p.tabs[p.cur.min(p.tabs.len() - 1)];
+                println!(
+                    "{cmd:<22} => {} hidden={} | 활성창 {}개 보임, {}개 선택, 위치={} | 클립보드 {} | 알림: {}",
+                    st.join(" "),
+                    self.hidden.len(),
+                    t.shown.len(),
+                    t.sel.len(),
+                    t.name(),
+                    self.clip.as_ref().map_or("없음".to_string(), |c| format!(
+                        "{}개{}",
+                        c.paths.len(),
+                        if c.cut { "(잘라냄)" } else { "" }
+                    )),
+                    self.notice.as_ref().map_or("", |n| n.text.as_str())
+                );
+            }
+        }
+    }
+}

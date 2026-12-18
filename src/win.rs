@@ -415,9 +415,20 @@ unsafe extern "system" fn menu_hook(
     }
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
-/// Windows 기본 우클릭 메뉴(다른 프로그램이 추가한 항목 포함)를 마우스 자리에 띄우고, 고른 명령을 실행한다.
-/// paths 는 같은 폴더 안의 항목들. 메뉴를 띄웠으면 true
-pub fn shell_menu(paths: &[PathBuf]) -> bool {
+/// 기본 메뉴에서 고른 결과
+pub enum ShellPick {
+    /// 메뉴를 띄우지 못함
+    Failed,
+    /// 아무것도 고르지 않았거나, 고른 명령을 Windows 가 이미 실행함
+    Done,
+    /// 우리가 끼워 넣은 항목을 고름 (넘겨준 번호)
+    Extra(u32),
+    /// N-dir 이 직접 처리할 Windows 명령 (rename·delete·cut·copy)
+    Verb(String),
+}
+/// Windows 기본 우클릭 메뉴(다른 프로그램이 추가한 항목 포함)를 마우스 자리에 띄운다. paths 는 같은 폴더 안의 항목들.
+/// extra = 메뉴 맨 위에 끼워 넣을 N-dir 항목 (번호, 이름). take = N-dir 이 대신 처리할 명령 이름들(고르면 실행하지 않고 돌려줌)
+pub fn shell_menu(paths: &[PathBuf], extra: &[(u32, &str)], take: &[&str]) -> ShellPick {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -426,9 +437,9 @@ pub fn shell_menu(paths: &[PathBuf]) -> bool {
         SetWindowSubclass,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreatePopupMenu, DestroyMenu, GetCursorPos, GetForegroundWindow, TrackPopupMenuEx,
+        CreatePopupMenu, DestroyMenu, GetCursorPos, GetForegroundWindow, InsertMenuW, MENU_ITEM_FLAGS, TrackPopupMenuEx,
     };
-    use windows::core::{HSTRING, PCSTR};
+    use windows::core::{HSTRING, PCSTR, PCWSTR, PSTR};
     unsafe {
         let hwnd = GetForegroundWindow();
         let mut full: Vec<*mut ITEMIDLIST> = vec![];
@@ -438,40 +449,62 @@ pub fn shell_menu(paths: &[PathBuf]) -> bool {
                 full.push(pidl);
             }
         }
-        let free = |v: &Vec<*mut ITEMIDLIST>| {
-            for p in v {
-                CoTaskMemFree(Some(*p as *const _));
-            }
-        };
         if full.is_empty() {
-            return false;
+            return ShellPick::Failed;
         }
-        let shown = (|| -> windows::core::Result<()> {
+        let picked = (|| -> windows::core::Result<ShellPick> {
             let folder: IShellFolder = SHBindToParent(full[0], None)?;
             let kids: Vec<*const ITEMIDLIST> = full.iter().map(|p| ILFindLastID(*p) as *const ITEMIDLIST).collect();
             let cm: IContextMenu = folder.GetUIObjectOf(hwnd, &kids, None)?;
             let menu = CreatePopupMenu()?;
-            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, 0).ok()?; // CMF_NORMAL
+            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, 0).ok()?; // Windows 항목은 1 ~ 0x7FFF 번
+            // N-dir 항목은 0x8000 번부터, 맨 위에. (0x400 = 자리 번호로 넣기, 0x800 = 구분선)
+            if !extra.is_empty() {
+                let _ = InsertMenuW(menu, 0, MENU_ITEM_FLAGS(0x400 | 0x800), 0, PCWSTR::null());
+                for (id, label) in extra.iter().rev() {
+                    let w = HSTRING::from(*label);
+                    let _ = InsertMenuW(menu, 0, MENU_ITEM_FLAGS(0x400), 0x8000 + *id as usize, &w);
+                }
+            }
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = SetWindowSubclass(hwnd, Some(menu_hook), 0x4E44, &cm as *const IContextMenu as usize);
-            let cmd = TrackPopupMenuEx(menu, 0x0100 | 0x0002, pt.x, pt.y, hwnd, None); // TPM_RETURNCMD | TPM_RIGHTBUTTON
+            let cmd = TrackPopupMenuEx(menu, 0x0100 | 0x0002, pt.x, pt.y, hwnd, None).0 as u32; // 고른 번호를 돌려받음 | 오른쪽 단추로도 고름
             let _ = RemoveWindowSubclass(hwnd, Some(menu_hook), 0x4E44);
-            if cmd.0 > 0 {
-                let ci = CMINVOKECOMMANDINFO {
-                    cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
-                    hwnd,
-                    lpVerb: PCSTR((cmd.0 - 1) as usize as *const u8),
-                    nShow: 1,
-                    ..Default::default()
+            let mut res = ShellPick::Done;
+            if cmd >= 0x8000 {
+                res = ShellPick::Extra(cmd - 0x8000);
+            } else if cmd > 0 {
+                let mut buf = [0u16; 128];
+                let verb = if cm
+                    .GetCommandString((cmd - 1) as usize, 4, None, PSTR(buf.as_mut_ptr() as *mut u8), 128)
+                    .is_ok()
+                {
+                    let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+                    String::from_utf16_lossy(&buf[..n]).to_lowercase()
+                } else {
+                    String::new()
                 };
-                let _ = cm.InvokeCommand(&ci);
+                if take.contains(&verb.as_str()) {
+                    res = ShellPick::Verb(verb);
+                } else {
+                    let ci = CMINVOKECOMMANDINFO {
+                        cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+                        hwnd,
+                        lpVerb: PCSTR((cmd - 1) as usize as *const u8),
+                        nShow: 1,
+                        ..Default::default()
+                    };
+                    let _ = cm.InvokeCommand(&ci);
+                }
             }
             let _ = DestroyMenu(menu);
-            Ok(())
+            Ok(res)
         })();
-        free(&full);
-        shown.is_ok()
+        for p in &full {
+            CoTaskMemFree(Some(*p as *const _));
+        }
+        picked.unwrap_or(ShellPick::Failed)
     }
 }
 

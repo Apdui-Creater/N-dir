@@ -1,0 +1,508 @@
+//! 따로 뜨는 창: 단축키, 정보, 라이선스, 폴더로 보내기, 배치 저장, 이름 일괄 바꾸기, 글자색, 찾기
+use super::*;
+
+impl App {
+    /// 찾기 창과 단축키 창
+    pub(crate) fn windows_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        if self.help {
+            let mut open = true;
+            subwin(ctx, "ndir-keys", "N-dir 단축키", [520.0, 560.0], &mut open, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Grid::new("keys")
+                        .num_columns(2)
+                        .spacing([18.0, 3.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (k, d) in KEYS {
+                                ui.label(egui::RichText::new(*k).strong());
+                                ui.label(*d);
+                                ui.end_row();
+                            }
+                        });
+                });
+            });
+            self.help = open;
+        }
+        if self.about {
+            let mut open = true;
+            subwin(ctx, "ndir-about", "N-dir 정보", [400.0, 130.0], &mut open, |ui| {
+                ui.label(egui::RichText::new(format!("N-dir {VERSION}")).strong());
+                ui.label("탐색창을 원하는 만큼 이어 붙여 쓰는 파일 탐색 프로그램");
+                ui.add_space(4.0);
+                ui.label(format!("오류·개선 요청: {CONTACT}"));
+            });
+            self.about = open;
+        }
+        if self.lic {
+            let mut open = true;
+            subwin(ctx, "ndir-lic", "오픈소스 라이선스", [500.0, 340.0], &mut open, |ui| {
+                ui.label("N-dir 는 아래 오픈소스 소프트웨어를 사용합니다. 주요 항목만 적은 것이며, 전체 목록과 라이선스·저작권 고지 원문은 아래 단추로 볼 수 있습니다.");
+                if ui.button("전체 목록과 라이선스 전문 열기").clicked() {
+                    let f = std::env::temp_dir().join("N-dir_오픈소스_라이선스.txt");
+                    if std::fs::write(&f, NOTICES).is_ok() {
+                        let _ = open::that_detached(&f);
+                    }
+                }
+                ui.add_space(4.0);
+                egui::Grid::new("lic")
+                    .num_columns(2)
+                    .spacing([14.0, 3.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (n, l) in [
+                            ("egui / eframe", "MIT 또는 Apache-2.0"),
+                            ("winit", "Apache-2.0"),
+                            ("serde / serde_json", "MIT 또는 Apache-2.0"),
+                            ("chrono", "MIT 또는 Apache-2.0"),
+                            ("image", "MIT 또는 Apache-2.0"),
+                            ("zip", "MIT"),
+                            ("trash", "MIT"),
+                            ("open", "MIT"),
+                            ("windows / windows-sys", "MIT 또는 Apache-2.0"),
+                            ("Rust 표준 라이브러리", "MIT 또는 Apache-2.0"),
+                        ] {
+                            ui.label(n);
+                            ui.label(l);
+                            ui.end_row();
+                        }
+                    });
+            });
+            self.lic = open;
+        }
+        if let Some((mv, text)) = &mut self.sendto {
+            let (mut open, mut go): (bool, Option<PathBuf>) = (true, None);
+            let mv = *mv;
+            let mut cands: Vec<PathBuf> = self
+                .tree
+                .pane_list()
+                .iter()
+                .filter(|p| **p != self.active)
+                .filter_map(|p| {
+                    self.panes
+                        .get(p)
+                        .map(|pp| pp.tabs[pp.cur.min(pp.tabs.len() - 1)].path.clone())
+                })
+                .filter(|d| d != Path::new(fsx::PC))
+                .collect();
+            for f in &self.favorites {
+                if !cands.contains(f) {
+                    cands.push(f.clone());
+                }
+            }
+            cands.dedup();
+            subwin(
+                ctx,
+                "ndir-sendto",
+                if mv { "폴더로 이동" } else { "폴더로 복사" },
+                [540.0, 360.0],
+                &mut open,
+                |ui| {
+                    ui.label("보낼 폴더를 고르거나 경로를 입력하세요.");
+                    ui.horizontal(|ui| {
+                        let r = ui.add(egui::TextEdit::singleline(text).hint_text("폴더 경로").desired_width(360.0));
+                        if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                            || ui.button(if mv { "이동" } else { "복사" }).clicked()
+                        {
+                            go = Some(PathBuf::from(text.trim().trim_matches('"')));
+                        }
+                    });
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("다른 창에 열려 있는 폴더와 즐겨찾기")
+                            .size(11.0)
+                            .color(Color32::GRAY),
+                    );
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for c in &cands {
+                            if menu_item(ui, &c.to_string_lossy(), "") {
+                                go = Some(c.clone());
+                            }
+                        }
+                    });
+                },
+            );
+            if let Some(d) = go {
+                acts.push(Act::SendGo(d, mv));
+            } else if !open {
+                self.sendto = None;
+            }
+        }
+        if let Some(v) = &self.purge {
+            let (mut yes, mut no) = (false, false);
+            egui::Window::new("완전히 삭제")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let what = if v.len() == 1 {
+                        format!("'{}'", v[0].file_name().unwrap_or_default().to_string_lossy())
+                    } else {
+                        format!("항목 {}개", v.len())
+                    };
+                    ui.label(format!("{what}을(를) 완전히 삭제하시겠습니까?"));
+                    ui.label(
+                        egui::RichText::new("휴지통으로 가지 않아 되돌릴 수 없습니다.").color(Color32::from_rgb(170, 50, 0)),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("   예 (Enter)   ").clicked() {
+                            yes = true;
+                        }
+                        if ui.button("   아니요 (Esc)   ").clicked() {
+                            no = true;
+                        }
+                    });
+                    ui.input(|i| {
+                        if i.key_pressed(Key::Enter) {
+                            yes = true;
+                        }
+                        if i.key_pressed(Key::Escape) {
+                            no = true;
+                        }
+                    });
+                });
+            if yes {
+                acts.push(Act::Purge);
+            } else if no {
+                self.purge = None;
+            }
+        }
+        if let Some(name) = &mut self.name_input {
+            let (mut open, mut go) = (true, false);
+            subwin(ctx, "ndir-layoutname", "배치 저장", [360.0, 120.0], &mut open, |ui| {
+                ui.label("지금 창 배치와 열린 탭을 이 이름으로 저장합니다.");
+                let r = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("예: 딜 검토용")
+                        .desired_width(240.0),
+                );
+                r.request_focus();
+                if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || ui.button("저장").clicked() {
+                    go = true;
+                }
+            });
+            if go {
+                acts.push(Act::LayoutSave(name.clone()));
+                self.name_input = None;
+            } else if !open {
+                self.name_input = None;
+            }
+        }
+        if let Some(b) = &mut self.batch {
+            let (mut open, mut go) = (true, false);
+            subwin(ctx, "ndir-batch", "이름 일괄 바꾸기", [620.0, 480.0], &mut open, |ui| {
+                egui::Grid::new("batch").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("찾을 글자");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut b.find).desired_width(150.0));
+                        ui.label("→ 바꿀 글자");
+                        ui.add(egui::TextEdit::singleline(&mut b.rep).desired_width(150.0));
+                    });
+                    ui.end_row();
+                    ui.label("이름 틀");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut b.pattern).desired_width(200.0));
+                        ui.label(
+                            egui::RichText::new("{이름} = 원래 이름, {번호} = 차례 번호")
+                                .size(11.0)
+                                .color(Color32::GRAY),
+                        );
+                    });
+                    ui.end_row();
+                    ui.label("번호");
+                    ui.horizontal(|ui| {
+                        ui.label("시작");
+                        ui.add(egui::DragValue::new(&mut b.start).range(0..=99999));
+                        ui.label("자릿수");
+                        ui.add(egui::DragValue::new(&mut b.digits).range(1..=6));
+                    });
+                    ui.end_row();
+                });
+                ui.separator();
+                let names: Vec<(String, String)> = b
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (p, d))| {
+                        let o = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let n = ops::batch_name(&o, *d, i, &b.find, &b.rep, &b.pattern, b.start, b.digits);
+                        (o, n)
+                    })
+                    .collect();
+                let dup = |n: &str| names.iter().filter(|x| x.1 == n).count() > 1;
+                let (changed, clash) = (names.iter().filter(|x| x.0 != x.1).count(), names.iter().any(|x| dup(&x.1)));
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}개 중 {changed}개가 바뀝니다", names.len()));
+                    if clash {
+                        ui.colored_label(Color32::from_rgb(190, 40, 0), "같은 이름이 생깁니다 (빨간 줄)");
+                    }
+                    if ui.add_enabled(changed > 0 && !clash, egui::Button::new("바꾸기")).clicked() {
+                        go = true;
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .max_height(260.0)
+                    .show_rows(ui, ROW_H, names.len(), |ui, range| {
+                        for i in range {
+                            let (o, n) = &names[i];
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+                            let half = r.width() / 2.0;
+                            text(
+                                ui,
+                                Rect::from_min_size(r.min, vec2(half - 8.0, ROW_H)),
+                                Pos2::new(r.min.x + 4.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                o,
+                                Color32::GRAY,
+                            );
+                            text(
+                                ui,
+                                r,
+                                Pos2::new(r.min.x + half, r.center().y),
+                                Align2::LEFT_CENTER,
+                                &format!("→ {n}"),
+                                if dup(n) {
+                                    Color32::from_rgb(190, 40, 0)
+                                } else if o != n {
+                                    Color32::from_rgb(0, 110, 90)
+                                } else {
+                                    Color32::from_rgb(60, 60, 60)
+                                },
+                            );
+                        }
+                    });
+            });
+            if go {
+                acts.push(Act::BatchApply);
+            } else if !open {
+                self.batch = None;
+            }
+        }
+        if let Some(groups) = &mut self.color_edit {
+            let (mut open, mut changed, mut del) = (true, false, None);
+            subwin(
+                ctx,
+                "ndir-colors",
+                "확장자별 글자색 고르기",
+                [480.0, 460.0],
+                &mut open,
+                |ui| {
+                    changed |= ui.checkbox(&mut self.use_colors, "확장자별로 파일 이름에 색 넣기").changed();
+                    ui.label(
+                        egui::RichText::new("확장자는 빈칸으로 띄어 여러 개 적습니다. 예: .xlsx .xls .csv")
+                            .size(11.0)
+                            .color(Color32::GRAY),
+                    );
+                    ui.separator();
+                    for (i, (exts, col)) in groups.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            changed |= ui.color_edit_button_srgba(col).changed();
+                            changed |= ui.add(egui::TextEdit::singleline(exts).desired_width(260.0)).changed();
+                            ui.label(egui::RichText::new("보기.txt").color(*col));
+                            if ui.small_button("빼기").clicked() {
+                                del = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = del {
+                        groups.remove(i);
+                        changed = true;
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("줄 추가").clicked() {
+                            groups.push((String::new(), Color32::from_rgb(0, 110, 160)));
+                        }
+                        if ui.button("기본값으로").clicked() {
+                            let mut g: Vec<(String, Color32)> = vec![];
+                            let d = default_colors();
+                            let mut ks: Vec<&String> = d.keys().collect();
+                            ks.sort();
+                            for k in ks {
+                                let c = hex(&d[k]).unwrap();
+                                match g.iter_mut().find(|x| x.1 == c) {
+                                    Some(x) => {
+                                        x.0.push(' ');
+                                        x.0.push_str(k);
+                                    }
+                                    None => g.push((k.clone(), c)),
+                                }
+                            }
+                            *groups = g;
+                            changed = true;
+                        }
+                    });
+                },
+            );
+            if changed {
+                self.ext_colors = groups
+                    .iter()
+                    .flat_map(|(e, c)| {
+                        e.split_whitespace().map(move |x| {
+                            (
+                                format!(".{}", x.trim_start_matches('.').to_lowercase()),
+                                format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()),
+                            )
+                        })
+                    })
+                    .collect();
+                self.colors = self
+                    .ext_colors
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.trim_start_matches('.').to_string(), hex(v)?)))
+                    .collect();
+            }
+            if !open {
+                self.color_edit = None;
+            }
+        }
+        let Some(f) = &mut self.find else { return };
+        if !f.open {
+            return;
+        }
+        let mut open = true;
+        let mut start = false;
+        // 찾기는 따로 떨어진 창: N-dir 창 밖으로 옮겨 둘 수 있음
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("ndir-find"),
+            egui::ViewportBuilder::default()
+                .with_title("N-dir 찾기")
+                .with_inner_size([600.0, 420.0]),
+            |ui, _class| {
+                if ui
+                    .ctx()
+                    .input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape))
+                {
+                    open = false;
+                }
+                egui::Frame::new()
+                    .inner_margin(8.0)
+                    .fill(ui.visuals().panel_fill)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("이름");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut f.query)
+                                    .desired_width(240.0)
+                                    .hint_text("예: 제안서  또는  *.pdf;*.docx"),
+                            );
+                            if f.focus {
+                                r.request_focus();
+                                f.focus = false;
+                            }
+                            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                start = true;
+                            }
+                            if f.running {
+                                if ui.button("중지").clicked() {
+                                    f.cancel.store(true, Ordering::Relaxed);
+                                }
+                            } else if ui.button("찾기").clicked() {
+                                start = true;
+                            }
+                        });
+                        ui.label(
+                            egui::RichText::new(format!("찾는 곳: {}", f.root.display()))
+                                .size(11.0)
+                                .color(Color32::GRAY),
+                        );
+                        let mut status = format!("{}개 찾음", f.results.len());
+                        if f.running {
+                            status += " · 찾는 중…";
+                        }
+                        if f.limit {
+                            status += &format!(" · {}개에서 멈췄습니다", f.limit_n);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(status);
+                            if f.limit
+                                && !f.running
+                                && ui
+                                    .button("이어서 더 찾기")
+                                    .on_hover_text("한도를 늘려 처음부터 다시 찾습니다")
+                                    .clicked()
+                            {
+                                acts.push(Act::FindMore);
+                            }
+                            if !f.skipped.is_empty() {
+                                ui.colored_label(
+                                    Color32::from_rgb(170, 50, 0),
+                                    format!("접근하지 못한 폴더 {}개 (결과에서 빠짐)", f.skipped.len()),
+                                )
+                                .on_hover_text(
+                                    f.skipped
+                                        .iter()
+                                        .take(30)
+                                        .map(|p| p.to_string_lossy().into_owned())
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                );
+                            }
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(
+                            ui,
+                            ROW_H,
+                            f.results.len(),
+                            |ui, range| {
+                                for i in range {
+                                    let p = &f.results[i];
+                                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(r, 0.0, Color32::from_rgb(240, 247, 255));
+                                    }
+                                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                                    let wn = (r.width() * 0.4).max(120.0);
+                                    text(
+                                        ui,
+                                        Rect::from_min_size(r.min, vec2(wn - 6.0, ROW_H)),
+                                        Pos2::new(r.min.x + 4.0, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &name,
+                                        Color32::from_rgb(20, 20, 20),
+                                    );
+                                    text(
+                                        ui,
+                                        r,
+                                        Pos2::new(r.min.x + wn, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &p.parent().map(|q| q.to_string_lossy().into_owned()).unwrap_or_default(),
+                                        Color32::GRAY,
+                                    );
+                                    if resp
+                                        .on_hover_text("두 번 누르면 그 폴더로 이동해 이 항목을 선택")
+                                        .double_clicked()
+                                    {
+                                        acts.push(Act::Reveal(p.clone()));
+                                    }
+                                }
+                            },
+                        );
+                    });
+            },
+        );
+        f.open = open;
+        if !open {
+            f.cancel.store(true, Ordering::Relaxed);
+        }
+        if start {
+            f.limit_n = FIND_LIMIT;
+        }
+        if std::mem::take(&mut f.again) {
+            start = true;
+        }
+        if start && !f.query.trim().is_empty() {
+            f.cancel.store(true, Ordering::Relaxed);
+            f.cancel = Arc::new(AtomicBool::new(false));
+            f.results.clear();
+            f.skipped.clear();
+            f.limit = false;
+            f.running = true;
+            let (tx, rx) = channel();
+            f.rx = Some(rx);
+            let (root, q, cancel, c2, lim) = (f.root.clone(), f.query.clone(), f.cancel.clone(), ctx.clone(), f.limit_n);
+            std::thread::spawn(move || extra::find(root, q, cancel, lim, tx, move || c2.request_repaint()));
+        }
+    }
+}

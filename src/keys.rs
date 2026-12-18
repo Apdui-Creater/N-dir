@@ -1,0 +1,237 @@
+//! 단축키: 눌린 키를 동작(Act)으로 바꿈, 단축키 목록(F1 창에 표시)
+use super::*;
+
+impl App {
+    pub(crate) fn keys(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        #[cfg(windows)]
+        {
+            let down = ctx.input(|i| i.focused) && win::ctrl_v_down();
+            if down && !self.v_down && !ctx.memory(|m| m.focused().is_some()) {
+                acts.push(Act::Paste);
+            }
+            self.v_down = down;
+        }
+        let a = self.active;
+        for (shift, ctrl) in std::mem::take(&mut self.tabs_in) {
+            let d = if shift { -1 } else { 1 };
+            if ctrl {
+                acts.push(Act::NextTab(d));
+            } else if self.rename.is_none() {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                acts.push(Act::NextPane(d));
+            }
+        }
+        let typing = ctx.memory(|m| m.focused().is_some());
+        let typing = typing || egui::Popup::is_any_open(ctx);
+        if !typing && ctx.input(|i| i.key_pressed(Key::Escape) && i.viewport().fullscreen == Some(true)) {
+            acts.push(Act::Fullscreen);
+        }
+        for (k, c) in [
+            (Key::F, 'F'),
+            (Key::E, 'E'),
+            (Key::L, 'L'),
+            (Key::A, 'A'),
+            (Key::V, 'V'),
+            (Key::X, 'X'),
+            (Key::G, 'G'),
+            (Key::H, 'H'),
+        ] {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, k)) {
+                self.alt_menu = Some(c);
+            }
+        }
+        ctx.input_mut(|i| {
+            let ctrl = Modifiers::COMMAND;
+            let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+            if i.consume_key(cs, Key::T) {
+                if !typing {
+                    acts.push(Act::NewTabAt);
+                }
+            }
+            if i.consume_key(ctrl, Key::T) {
+                acts.push(Act::NewTab(a));
+            }
+            if i.consume_key(ctrl, Key::W) {
+                acts.push(Act::CloseTab(a, usize::MAX));
+            }
+            if i.consume_key(ctrl, Key::Z) && !typing {
+                acts.push(Act::Undo);
+            }
+            for (k, n) in [(Key::Num1, 0), (Key::Num2, 1), (Key::Num3, 3), (Key::Num4, 5)] {
+                if i.consume_key(ctrl, k) {
+                    acts.push(Act::Preset(n));
+                }
+            }
+            if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
+                acts.push(Act::Back(a));
+            }
+            if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
+                acts.push(Act::Fwd(a));
+            }
+            if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
+                acts.push(Act::Up(a));
+            }
+            if i.consume_key(Modifiers::NONE, Key::F5) {
+                acts.push(Act::Reload(a));
+            }
+            if !typing && i.consume_key(Modifiers::NONE, Key::Backspace) {
+                acts.push(Act::Up(a));
+            }
+            if i.consume_key(cs, Key::N) || i.consume_key(ctrl, Key::N) {
+                acts.push(Act::NewFolder);
+            }
+            if i.consume_key(cs, Key::A) {
+                acts.push(Act::InvertSel);
+            }
+            if i.consume_key(cs, Key::W) {
+                acts.push(Act::ClosePane(a));
+            }
+            if i.consume_key(cs, Key::ArrowRight) {
+                acts.push(Act::Split(a, true));
+            }
+            if i.consume_key(cs, Key::ArrowDown) {
+                acts.push(Act::Split(a, false));
+            }
+            if i.consume_key(ctrl, Key::K) {
+                acts.push(Act::DupTab(a, usize::MAX));
+            }
+            if i.consume_key(ctrl, Key::F5) {
+                acts.push(Act::ReloadAll);
+            }
+            if i.consume_key(Modifiers::ALT, Key::K) {
+                acts.push(Act::SendTo(false));
+            }
+            if i.consume_key(Modifiers::ALT, Key::M) {
+                acts.push(Act::SendTo(true));
+            }
+            if i.consume_key(Modifiers::ALT, Key::F11) {
+                acts.push(Act::Run(4));
+            }
+            if i.consume_key(cs, Key::C) {
+                acts.push(Act::CopyPath);
+            }
+            if i.consume_key(ctrl, Key::F9) {
+                acts.push(Act::FolderSizes);
+            }
+            if i.consume_key(ctrl, Key::E) || i.consume_key(Modifiers::NONE, Key::F9) {
+                acts.push(Act::ToggleTree);
+            }
+            if i.consume_key(ctrl, Key::L) || i.consume_key(Modifiers::ALT, Key::D) || i.consume_key(Modifiers::ALT, Key::S) {
+                acts.push(Act::Focus(1));
+            }
+            if i.consume_key(Modifiers::NONE, Key::F4) {
+                acts.push(Act::Focus(4));
+            }
+            if i.consume_key(ctrl, Key::M) {
+                acts.push(Act::FilterToggle);
+            }
+            if i.consume_key(ctrl, Key::B) {
+                acts.push(Act::Focus(5));
+            }
+            if i.consume_key(Modifiers::NONE, Key::F8) {
+                acts.push(Act::Focus(3));
+            }
+            if i.consume_key(ctrl, Key::F) {
+                acts.push(Act::Focus(2));
+            }
+            if i.consume_key(ctrl, Key::D) {
+                acts.push(Act::FavAdd);
+            }
+            if i.consume_key(ctrl, Key::Q) {
+                acts.push(Act::Focus(3));
+            }
+            if i.consume_key(Modifiers::ALT, Key::P) {
+                acts.push(Act::TogglePreview);
+            }
+            if i.consume_key(Modifiers::NONE, Key::F3) {
+                acts.push(Act::FindOpen);
+            }
+            if i.consume_key(Modifiers::NONE, Key::F1) {
+                acts.push(Act::Help);
+            }
+            if i.consume_key(Modifiers::NONE, Key::F11) {
+                acts.push(Act::Fullscreen);
+            }
+            if i.consume_key(ctrl, Key::Plus) || i.consume_key(ctrl, Key::Equals) {
+                acts.push(Act::Zoom(1));
+            }
+            if i.consume_key(ctrl, Key::Minus) {
+                acts.push(Act::Zoom(-1));
+            }
+            if i.consume_key(ctrl, Key::Num0) {
+                acts.push(Act::Zoom(0));
+            }
+            if !typing {
+                if i.consume_key(ctrl, Key::Enter) {
+                    acts.push(Act::OpenOutside);
+                }
+                if i.consume_key(Modifiers::SHIFT, Key::Enter) {
+                    acts.push(Act::NewTabAt);
+                }
+                for (k, n) in [
+                    (Key::ArrowUp, 0u8),
+                    (Key::ArrowDown, 1),
+                    (Key::Home, 2),
+                    (Key::End, 3),
+                    (Key::PageUp, 4),
+                    (Key::PageDown, 5),
+                ] {
+                    if i.consume_key(Modifiers::SHIFT, k) {
+                        acts.push(Act::Move(n, true));
+                    }
+                    if i.consume_key(Modifiers::NONE, k) {
+                        acts.push(Act::Move(n, false));
+                    }
+                }
+            }
+            if !typing {
+                if i.consume_key(ctrl, Key::A) {
+                    acts.push(Act::SelectAll);
+                }
+                if i.consume_key(Modifiers::SHIFT, Key::Delete) {
+                    acts.push(Act::AskPurge);
+                }
+                if i.consume_key(Modifiers::NONE, Key::Delete) {
+                    acts.push(Act::Delete);
+                }
+                if i.consume_key(Modifiers::NONE, Key::F2) {
+                    acts.push(Act::StartRename);
+                }
+                if i.consume_key(Modifiers::ALT, Key::Enter) {
+                    acts.push(Act::Props);
+                }
+                if i.consume_key(Modifiers::NONE, Key::Enter) {
+                    acts.push(Act::OpenSel);
+                }
+                // 복사·잘라내기·붙여넣기는 운영체제가 따로 이벤트로 알려 준다
+                let mut ev = vec![];
+                i.events.retain(|e| match e {
+                    egui::Event::Copy => {
+                        ev.push(Act::Copy(false));
+                        false
+                    }
+                    egui::Event::Cut => {
+                        ev.push(if i.modifiers.shift && !i.modifiers.command {
+                            Act::AskPurge
+                        } else {
+                            Act::Copy(true)
+                        });
+                        false
+                    }
+                    egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
+                        if cfg!(not(windows)) {
+                            ev.push(Act::Paste);
+                        }
+                        false
+                    }
+                    _ => true,
+                });
+                acts.extend(ev);
+            }
+        });
+    }
+}
