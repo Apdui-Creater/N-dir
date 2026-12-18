@@ -71,6 +71,19 @@ pub fn clean_zip_temp() {
     }
 }
 
+/// 진단 기록: 설정 폴더의 diag.txt 에 한 줄 덧붙임 (같은 줄은 한 번만, 파일이 커지면 새로 시작)
+#[cfg(windows)]
+fn diag(line: &str) {
+    use std::io::Write;
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut s) = SEEN.lock() { if s.iter().any(|x| x == line) { return; } s.push(line.to_string()); }
+    let Some(dir) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("N-dir")) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let f = dir.join("diag.txt");
+    if std::fs::metadata(&f).map_or(false, |m| m.len() > 200_000) { let _ = std::fs::remove_file(&f); }
+    if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(&f) { let _ = writeln!(o, "{line}"); }
+}
+
 /// 드라이브 목록을 보여 주는 가상 폴더
 pub const PC: &str = "내 PC";
 
@@ -94,9 +107,21 @@ pub fn scan_counted(dir: &Path) -> Result<(Vec<Entry>, usize), String> {
     let mut unread = 0usize;
     let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     let mut v = Vec::new();
+    #[cfg(windows)]
+    let (basic, standard) = crate::win::dir_names(dir);
     for e in rd {
         let e = match e { Ok(e) => e, Err(_) => { unread += 1; continue; } };
         let name = e.file_name().to_string_lossy().into_owned();
+        // 유령 항목 거르기 (Windows): 두 조회 방식 가운데 한쪽에만 나오거나, 폴더인데 이름으로 직접 물으면 "없음"인 항목은 실제로 열 수도 지울 수도 없다.
+        // 사례: 내 문서의 "'6_H3S)" — attrib 에는 보이고 dir 에는 "파일을 찾을 수 없습니다". 걸러 낸 것은 진단 파일에 적어 둠
+        #[cfg(windows)]
+        {
+            let (in_b, in_s) = (basic.as_ref().map(|h| h.contains(&name)), standard.as_ref().map(|h| h.contains(&name)));
+            let is_dir = e.file_type().map_or(false, |t| t.is_dir());
+            let gone = is_dir && crate::win::missing_by_name(&e.path());
+            let one_sided = matches!((in_b, in_s), (Some(x), Some(y)) if x != y); // 둘 다 없으면 방금 생긴 항목일 수 있으니 그대로 둠
+            if one_sided || gone { diag(&format!("건너뜀 {} | 기본 방식={in_b:?} 표준 방식={in_s:?} 이름으로 물으면 없음={gone}", e.path().display())); continue; }
+        }
         // 목록에는 나오는데 막상 그 경로를 열면 '없음'으로 나오는 유령 항목은 건너뜀
         // (실제 사례: 내 문서의 "'6_H3S)" — dir 에는 없고 일부 조회 방식에서만 이름이 나옴. 지울 수도 열 수도 없음)
         let md = match std::fs::metadata(e.path()) {

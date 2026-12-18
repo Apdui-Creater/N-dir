@@ -242,6 +242,36 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) 
     }
 }
 
+/// 폴더 안 이름을 두 가지 조회 방식으로 각각 모음 (기본 정보 방식 / 표준 방식). 실패한 쪽은 None.
+/// 어떤 프로그램(보안 프로그램의 숨은 폴더 등)은 한쪽 방식에서만 이름이 보이는 항목을 만든다 → 양쪽에 다 있는 것만 진짜로 본다.
+pub fn dir_names(dir: &Path) -> (Option<std::collections::HashSet<String>>, Option<std::collections::HashSet<String>>) {
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileExW, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW};
+    let mut pat: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    if pat.last() != Some(&(b'\\' as u16)) { pat.push(b'\\' as u16); }
+    pat.push(b'*' as u16); pat.push(0);
+    let collect = |basic: bool| -> Option<std::collections::HashSet<String>> { unsafe {
+        let mut fd: WIN32_FIND_DATAW = zeroed();
+        let h = if basic { FindFirstFileExW(pat.as_ptr(), 1, &mut fd as *mut _ as *mut _, 0, null_mut(), 2) } else { FindFirstFileW(pat.as_ptr(), &mut fd) }; // 1 = FindExInfoBasic, 2 = LARGE_FETCH
+        if h as isize == -1 || h.is_null() { return None; }
+        let mut out = std::collections::HashSet::new();
+        loop {
+            let n = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
+            out.insert(String::from_utf16_lossy(&fd.cFileName[..n]));
+            if FindNextFileW(h, &mut fd) == 0 { break; }
+        }
+        FindClose(h);
+        Some(out)
+    } };
+    (collect(true), collect(false))
+}
+/// 그 경로를 이름으로 직접 물었을 때 "없음"이라고 나오는가 (목록에는 나오는데 실제로는 없는 항목 가려내기)
+pub fn missing_by_name(p: &Path) -> bool {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Storage::FileSystem::GetFileAttributesW;
+    let w = wide(p.as_os_str());
+    unsafe { GetFileAttributesW(w.as_ptr()) == u32::MAX && matches!(GetLastError(), 2 | 3 | 123 | 161) } // 파일 없음·경로 없음·이름 잘못됨
+}
+
 /// (여유, 전체) 바이트
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
