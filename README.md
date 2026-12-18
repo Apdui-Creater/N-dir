@@ -30,6 +30,6 @@
 
 ## 라이선스
 
-N-dir 3.0 은 egui / eframe 등 MIT · Apache-2.0 라이선스의 오픈소스 소프트웨어를 사용합니다. 목록은 프로그램의 '정보 → 오픈소스 라이선스' 에서 볼 수 있습니다. 이전 2.x 버전이 쓰던 Qt for Python(PySide6, LGPL v3) 의 고지와 라이선스 전문은 [`licenses`](licenses) 폴더에 있습니다.
+N-dir 3.x 는 egui / eframe 등 MIT · Apache-2.0 계열 라이선스의 오픈소스 소프트웨어를 사용합니다. 전체 목록과 라이선스·저작권 고지 원문은 [`licenses/THIRD-PARTY-NOTICES.txt`](licenses/THIRD-PARTY-NOTICES.txt) 와 프로그램의 '정보 → 오픈소스 라이선스' 에 있습니다. 이전 2.x 버전이 쓰던 Qt for Python(PySide6, LGPL v3) 의 고지와 라이선스 전문은 [`licenses/2.x`](licenses/2.x) 폴더에 있습니다.
 
 N-dir 자체의 코드는 열람용으로 공개되어 있으며, 별도 허락 없이 수정본을 배포하거나 판매할 수 없습니다.

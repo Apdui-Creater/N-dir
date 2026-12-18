@@ -5,7 +5,11 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 
 pub fn is_installer() -> bool {
-    cfg!(windows) && std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase())).map_or(false, |s| s.contains("setup"))
+    cfg!(windows)
+        && std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
+            .map_or(false, |s| s.contains("setup"))
 }
 
 #[cfg(windows)]
@@ -16,27 +20,49 @@ fn msg(text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), flags | 0x10000 | 0x40000) } // 맨 앞에, 항상 위에
 }
 #[cfg(windows)]
-fn hidden(program: &str) -> std::process::Command { use std::os::windows::process::CommandExt; let mut c = std::process::Command::new(program); c.creation_flags(0x0800_0000); c } // 검은 창 없이
+fn hidden(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new(program);
+    c.creation_flags(0x0800_0000);
+    c
+} // 검은 창 없이
 #[cfg(windows)]
 fn running() -> bool {
-    hidden("tasklist").args(["/fi", "imagename eq N-dir.exe", "/fo", "csv", "/nh"]).output().map_or(false, |o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("n-dir.exe"))
+    hidden("tasklist")
+        .args(["/fi", "imagename eq N-dir.exe", "/fo", "csv", "/nh"])
+        .output()
+        .map_or(false, |o| {
+            String::from_utf8_lossy(&o.stdout).to_lowercase().contains("n-dir.exe")
+        })
 }
 #[cfg(windows)]
-pub fn dest_dir() -> PathBuf { PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Programs").join("N-dir") }
+pub fn dest_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+        .join("Programs")
+        .join("N-dir")
+}
 
 /// 새 폴더를 옆에 다 만들어 놓고 한 번에 바꿔치기 — 중간에 실패해도 기존 것이 남는다. 기존 폴더(파이썬판 포함)는 통째로 없어진다.
 #[cfg(windows)]
 pub fn place(me: &Path, dest: &Path) -> std::io::Result<()> {
     let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let (new, bak) = (dest.with_file_name(format!("{name}.new")), dest.with_file_name(format!("{name}.old")));
+    let (new, bak) = (
+        dest.with_file_name(format!("{name}.new")),
+        dest.with_file_name(format!("{name}.old")),
+    );
     let _ = std::fs::remove_dir_all(&new);
     std::fs::create_dir_all(&new)?;
     // 읽어서 새로 씀: 그냥 복사하면 '인터넷에서 받은 파일' 표시까지 따라가 실행할 때마다 경고가 뜰 수 있음
     std::fs::write(new.join("N-dir.exe"), std::fs::read(me)?)?;
     let had = dest.is_dir();
-    if had { let _ = std::fs::remove_dir_all(&bak); std::fs::rename(dest, &bak)?; }
+    if had {
+        let _ = std::fs::remove_dir_all(&bak);
+        std::fs::rename(dest, &bak)?;
+    }
     if let Err(e) = std::fs::rename(&new, dest) {
-        if had { let _ = std::fs::rename(&bak, dest); }
+        if had {
+            let _ = std::fs::rename(&bak, dest);
+        }
         let _ = std::fs::remove_dir_all(&new);
         return Err(e);
     }
@@ -47,47 +73,212 @@ pub fn place(me: &Path, dest: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 pub fn install() {
     let dest = dest_dir();
-    let mut text = format!("N-dir {} 을(를) 설치합니다.\n\n설치 위치: {}\n관리자 권한 없이 내 계정에만 설치됩니다.\n", crate::VERSION, dest.display());
-    if dest.join("N-dir.exe").exists() { text += "\n이미 설치된 N-dir 를 이 버전으로 바꿉니다.\n즐겨찾기·확장자 색상 등 내 설정은 그대로 유지됩니다.\n"; }
-    if msg(&(text + "\n계속할까요?"), 0x24) != 6 { return; }      // 예/아니요
-    while running() { if msg("N-dir 가 실행 중입니다.\nN-dir 를 닫은 뒤 [확인] 을 눌러 주세요.", 0x31) != 1 { return; } }
-    let Ok(me) = std::env::current_exe() else { msg("설치 파일의 위치를 알 수 없어 설치하지 못했습니다.", 0x10); return };
-    if let Err(e) = place(&me, &dest) { msg(&format!("설치하지 못했습니다.\n\n{e}\n\nN-dir 가 켜져 있으면 닫고 다시 실행해 주세요."), 0x10); return; }
-    if let Err(e) = std::process::Command::new(dest.join("N-dir.exe")).arg("--setup").spawn() { msg(&format!("설치는 됐지만 마무리 창을 열지 못했습니다.\n{}\n\n{e}", dest.join("N-dir.exe").display()), 0x30); }
+    let mut text = format!(
+        "N-dir {} 을(를) 설치합니다.\n\n설치 위치: {}\n관리자 권한 없이 내 계정에만 설치됩니다.\n",
+        crate::VERSION,
+        dest.display()
+    );
+    if dest.join("N-dir.exe").exists() {
+        text += "\n이미 설치된 N-dir 를 이 버전으로 바꿉니다.\n즐겨찾기·확장자 색상 등 내 설정은 그대로 유지됩니다.\n";
+    }
+    if msg(&(text + "\n계속할까요?"), 0x24) != 6 {
+        return;
+    } // 예/아니요
+    while running() {
+        if msg("N-dir 가 실행 중입니다.\nN-dir 를 닫은 뒤 [확인] 을 눌러 주세요.", 0x31) != 1 {
+            return;
+        }
+    }
+    let Ok(me) = std::env::current_exe() else {
+        msg("설치 파일의 위치를 알 수 없어 설치하지 못했습니다.", 0x10);
+        return;
+    };
+    if let Err(e) = place(&me, &dest) {
+        msg(
+            &format!("설치하지 못했습니다.\n\n{e}\n\nN-dir 가 켜져 있으면 닫고 다시 실행해 주세요."),
+            0x10,
+        );
+        return;
+    }
+    if let Err(e) = std::process::Command::new(dest.join("N-dir.exe")).arg("--setup").spawn() {
+        msg(
+            &format!(
+                "설치는 됐지만 마무리 창을 열지 못했습니다.\n{}\n\n{e}",
+                dest.join("N-dir.exe").display()
+            ),
+            0x30,
+        );
+    }
 }
 #[cfg(not(windows))]
 pub fn install() {}
 
+#[cfg(windows)]
+const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\N-dir";
+/// Windows 의 "설치된 앱" 목록에 올림 → 거기서 [제거] 를 누르면 `N-dir.exe --uninstall` 이 실행된다. 설치 폴더에 있을 때만.
+#[cfg(windows)]
+fn register_uninstall() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if exe.parent() != Some(dest_dir().as_path()) {
+        return;
+    }
+    let (exe_s, dir_s) = (exe.to_string_lossy().into_owned(), dest_dir().to_string_lossy().into_owned());
+    let kb = std::fs::metadata(&exe).map_or(0, |m| m.len() / 1024).to_string();
+    let add = |name: &str, kind: &str, val: &str| {
+        let _ = hidden("reg")
+            .args(["add", UNINSTALL_KEY, "/v", name, "/t", kind, "/d", val, "/f"])
+            .output();
+    };
+    add("DisplayName", "REG_SZ", "N-dir");
+    add("DisplayVersion", "REG_SZ", crate::VERSION);
+    add("Publisher", "REG_SZ", "N-dir");
+    add("DisplayIcon", "REG_SZ", &exe_s);
+    add("InstallLocation", "REG_SZ", &dir_s);
+    add("UninstallString", "REG_SZ", &format!("\"{exe_s}\" --uninstall"));
+    add("EstimatedSize", "REG_DWORD", &kb);
+    add("NoModify", "REG_DWORD", "1");
+    add("NoRepair", "REG_DWORD", "1");
+}
+/// 제거: 바로가기·자동 실행 등록·"설치된 앱" 등록을 지우고, 프로그램 폴더는 이 프로그램이 끝난 뒤 지워지게 한다.
+/// 내 설정(즐겨찾기·창 배치)은 물어보고, 원할 때만 지운다.
+#[cfg(windows)]
+pub fn uninstall() {
+    let dest = dest_dir();
+    if msg(
+        &format!(
+            "N-dir {} 을(를) 이 컴퓨터에서 제거할까요?\n\n제거 대상: {}\n바탕화면·시작 메뉴 바로가기, 자동 실행 등록",
+            crate::VERSION,
+            dest.display()
+        ),
+        0x24 | 0x100,
+    ) != 6
+    {
+        return;
+    }
+    let others = || {
+        hidden("tasklist")
+            .args(["/fi", "imagename eq N-dir.exe", "/fo", "csv", "/nh"])
+            .output()
+            .map_or(0, |o| {
+                String::from_utf8_lossy(&o.stdout).to_lowercase().matches("n-dir.exe").count()
+            })
+    };
+    while others() > 1 {
+        if msg(
+            "N-dir 가 실행 중입니다.\nN-dir 창을 모두 닫은 뒤 [확인] 을 눌러 주세요.",
+            0x31,
+        ) != 1
+        {
+            return;
+        }
+    }
+    let wipe = msg(
+        "내 설정(즐겨찾기·창 배치·저장한 배치)도 함께 지울까요?\n\n[아니요] 를 누르면 설정은 남겨 두어, 다시 설치했을 때 그대로 쓸 수 있습니다.",
+        0x24 | 0x100,
+    ) == 6;
+    let _ = hidden("powershell").args(["-NoProfile", "-Command", "foreach ($k in 'Desktop','Programs') { Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath($k)) 'N-dir.lnk') -ErrorAction SilentlyContinue }"]).output();
+    let _ = hidden("reg")
+        .args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "N-dir",
+            "/f",
+        ])
+        .output();
+    let _ = hidden("reg").args(["delete", UNINSTALL_KEY, "/f"]).output();
+    if wipe {
+        if let Some(d) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("N-dir")) {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+    msg(
+        if wipe {
+            "N-dir 를 제거했습니다. 내 설정도 지웠습니다."
+        } else {
+            "N-dir 를 제거했습니다. 내 설정은 남겨 두었습니다."
+        },
+        0x40,
+    );
+    // 실행 중인 자기 자신은 지울 수 없으므로, 이 프로그램이 끝나고 2초쯤 뒤에 폴더를 지우도록 맡겨 둠. 설치 폴더에서 실행된 경우에만
+    if std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) == Some(dest.clone())
+        && dest.ends_with("Programs\\N-dir")
+    {
+        let _ = hidden("cmd")
+            .args([
+                "/c",
+                &format!("ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dest.display()),
+            ])
+            .current_dir(std::env::temp_dir())
+            .spawn();
+    }
+}
+#[cfg(not(windows))]
+pub fn uninstall() {}
+
 /// 바탕화면('Desktop')·시작 메뉴('Programs')에 바로가기를 만든다 → 오류 문구('' 이면 성공)
 #[cfg(windows)]
 fn make_shortcuts(places: &[&str]) -> String {
-    let Ok(exe) = std::env::current_exe() else { return "실행 파일 위치를 알 수 없음".into() };
+    let Ok(exe) = std::env::current_exe() else {
+        return "실행 파일 위치를 알 수 없음".into();
+    };
     let q = |v: &str| format!("'{}'", v.replace('\'', "''"));
-    let (exe_s, dir_s) = (exe.to_string_lossy().into_owned(), exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-    let cmd = format!("foreach ($k in {}) {{ $d = [Environment]::GetFolderPath($k); $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'N-dir.lnk')); $s.TargetPath = {}; $s.Arguments = ''; $s.WorkingDirectory = {}; $s.IconLocation = {}; $s.Description = 'N-dir 파일 탐색기'; $s.Save() }}",
-        places.iter().map(|p| q(p)).collect::<Vec<_>>().join(","), q(&exe_s), q(&dir_s), q(&format!("{exe_s},0")));
+    let (exe_s, dir_s) = (
+        exe.to_string_lossy().into_owned(),
+        exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+    );
+    let cmd = format!(
+        "foreach ($k in {}) {{ $d = [Environment]::GetFolderPath($k); $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'N-dir.lnk')); $s.TargetPath = {}; $s.Arguments = ''; $s.WorkingDirectory = {}; $s.IconLocation = {}; $s.Description = 'N-dir 파일 탐색기'; $s.Save() }}",
+        places.iter().map(|p| q(p)).collect::<Vec<_>>().join(","),
+        q(&exe_s),
+        q(&dir_s),
+        q(&format!("{exe_s},0"))
+    );
     match hidden("powershell").args(["-NoProfile", "-Command", &cmd]).output() {
         Ok(o) if o.status.success() => String::new(),
-        Ok(o) => { let t = String::from_utf8_lossy(&o.stderr).trim().to_string(); if t.is_empty() { "바로가기 만들기 실패".into() } else { t } }
+        Ok(o) => {
+            let t = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if t.is_empty() {
+                "바로가기 만들기 실패".into()
+            } else {
+                t
+            }
+        }
         Err(e) => e.to_string(),
     }
 }
 
-struct Finish { pick: std::sync::Arc<std::sync::Mutex<(bool, bool, bool)>> }
+struct Finish {
+    pick: std::sync::Arc<std::sync::Mutex<(bool, bool, bool)>>,
+}
 impl eframe::App for Finish {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut p = self.pick.lock().unwrap();
-        ui.painter().rect_filled(ui.max_rect(), 0.0, egui::Color32::from_rgb(246, 247, 248));
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(22, 18)).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 9.0;
-            ui.label(egui::RichText::new(format!("N-dir {} 설치가 거의 끝났습니다.", crate::VERSION)).strong().size(15.0));
-            ui.label("바로가기를 어디에 만들지 골라 주세요.");
-            ui.checkbox(&mut p.0, "바탕화면에 바로가기 만들기");
-            ui.checkbox(&mut p.1, "시작 메뉴에 등록 (윈도우 검색에서 \"N-dir\" 로 찾을 수 있게 됨)");
-            ui.checkbox(&mut p.2, "설치를 마치면 N-dir 바로 실행");
-            ui.label(egui::RichText::new("이전 버전을 쓰던 경우 즐겨찾기·확장자 색상은 그대로 이어받습니다.").color(egui::Color32::from_rgb(110, 110, 110)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| { if ui.add(egui::Button::new("   완료   ")).clicked() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); } });
-        });
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, egui::Color32::from_rgb(246, 247, 248));
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(22, 18))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 9.0;
+                ui.label(
+                    egui::RichText::new(format!("N-dir {} 설치가 거의 끝났습니다.", crate::VERSION))
+                        .strong()
+                        .size(15.0),
+                );
+                ui.label("바로가기를 어디에 만들지 골라 주세요.");
+                ui.checkbox(&mut p.0, "바탕화면에 바로가기 만들기");
+                ui.checkbox(&mut p.1, "시작 메뉴에 등록 (윈도우 검색에서 \"N-dir\" 로 찾을 수 있게 됨)");
+                ui.checkbox(&mut p.2, "설치를 마치면 N-dir 바로 실행");
+                ui.label(
+                    egui::RichText::new("이전 버전을 쓰던 경우 즐겨찾기·확장자 색상은 그대로 이어받습니다.")
+                        .color(egui::Color32::from_rgb(110, 110, 110)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if ui.add(egui::Button::new("   완료   ")).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
     }
 }
 
@@ -95,29 +286,66 @@ impl eframe::App for Finish {
 pub fn finish() -> eframe::Result {
     let pick = std::sync::Arc::new(std::sync::Mutex::new((true, true, true)));
     let p2 = pick.clone();
-    let opt = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([500.0, 250.0]).with_resizable(false).with_title(format!("N-dir {} 설치", crate::VERSION)).with_icon(crate::app_icon()), centered: true, ..Default::default() };
-    eframe::run_native("N-dir 설치", opt, Box::new(move |cc| { crate::fonts(&cc.egui_ctx); Ok(Box::new(Finish { pick: p2 })) }))?;
+    let opt = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([500.0, 250.0])
+            .with_resizable(false)
+            .with_title(format!("N-dir {} 설치", crate::VERSION))
+            .with_icon(crate::app_icon()),
+        centered: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "N-dir 설치",
+        opt,
+        Box::new(move |cc| {
+            crate::fonts(&cc.egui_ctx);
+            Ok(Box::new(Finish { pick: p2 }))
+        }),
+    )?;
     let (_desk, _menu, run) = *pick.lock().unwrap();
     #[cfg(windows)]
+    register_uninstall();
+    #[cfg(windows)]
     {
-        let places: Vec<&str> = [("Desktop", _desk), ("Programs", _menu)].iter().filter(|x| x.1).map(|x| x.0).collect();
-        if !places.is_empty() { let err = make_shortcuts(&places); if !err.is_empty() { msg(&format!("바로가기를 만들지 못했습니다.\n{err}"), 0x30); } }
+        let places: Vec<&str> = [("Desktop", _desk), ("Programs", _menu)]
+            .iter()
+            .filter(|x| x.1)
+            .map(|x| x.0)
+            .collect();
+        if !places.is_empty() {
+            let err = make_shortcuts(&places);
+            if !err.is_empty() {
+                msg(&format!("바로가기를 만들지 못했습니다.\n{err}"), 0x30);
+            }
+        }
     }
-    if run { if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).spawn(); } }
+    if run {
+        if let Ok(me) = std::env::current_exe() {
+            let _ = std::process::Command::new(me).spawn();
+        }
+    }
     Ok(())
 }
 
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    #[test] fn place_replaces_old_folder() {
-        let d = std::env::temp_dir().join(format!("ndir_setup_{}", std::process::id())); let _ = std::fs::remove_dir_all(&d);
-        let dest = d.join("N-dir"); std::fs::create_dir_all(dest.join("_internal")).unwrap();
-        std::fs::write(dest.join("N-dir.exe"), "old python build").unwrap(); std::fs::write(dest.join("_internal/x.dll"), "x").unwrap();
-        let me = d.join("N-dir_Setup.exe"); std::fs::write(&me, "new").unwrap();
+    #[test]
+    fn place_replaces_old_folder() {
+        let d = std::env::temp_dir().join(format!("ndir_setup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dest = d.join("N-dir");
+        std::fs::create_dir_all(dest.join("_internal")).unwrap();
+        std::fs::write(dest.join("N-dir.exe"), "old python build").unwrap();
+        std::fs::write(dest.join("_internal/x.dll"), "x").unwrap();
+        let me = d.join("N-dir_Setup.exe");
+        std::fs::write(&me, "new").unwrap();
         place(&me, &dest).unwrap();
         assert_eq!(std::fs::read_to_string(dest.join("N-dir.exe")).unwrap(), "new");
         assert!(!dest.join("_internal").exists() && !d.join("N-dir.old").exists() && !d.join("N-dir.new").exists());
-        let fresh = d.join("없던곳").join("N-dir"); place(&me, &fresh).unwrap(); assert!(fresh.join("N-dir.exe").exists());
+        let fresh = d.join("없던곳").join("N-dir");
+        place(&me, &fresh).unwrap();
+        assert!(fresh.join("N-dir.exe").exists());
     }
 }

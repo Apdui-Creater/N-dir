@@ -4,7 +4,12 @@ fn main() {
     println!("cargo:rerun-if-changed=ndir.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("ndir.ico").set("ProductName", "N-dir").set("FileDescription", "N-dir 파일 탐색기").set("LegalCopyright", "N-dir");
-        if let Err(e) = res.compile() { println!("cargo:warning=아이콘을 넣지 못함: {e}"); }
+        res.set_icon("ndir.ico")
+            .set("ProductName", "N-dir")
+            .set("FileDescription", "N-dir 파일 탐색기")
+            .set("LegalCopyright", "N-dir");
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=아이콘을 넣지 못함: {e}");
+        }
     }
 }

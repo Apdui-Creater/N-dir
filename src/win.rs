@@ -4,12 +4,18 @@ use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
-use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
-use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES};
+use windows_sys::Win32::Graphics::Gdi::{
+    BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC,
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetLogicalDrives};
+use windows_sys::Win32::UI::Shell::{
+    SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> { s.encode_wide().chain(Some(0)).collect() }
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain(Some(0)).collect()
+}
 
 /// 탐색기가 보여 주는 작은 아이콘을 (가로, 세로, RGBA) 로 돌려줌.
 /// by_name 이면 파일을 열어 보지 않고 확장자·종류만으로 정함(빠름, 네트워크 드라이브에서도 안전)
@@ -17,10 +23,18 @@ pub fn icon_rgba(target: &Path, by_name: bool, dir: bool, large: bool) -> Option
     unsafe {
         let mut info: SHFILEINFOW = zeroed();
         let mut flags = if large { SHGFI_ICON } else { SHGFI_ICON | SHGFI_SMALLICON };
-        if by_name { flags |= SHGFI_USEFILEATTRIBUTES; }
-        let attr = if dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+        if by_name {
+            flags |= SHGFI_USEFILEATTRIBUTES;
+        }
+        let attr = if dir {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
         let w = wide(target.as_os_str());
-        if SHGetFileInfoW(w.as_ptr(), attr, &mut info, size_of::<SHFILEINFOW>() as u32, flags) == 0 || info.hIcon.is_null() { return None; }
+        if SHGetFileInfoW(w.as_ptr(), attr, &mut info, size_of::<SHFILEINFOW>() as u32, flags) == 0 || info.hIcon.is_null() {
+            return None;
+        }
         let out = hicon_rgba(info.hIcon);
         DestroyIcon(info.hIcon);
         out
@@ -30,11 +44,20 @@ pub fn icon_rgba(target: &Path, by_name: bool, dir: bool, large: bool) -> Option
 unsafe fn hicon_rgba(h: HICON) -> Option<(usize, usize, Vec<u8>)> {
     unsafe {
         let mut ii: ICONINFO = zeroed();
-        if GetIconInfo(h, &mut ii) == 0 { return None; }
+        if GetIconInfo(h, &mut ii) == 0 {
+            return None;
+        }
         let mut res = None;
         if !ii.hbmColor.is_null() {
             let mut bm: BITMAP = zeroed();
-            if GetObjectW(ii.hbmColor as _, size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as *mut c_void) != 0 && bm.bmWidth > 0 && bm.bmHeight > 0 {
+            if GetObjectW(
+                ii.hbmColor as _,
+                size_of::<BITMAP>() as i32,
+                &mut bm as *mut BITMAP as *mut c_void,
+            ) != 0
+                && bm.bmWidth > 0
+                && bm.bmHeight > 0
+            {
                 let (w, hgt) = (bm.bmWidth, bm.bmHeight);
                 let mut bi: BITMAPINFO = zeroed();
                 bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -44,17 +67,34 @@ unsafe fn hicon_rgba(h: HICON) -> Option<(usize, usize, Vec<u8>)> {
                 bi.bmiHeader.biBitCount = 32;
                 let mut buf = vec![0u8; (w * hgt * 4) as usize];
                 let dc = GetDC(null_mut());
-                let n = GetDIBits(dc, ii.hbmColor, 0, hgt as u32, buf.as_mut_ptr() as *mut c_void, &mut bi, DIB_RGB_COLORS);
+                let n = GetDIBits(
+                    dc,
+                    ii.hbmColor,
+                    0,
+                    hgt as u32,
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                );
                 ReleaseDC(null_mut(), dc);
                 if n != 0 {
                     let no_alpha = buf.chunks_exact(4).all(|p| p[3] == 0); // 옛 방식 아이콘은 투명도 정보가 없음
-                    for p in buf.chunks_exact_mut(4) { p.swap(0, 2); if no_alpha { p[3] = 255; } } // BGRA → RGBA
+                    for p in buf.chunks_exact_mut(4) {
+                        p.swap(0, 2);
+                        if no_alpha {
+                            p[3] = 255;
+                        }
+                    } // BGRA → RGBA
                     res = Some((w as usize, hgt as usize, buf));
                 }
             }
         }
-        if !ii.hbmColor.is_null() { DeleteObject(ii.hbmColor as _); }
-        if !ii.hbmMask.is_null() { DeleteObject(ii.hbmMask as _); }
+        if !ii.hbmColor.is_null() {
+            DeleteObject(ii.hbmColor as _);
+        }
+        if !ii.hbmMask.is_null() {
+            DeleteObject(ii.hbmMask as _);
+        }
         res
     }
 }
@@ -62,26 +102,40 @@ unsafe fn hicon_rgba(h: HICON) -> Option<(usize, usize, Vec<u8>)> {
 /// 드라이브 목록: (탐색기에 보이는 이름, 경로). 예: ("Google Drive (G:)", "G:\")
 pub fn drives() -> Vec<(String, PathBuf)> {
     let mask = unsafe { GetLogicalDrives() };
-    (0..26u32).filter(|i| mask & (1 << i) != 0).map(|i| {
-        let c = (b'A' + i as u8) as char;
-        let root = format!("{c}:\\");
-        let name = unsafe {
-            let mut info: SHFILEINFOW = zeroed();
-            let w = wide(std::ffi::OsStr::new(&root));
-            if SHGetFileInfoW(w.as_ptr(), 0, &mut info, size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME) != 0 {
-                let n = info.szDisplayName.iter().position(|&x| x == 0).unwrap_or(0);
-                String::from_utf16_lossy(&info.szDisplayName[..n])
-            } else { String::new() }
-        };
-        (if name.is_empty() { format!("로컬 디스크 ({c}:)") } else { name }, PathBuf::from(root))
-    }).collect()
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| {
+            let c = (b'A' + i as u8) as char;
+            let root = format!("{c}:\\");
+            let name = unsafe {
+                let mut info: SHFILEINFOW = zeroed();
+                let w = wide(std::ffi::OsStr::new(&root));
+                if SHGetFileInfoW(w.as_ptr(), 0, &mut info, size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME) != 0 {
+                    let n = info.szDisplayName.iter().position(|&x| x == 0).unwrap_or(0);
+                    String::from_utf16_lossy(&info.szDisplayName[..n])
+                } else {
+                    String::new()
+                }
+            };
+            (
+                if name.is_empty() {
+                    format!("로컬 디스크 ({c}:)")
+                } else {
+                    name
+                },
+                PathBuf::from(root),
+            )
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- 클립보드 (탐색기와 파일 복사·붙여넣기 주고받기)
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows_sys::Win32::UI::Shell::{DragQueryFileW, ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+use windows_sys::Win32::UI::Shell::{DragQueryFileW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
@@ -89,31 +143,54 @@ const CF_HDROP: u32 = 15;
 unsafe fn put(format: u32, bytes: &[u8]) {
     unsafe {
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
-        if h.is_null() { return; }
+        if h.is_null() {
+            return;
+        }
         let p = GlobalLock(h) as *mut u8;
-        if p.is_null() { return; }
+        if p.is_null() {
+            return;
+        }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
         GlobalUnlock(h);
         SetClipboardData(format, h as _);
     }
 }
-fn drop_effect() -> u32 { let w = wide(std::ffi::OsStr::new("Preferred DropEffect")); unsafe { RegisterClipboardFormatW(w.as_ptr()) } }
+fn drop_effect() -> u32 {
+    let w = wide(std::ffi::OsStr::new("Preferred DropEffect"));
+    unsafe { RegisterClipboardFormatW(w.as_ptr()) }
+}
 
 /// 파일 목록을 클립보드에 올림 (탐색기에서 붙여 넣을 수 있음). cut 이면 "이동"으로 표시
 pub fn clip_set(paths: &[PathBuf], cut: bool) {
     unsafe {
-        if OpenClipboard(null_mut()) == 0 { return; }
+        if OpenClipboard(null_mut()) == 0 {
+            return;
+        }
         EmptyClipboard();
         // DROPFILES 머리(20바이트: 목록 시작 위치 20, 좌표 0, 0, 유니코드 1) + 경로들(각각 0 으로 끝, 마지막에 0 하나 더)
         let mut names: Vec<u16> = vec![];
-        for p in paths { names.extend(p.as_os_str().encode_wide()); names.push(0); }
+        for p in paths {
+            names.extend(p.as_os_str().encode_wide());
+            names.push(0);
+        }
         names.push(0);
         let mut b: Vec<u8> = vec![];
-        for v in [20u32, 0, 0, 0, 1] { b.extend(v.to_le_bytes()); }
-        for u in &names { b.extend(u.to_le_bytes()); }
+        for v in [20u32, 0, 0, 0, 1] {
+            b.extend(v.to_le_bytes());
+        }
+        for u in &names {
+            b.extend(u.to_le_bytes());
+        }
         put(CF_HDROP, &b);
         put(drop_effect(), &(if cut { 2u32 } else { 5u32 }).to_le_bytes());
-        let text: Vec<u16> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\r\n").encode_utf16().chain(Some(0)).collect();
+        let text: Vec<u16> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let tb: Vec<u8> = text.iter().flat_map(|u| u.to_le_bytes()).collect();
         put(CF_UNICODETEXT, &tb);
         CloseClipboard();
@@ -123,7 +200,9 @@ pub fn clip_set(paths: &[PathBuf], cut: bool) {
 /// 클립보드에 있는 파일 목록과 "잘라내기인지"
 pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
     unsafe {
-        if OpenClipboard(null_mut()) == 0 { return None; }
+        if OpenClipboard(null_mut()) == 0 {
+            return None;
+        }
         let h = GetClipboardData(CF_HDROP);
         let mut out = vec![];
         if !h.is_null() {
@@ -137,15 +216,35 @@ pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
         }
         let mut cut = false;
         let e = GetClipboardData(drop_effect());
-        if !e.is_null() { let p = GlobalLock(e as _) as *const u32; if !p.is_null() { cut = (*p & 2) != 0; GlobalUnlock(e as _); } }
+        if !e.is_null() {
+            let p = GlobalLock(e as _) as *const u32;
+            if !p.is_null() {
+                cut = (*p & 2) != 0;
+                GlobalUnlock(e as _);
+            }
+        }
         CloseClipboard();
         if out.is_empty() { None } else { Some((out, cut)) }
     }
 }
-pub fn clip_clear() { unsafe { if OpenClipboard(null_mut()) != 0 { EmptyClipboard(); CloseClipboard(); } } }
+pub fn clip_clear() {
+    unsafe {
+        if OpenClipboard(null_mut()) != 0 {
+            EmptyClipboard();
+            CloseClipboard();
+        }
+    }
+}
 
 /// Ctrl+V 가 지금 눌려 있는지 (화면 도구는 클립보드에 글자가 없으면 붙여넣기 키를 알려 주지 않아서 직접 확인)
-pub fn ctrl_v_down() -> bool { unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 && (GetAsyncKeyState(0x56) as u16 & 0x8000) != 0 && (GetAsyncKeyState(0x10) as u16 & 0x8000) == 0 && (GetAsyncKeyState(0x12) as u16 & 0x8000) == 0 } }
+pub fn ctrl_v_down() -> bool {
+    unsafe {
+        (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0
+            && (GetAsyncKeyState(0x56) as u16 & 0x8000) != 0
+            && (GetAsyncKeyState(0x10) as u16 & 0x8000) == 0
+            && (GetAsyncKeyState(0x12) as u16 & 0x8000) == 0
+    }
+}
 
 /// 탐색기의 "속성" 창 열기
 pub fn properties(path: &Path) {
@@ -164,23 +263,38 @@ pub fn properties(path: &Path) {
 // ---------------------------------------------------------------- 파일을 탐색기 등 다른 프로그램으로 끌어 내보내기
 /// 고른 파일들을 Windows 의 끌어다 놓기로 넘김. 놓을 때까지 기다렸다가 결과를 돌려줌: Ok(0 = 놓지 않음, 1 = 복사, 2 = 이동, 4 = 바로가기), Err(오류 번호)
 pub fn drag_out(paths: &[PathBuf]) -> Result<u32, i32> {
-    use windows::core::HSTRING;
     use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{BHID_DataObject, ILCreateFromPathW, ILFree, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDoDragDrop};
+    use windows::Win32::UI::Shell::{
+        BHID_DataObject, ILCreateFromPathW, ILFree, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
+    };
+    use windows::core::HSTRING;
     unsafe {
-        let pidls: Vec<*mut ITEMIDLIST> = paths.iter().map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str()))).filter(|p| !p.is_null()).collect();
-        if pidls.is_empty() { return Err(-1); }
+        let pidls: Vec<*mut ITEMIDLIST> = paths
+            .iter()
+            .map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str())))
+            .filter(|p| !p.is_null())
+            .collect();
+        if pidls.is_empty() {
+            return Err(-1);
+        }
         let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
         let res = (|| -> windows::core::Result<u32> {
             let arr: IShellItemArray = SHCreateShellItemArrayFromIDLists(&consts)?;
             let data: IDataObject = arr.BindToHandler(None, &BHID_DataObject)?;
-            let eff = SHDoDragDrop(Some(GetActiveWindow()), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
+            let eff = SHDoDragDrop(
+                Some(GetActiveWindow()),
+                &data,
+                None,
+                DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+            )?;
             Ok(eff.0)
         })();
-        for p in pidls { ILFree(Some(p as *const ITEMIDLIST)); }
+        for p in pidls {
+            ILFree(Some(p as *const ITEMIDLIST));
+        }
         res.map_err(|e| e.code().0)
     }
 }
@@ -190,27 +304,36 @@ pub fn cursor_in_window() -> Option<(f32, f32)> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint};
     unsafe {
         let mut p = POINT::default();
         GetCursorPos(&mut p).ok()?;
         let under = GetAncestor(WindowFromPoint(p), GA_ROOT);
         let ours = GetActiveWindow();
-        if ours.is_invalid() || under != ours { return None; }
-        if !ScreenToClient(ours, &mut p).as_bool() { return None; }
+        if ours.is_invalid() || under != ours {
+            return None;
+        }
+        if !ScreenToClient(ours, &mut p).as_bool() {
+            return None;
+        }
         Some((p.x as f32, p.y as f32))
     }
 }
-pub fn ctrl_down() -> bool { unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 } }
+pub fn ctrl_down() -> bool {
+    unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 }
+}
 
 // ---------------------------------------------------------------- 삭제(Windows 의 확인 창 그대로), 디스크 여유 공간
 /// 탐색기와 같은 방식으로 삭제. to_trash 면 휴지통으로, 아니면 완전 삭제. 확인 창과 진행 표시는 Windows 가 띄움.
 /// 돌려주는 값: 끝까지 했으면 true (사용자가 "아니요"를 누르거나 실패하면 false)
 pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
-    use windows_sys::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
+    use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];
-        for p in paths { from.extend(p.as_os_str().encode_wide()); from.push(0); }
+        for p in paths {
+            from.extend(p.as_os_str().encode_wide());
+            from.push(0);
+        }
         from.push(0);
         let mut op: SHFILEOPSTRUCTW = zeroed();
         op.hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
@@ -224,46 +347,35 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
 /// 복사·이동을 Windows 에 맡김: 탐색기와 같은 진행 창·이름 충돌 창이 그대로 뜬다. → (전부 끝남, 사용자가 취소하거나 일부를 건너뜀)
 /// keep_both = 같은 폴더에 복사할 때 "이름 - 복사본" 으로 만들기
 pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) -> (bool, bool) {
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-    use windows_sys::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // 이 작업 스레드에서 셸을 쓰기 위한 준비. 끝나면 아래에서 짝 맞춰 해제
         let mut from: Vec<u16> = vec![];
-        for p in srcs { from.extend(p.as_os_str().encode_wide()); from.push(0); }
+        for p in srcs {
+            from.extend(p.as_os_str().encode_wide());
+            from.push(0);
+        }
         from.push(0);
-        let mut to: Vec<u16> = dest.as_os_str().encode_wide().collect(); to.push(0); to.push(0);
+        let mut to: Vec<u16> = dest.as_os_str().encode_wide().collect();
+        to.push(0);
+        to.push(0);
         let mut op: SHFILEOPSTRUCTW = zeroed();
         op.wFunc = if mv { 1 } else { 2 }; // FO_MOVE / FO_COPY
-        op.pFrom = from.as_ptr(); op.pTo = to.as_ptr();
+        op.pFrom = from.as_ptr();
+        op.pTo = to.as_ptr();
         op.fFlags = 0x40 | 0x200 | if keep_both { 0x8 } else { 0 }; // 되돌리기 허용 | 폴더 만들기는 묻지 않음 | (같은 폴더면) 이름 바꿔 둘 다 유지
         let rc = SHFileOperationW(&mut op);
-        if co.is_ok() { CoUninitialize(); }
-        (rc == 0 && op.fAnyOperationsAborted == 0, op.fAnyOperationsAborted != 0 || rc == 1223)
+        if co.is_ok() {
+            CoUninitialize();
+        }
+        (
+            rc == 0 && op.fAnyOperationsAborted == 0,
+            op.fAnyOperationsAborted != 0 || rc == 1223,
+        )
     }
 }
 
-/// 폴더 안 이름을 두 가지 조회 방식으로 각각 모음 (기본 정보 방식 / 표준 방식). 실패한 쪽은 None.
-/// 어떤 프로그램(보안 프로그램의 숨은 폴더 등)은 한쪽 방식에서만 이름이 보이는 항목을 만든다 → 양쪽에 다 있는 것만 진짜로 본다.
-pub fn dir_names(dir: &Path) -> (Option<std::collections::HashSet<String>>, Option<std::collections::HashSet<String>>) {
-    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileExW, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW};
-    let mut pat: Vec<u16> = dir.as_os_str().encode_wide().collect();
-    if pat.last() != Some(&(b'\\' as u16)) { pat.push(b'\\' as u16); }
-    pat.push(b'*' as u16); pat.push(0);
-    let collect = |basic: bool| -> Option<std::collections::HashSet<String>> { unsafe {
-        let mut fd: WIN32_FIND_DATAW = zeroed();
-        let h = if basic { FindFirstFileExW(pat.as_ptr(), 1, &mut fd as *mut _ as *mut _, 0, null_mut(), 2) } else { FindFirstFileW(pat.as_ptr(), &mut fd) }; // 1 = FindExInfoBasic, 2 = LARGE_FETCH
-        if h as isize == -1 || h.is_null() { return None; }
-        let mut out = std::collections::HashSet::new();
-        loop {
-            let n = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
-            out.insert(String::from_utf16_lossy(&fd.cFileName[..n]));
-            if FindNextFileW(h, &mut fd) == 0 { break; }
-        }
-        FindClose(h);
-        Some(out)
-    } };
-    (collect(true), collect(false))
-}
 /// 그 경로를 이름으로 직접 물었을 때 "없음"이라고 나오는가 (목록에는 나오는데 실제로는 없는 항목 가려내기)
 pub fn missing_by_name(p: &Path) -> bool {
     use windows_sys::Win32::Foundation::GetLastError;
@@ -272,20 +384,131 @@ pub fn missing_by_name(p: &Path) -> bool {
     unsafe { GetFileAttributesW(w.as_ptr()) == u32::MAX && matches!(GetLastError(), 2 | 3 | 123 | 161) } // 파일 없음·경로 없음·이름 잘못됨
 }
 
+/// 메뉴가 떠 있는 동안 창으로 오는 메뉴 메시지를 셸에 넘겨 줌: "연결 프로그램"·"보내기" 같은 하위 메뉴와 아이콘은 이 메시지를 받아야 채워짐
+unsafe extern "system" fn menu_hook(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::{DefSubclassProc, IContextMenu, IContextMenu2, IContextMenu3};
+    use windows::core::Interface;
+    // WM_INITMENUPOPUP 0x117, WM_DRAWITEM 0x2B, WM_MEASUREITEM 0x2C, WM_MENUCHAR 0x120
+    if matches!(msg, 0x117 | 0x2B | 0x2C | 0x120) && data != 0 {
+        let cm = unsafe { &*(data as *const IContextMenu) };
+        if let Ok(c3) = cm.cast::<IContextMenu3>() {
+            let mut r = windows::Win32::Foundation::LRESULT(0);
+            if unsafe { c3.HandleMenuMsg2(msg, wp, lp, Some(&mut r)) }.is_ok() {
+                return if msg == 0x120 {
+                    r
+                } else {
+                    windows::Win32::Foundation::LRESULT(if msg == 0x117 { 0 } else { 1 })
+                };
+            }
+        } else if let Ok(c2) = cm.cast::<IContextMenu2>() {
+            if unsafe { c2.HandleMenuMsg(msg, wp, lp) }.is_ok() {
+                return windows::Win32::Foundation::LRESULT(if msg == 0x117 { 0 } else { 1 });
+            }
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+/// Windows 기본 우클릭 메뉴(다른 프로그램이 추가한 항목 포함)를 마우스 자리에 띄우고, 고른 명령을 실행한다.
+/// paths 는 같은 폴더 안의 항목들. 메뉴를 띄웠으면 true
+pub fn shell_menu(paths: &[PathBuf]) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{
+        CMINVOKECOMMANDINFO, IContextMenu, ILFindLastID, IShellFolder, RemoveWindowSubclass, SHBindToParent, SHParseDisplayName,
+        SetWindowSubclass,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreatePopupMenu, DestroyMenu, GetCursorPos, GetForegroundWindow, TrackPopupMenuEx,
+    };
+    use windows::core::{HSTRING, PCSTR};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut full: Vec<*mut ITEMIDLIST> = vec![];
+        for p in paths {
+            let mut pidl: *mut ITEMIDLIST = null_mut();
+            if SHParseDisplayName(&HSTRING::from(p.as_os_str()), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                full.push(pidl);
+            }
+        }
+        let free = |v: &Vec<*mut ITEMIDLIST>| {
+            for p in v {
+                CoTaskMemFree(Some(*p as *const _));
+            }
+        };
+        if full.is_empty() {
+            return false;
+        }
+        let shown = (|| -> windows::core::Result<()> {
+            let folder: IShellFolder = SHBindToParent(full[0], None)?;
+            let kids: Vec<*const ITEMIDLIST> = full.iter().map(|p| ILFindLastID(*p) as *const ITEMIDLIST).collect();
+            let cm: IContextMenu = folder.GetUIObjectOf(hwnd, &kids, None)?;
+            let menu = CreatePopupMenu()?;
+            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, 0).ok()?; // CMF_NORMAL
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetWindowSubclass(hwnd, Some(menu_hook), 0x4E44, &cm as *const IContextMenu as usize);
+            let cmd = TrackPopupMenuEx(menu, 0x0100 | 0x0002, pt.x, pt.y, hwnd, None); // TPM_RETURNCMD | TPM_RIGHTBUTTON
+            let _ = RemoveWindowSubclass(hwnd, Some(menu_hook), 0x4E44);
+            if cmd.0 > 0 {
+                let ci = CMINVOKECOMMANDINFO {
+                    cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+                    hwnd,
+                    lpVerb: PCSTR((cmd.0 - 1) as usize as *const u8),
+                    nShow: 1,
+                    ..Default::default()
+                };
+                let _ = cm.InvokeCommand(&ci);
+            }
+            let _ = DestroyMenu(menu);
+            Ok(())
+        })();
+        free(&full);
+        shown.is_ok()
+    }
+}
+
 /// (여유, 전체) 바이트
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    unsafe { let w = wide(root.as_os_str()); let (mut free, mut total) = (0u64, 0u64); if GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, null_mut()) == 0 { None } else { Some((free, total)) } }
+    unsafe {
+        let w = wide(root.as_os_str());
+        let (mut free, mut total) = (0u64, 0u64);
+        if GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, null_mut()) == 0 {
+            None
+        } else {
+            Some((free, total))
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 클립보드의 글·그림, PDF 미리보기
 /// 클립보드의 글자
 pub fn clip_text() -> Option<String> {
     unsafe {
-        if OpenClipboard(null_mut()) == 0 { return None; }
+        if OpenClipboard(null_mut()) == 0 {
+            return None;
+        }
         let h = GetClipboardData(CF_UNICODETEXT);
         let mut out = None;
-        if !h.is_null() { let p = GlobalLock(h as _) as *const u16; if !p.is_null() { let mut n = 0; while *p.add(n) != 0 { n += 1; } out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n))); GlobalUnlock(h as _); } }
+        if !h.is_null() {
+            let p = GlobalLock(h as _) as *const u16;
+            if !p.is_null() {
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                GlobalUnlock(h as _);
+            }
+        }
         CloseClipboard();
         out.filter(|s| !s.trim().is_empty())
     }
@@ -293,7 +516,9 @@ pub fn clip_text() -> Option<String> {
 /// 클립보드의 그림 (가로, 세로, RGBA). 화면 캡처처럼 압축되지 않은 24·32비트 그림만
 pub fn clip_image() -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
-        if OpenClipboard(null_mut()) == 0 { return None; }
+        if OpenClipboard(null_mut()) == 0 {
+            return None;
+        }
         let h = GetClipboardData(8); // CF_DIB
         let mut out = None;
         if !h.is_null() {
@@ -309,8 +534,27 @@ pub fn clip_image() -> Option<(u32, u32, Vec<u8>)> {
                 if (bpp == 32 || bpp == 24) && (comp == 0 || comp == 3) && w > 0 && hh > 0 && d.len() >= off + stride * hh {
                     let mut px = vec![0u8; w * hh * 4];
                     let mut any_alpha = false;
-                    for y in 0..hh { let src = off + (if top_down { y } else { hh - 1 - y }) * stride; for x in 0..w { let s = src + x * (bpp as usize / 8); let o = (y * w + x) * 4; px[o] = d[s + 2]; px[o + 1] = d[s + 1]; px[o + 2] = d[s]; px[o + 3] = if bpp == 32 { any_alpha |= d[s + 3] != 0; d[s + 3] } else { 255 }; } }
-                    if !any_alpha { for c in px.chunks_exact_mut(4) { c[3] = 255; } }
+                    for y in 0..hh {
+                        let src = off + (if top_down { y } else { hh - 1 - y }) * stride;
+                        for x in 0..w {
+                            let s = src + x * (bpp as usize / 8);
+                            let o = (y * w + x) * 4;
+                            px[o] = d[s + 2];
+                            px[o + 1] = d[s + 1];
+                            px[o + 2] = d[s];
+                            px[o + 3] = if bpp == 32 {
+                                any_alpha |= d[s + 3] != 0;
+                                d[s + 3]
+                            } else {
+                                255
+                            };
+                        }
+                    }
+                    if !any_alpha {
+                        for c in px.chunks_exact_mut(4) {
+                            c[3] = 255;
+                        }
+                    }
                     out = Some((w as u32, hh as u32, px));
                 }
                 GlobalUnlock(h as _);
@@ -323,12 +567,14 @@ pub fn clip_image() -> Option<(u32, u32, Vec<u8>)> {
 
 /// PDF 첫 쪽을 그림(PNG 바이트)으로. Windows 에 들어 있는 PDF 기능을 씀
 pub fn pdf_first_page(path: &Path) -> Result<Vec<u8>, String> {
-    use windows::core::HSTRING;
     use windows::Data::Pdf::PdfDocument;
-    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
     use windows::Storage::StorageFile;
+    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+    use windows::core::HSTRING;
     let run = || -> windows::core::Result<Vec<u8>> {
-        unsafe { let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED); }
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
+        }
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
         let doc = PdfDocument::LoadFromFileAsync(&file)?.join()?;
         let page = doc.GetPage(0)?;
