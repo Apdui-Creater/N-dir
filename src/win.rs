@@ -508,6 +508,262 @@ pub fn shell_menu(paths: &[PathBuf], extra: &[(u32, &str)], take: &[&str]) -> Sh
     }
 }
 
+/// 창에 끌어다 놓인 것 한 묶음. temp = 메일 첨부처럼 '내용'으로 넘어와 임시 폴더에 받아 쓴 파일(놓은 폴더로 옮기면 됨)
+pub struct DropIn {
+    pub paths: Vec<PathBuf>,
+    pub temp: bool,
+    pub note: Option<String>,
+}
+static DROPS: std::sync::Mutex<Vec<DropIn>> = std::sync::Mutex::new(Vec::new());
+static DROP_WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+/// 그동안 놓인 것들을 가져감
+pub fn take_drops() -> Vec<DropIn> {
+    DROPS.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default()
+}
+
+mod droptarget {
+    //! 끌어 넣기를 직접 받음. 기본 처리(winit)는 탐색기처럼 '디스크에 있는 파일의 경로'(CF_HDROP)만 받는데,
+    //! 메일 첨부·웹 브라우저의 파일은 아직 디스크에 없어서 '이름 목록(FileGroupDescriptorW) + 내용(FileContents)'으로 온다.
+    use super::{DROP_WAKE, DROPS, DropIn};
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+    use windows::Win32::Foundation::{HWND, POINTL};
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL, TYMED_ISTREAM};
+    use windows::Win32::System::Ole::{
+        DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, ReleaseStgMedium,
+    };
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+    use windows::Win32::UI::Shell::{DragQueryFileW, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, HDROP};
+    use windows::core::{Ref, implement, w};
+
+    fn fmt(cf: u16, index: i32, tymed: u32) -> FORMATETC {
+        FORMATETC {
+            cfFormat: cf,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0 as u32,
+            lindex: index,
+            tymed,
+        }
+    }
+    fn reg(name: windows::core::PCWSTR) -> u16 {
+        unsafe { windows::Win32::System::DataExchange::RegisterClipboardFormatW(name) as u16 }
+    }
+    /// HGLOBAL 에 든 바이트를 복사해 옴
+    unsafe fn global_bytes(h: windows::Win32::Foundation::HGLOBAL) -> Vec<u8> {
+        use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+        let raw = h.0 as *mut core::ffi::c_void;
+        let (p, n) = unsafe { (GlobalLock(raw) as *const u8, GlobalSize(raw)) };
+        if p.is_null() {
+            return vec![];
+        }
+        let v = unsafe { std::slice::from_raw_parts(p, n).to_vec() };
+        unsafe { GlobalUnlock(raw) };
+        v
+    }
+    /// 이름에서 폴더 구분·금지 글자를 걷어 냄 (보낸 쪽이 준 이름을 그대로 경로로 쓰지 않기 위해)
+    fn safe_name(s: &str) -> String {
+        let base = s.rsplit(['\\', '/']).next().unwrap_or(s);
+        let t: String = base
+            .chars()
+            .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+            .collect();
+        let t = t.trim().trim_matches('.').to_string();
+        if t.is_empty() { "첨부파일".into() } else { t }
+    }
+
+    #[implement(IDropTarget)]
+    pub struct Target;
+
+    impl Target_Impl {
+        fn accepts(data: Option<&IDataObject>) -> bool {
+            let Some(d) = data else { return false };
+            unsafe {
+                d.QueryGetData(&fmt(15, -1, TYMED_HGLOBAL.0 as u32)).is_ok()
+                    || d.QueryGetData(&fmt(reg(w!("FileGroupDescriptorW")), -1, TYMED_HGLOBAL.0 as u32))
+                        .is_ok()
+            }
+        }
+        /// 탐색기에서 온 것: 경로 목록
+        unsafe fn paths(d: &IDataObject) -> Vec<PathBuf> {
+            let mut out = vec![];
+            if let Ok(mut m) = unsafe { d.GetData(&fmt(15, -1, TYMED_HGLOBAL.0 as u32)) } {
+                let h = HDROP(unsafe { m.u.hGlobal.0 });
+                let n = unsafe { DragQueryFileW(h, u32::MAX, None) };
+                for i in 0..n {
+                    let len = unsafe { DragQueryFileW(h, i, None) } as usize;
+                    let mut buf = vec![0u16; len + 1];
+                    let got = unsafe { DragQueryFileW(h, i, Some(&mut buf)) } as usize;
+                    out.push(PathBuf::from(std::ffi::OsString::from_wide(&buf[..got])));
+                }
+                unsafe { ReleaseStgMedium(&mut m) };
+            }
+            out
+        }
+        /// 메일 첨부 등: 이름 목록을 읽고, 파일마다 내용을 받아 임시 폴더에 씀 → (쓴 파일들, 못 받은 개수)
+        unsafe fn virtual_files(d: &IDataObject) -> (Vec<PathBuf>, usize) {
+            let (mut out, mut bad) = (vec![], 0usize);
+            let Ok(mut m) = (unsafe { d.GetData(&fmt(reg(w!("FileGroupDescriptorW")), -1, TYMED_HGLOBAL.0 as u32)) }) else {
+                return (out, 0);
+            };
+            let bytes = unsafe { global_bytes(m.u.hGlobal) };
+            unsafe { ReleaseStgMedium(&mut m) };
+            if bytes.len() < 4 {
+                return (out, 0);
+            }
+            let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+            let (first, each) = (std::mem::offset_of!(FILEGROUPDESCRIPTORW, fgd), size_of::<FILEDESCRIPTORW>());
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_nanos());
+            let dir = std::env::temp_dir()
+                .join("N-dir_drop")
+                .join(format!("{}-{stamp}", std::process::id()));
+            if std::fs::create_dir_all(&dir).is_err() {
+                return (out, count);
+            }
+            let cf = reg(w!("FileContents"));
+            for i in 0..count.min(2000) {
+                let at = first + i * each;
+                if at + each > bytes.len() {
+                    break;
+                }
+                let fd: FILEDESCRIPTORW = unsafe { std::ptr::read_unaligned(bytes.as_ptr().add(at) as *const FILEDESCRIPTORW) };
+                let name = fd.cFileName;
+                let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+                let name = safe_name(&String::from_utf16_lossy(&name[..n]));
+                if fd.dwFileAttributes & 0x10 != 0 {
+                    continue; // 폴더 표시는 건너뜀 (안의 파일은 각자 항목으로 옴)
+                }
+                let Ok(mut c) = (unsafe { d.GetData(&fmt(cf, i as i32, (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0) as u32)) }) else {
+                    bad += 1;
+                    continue;
+                };
+                let to = crate::ops::free_name(&dir, &name, "");
+                let ok = if c.tymed == TYMED_ISTREAM.0 as u32 {
+                    // 흐름으로 온 내용: 조금씩 읽어 파일에 씀
+                    (|| -> std::io::Result<()> {
+                        use std::io::Write;
+                        let st = unsafe { (*c.u.pstm).clone() }.ok_or_else(|| std::io::Error::other("내용 없음"))?;
+                        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&to)?;
+                        let mut buf = vec![0u8; 256 * 1024];
+                        loop {
+                            let mut got = 0u32;
+                            let hr = unsafe { st.Read(buf.as_mut_ptr() as *mut _, buf.len() as u32, Some(&mut got)) };
+                            if got > 0 {
+                                f.write_all(&buf[..got as usize])?;
+                            }
+                            if hr.is_err() || got == 0 {
+                                return if hr.is_err() {
+                                    Err(std::io::Error::other("읽기 실패"))
+                                } else {
+                                    Ok(())
+                                };
+                            }
+                        }
+                    })()
+                    .is_ok()
+                } else if c.tymed == TYMED_HGLOBAL.0 as u32 {
+                    let mut b = unsafe { global_bytes(c.u.hGlobal) };
+                    let size = ((fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64) as usize;
+                    if fd.dwFlags & 0x40 != 0 && size <= b.len() {
+                        b.truncate(size); // 보낸 쪽이 크기를 알려 줬으면 그만큼만 (메모리 덩어리는 조금 더 크게 잡힐 수 있음)
+                    }
+                    std::fs::write(&to, b).is_ok()
+                } else {
+                    false
+                };
+                unsafe { ReleaseStgMedium(&mut c) };
+                if ok {
+                    out.push(to);
+                } else {
+                    let _ = std::fs::remove_file(&to);
+                    bad += 1;
+                }
+            }
+            (out, bad)
+        }
+    }
+
+    impl IDropTarget_Impl for Target_Impl {
+        fn DragEnter(
+            &self,
+            data: Ref<IDataObject>,
+            _keys: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            effect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            unsafe {
+                *effect = if Self::accepts(data.as_ref()) {
+                    DROPEFFECT_COPY
+                } else {
+                    DROPEFFECT_NONE
+                }
+            };
+            Ok(())
+        }
+        fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+            unsafe { *effect = DROPEFFECT_COPY };
+            Ok(())
+        }
+        fn DragLeave(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn Drop(
+            &self,
+            data: Ref<IDataObject>,
+            _keys: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            effect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            unsafe { *effect = DROPEFFECT_COPY };
+            let Some(d) = data.as_ref() else { return Ok(()) };
+            let paths = unsafe { Self::paths(d) };
+            let item = if !paths.is_empty() {
+                DropIn {
+                    paths,
+                    temp: false,
+                    note: None,
+                }
+            } else {
+                let (v, bad) = unsafe { Self::virtual_files(d) };
+                DropIn {
+                    paths: v,
+                    temp: true,
+                    note: (bad > 0)
+                        .then(|| format!("끌어온 항목 {bad}개는 내용을 받지 못했습니다 (메일 자체나 폴더는 받을 수 없습니다)")),
+                }
+            };
+            if let Ok(mut q) = DROPS.lock() {
+                q.push(item);
+            }
+            if let Some(wake) = DROP_WAKE.get() {
+                wake();
+            }
+            Ok(())
+        }
+    }
+
+    /// 창의 끌어 넣기 담당을 우리 것으로 바꿈
+    pub fn install(hwnd: HWND) -> bool {
+        use windows::Win32::System::Ole::{RegisterDragDrop, RevokeDragDrop};
+        unsafe {
+            let _ = RevokeDragDrop(hwnd);
+            let t: IDropTarget = Target.into();
+            RegisterDragDrop(hwnd, &t).is_ok()
+        }
+    }
+}
+/// 지금 활성 창(프로그램을 막 켰을 때의 본 창)이 끌어 넣기를 직접 받게 한다. wake = 무언가 놓였을 때 화면을 다시 그리게 깨우는 함수.
+/// 성공하면 true. 창이 아직 활성 상태가 아니면 false 를 돌려주니 다음 화면에서 다시 부르면 된다
+pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
+    let hwnd = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let _ = DROP_WAKE.set(Box::new(wake));
+    droptarget::install(hwnd)
+}
+
 /// (여유, 전체) 바이트
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

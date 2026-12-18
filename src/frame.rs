@@ -902,6 +902,51 @@ impl eframe::App for App {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
+        // Windows: 끌어 넣기를 직접 받음(win::droptarget) — 탐색기 파일은 경로로, 메일 첨부 등은 임시 폴더에 받아 쓴 파일로 들어옴
+        #[cfg(windows)]
+        let mut temp_in: Vec<PathBuf> = vec![];
+        #[cfg(windows)]
+        let dropped = {
+            if !self.drop_ready {
+                let c = ctx.clone();
+                self.drop_ready = win::install_drop_target(move || c.request_repaint());
+            }
+            let mut d = dropped;
+            for it in win::take_drops() {
+                if let Some(n) = it.note {
+                    self.notice = Some(Notice {
+                        text: n,
+                        bad: true,
+                        retry: None,
+                    });
+                }
+                if it.temp {
+                    temp_in.extend(it.paths)
+                } else {
+                    d.extend(it.paths)
+                }
+            }
+            d
+        };
+        #[cfg(windows)]
+        if !temp_in.is_empty() {
+            let at = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
+            let target = at
+                .and_then(|p| self.zones.iter().find(|(r, _)| r.contains(p)).map(|z| z.1.clone()))
+                .or_else(|| self.cur_dir(self.active))
+                .filter(|d| d != Path::new(fsx::PC) && d.is_dir());
+            match target {
+                // 임시 폴더에 받아 둔 것이므로 '이동'. 클립보드와는 상관없는 작업이라는 표시로 u64::MAX
+                Some(t) => self.run_transfer(&ctx, temp_in, t, true, Some(u64::MAX)),
+                None => {
+                    self.notice = Some(Notice {
+                        text: "놓을 폴더를 찾지 못했습니다 (ZIP 안·내 PC 에는 놓을 수 없습니다)".into(),
+                        bad: true,
+                        retry: None,
+                    })
+                }
+            }
+        }
         let (lay, dropped): (Vec<PathBuf>, Vec<PathBuf>) = dropped
             .into_iter()
             .partition(|p| p.extension().map_or(false, |x| x == "ndir"));

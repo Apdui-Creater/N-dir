@@ -491,6 +491,7 @@ struct App {
     title: String,
     notice_seen: (String, std::time::Instant),
     disk: Option<(PathBuf, std::time::Instant, Option<(u64, u64)>)>, // 맨 아래 줄에 보일 드라이브 여유 공간
+    drop_ready: bool,                                                // Windows: 끌어 넣기를 직접 받도록 창에 등록했는가
     skip_drop: Option<std::time::Instant>, // 우리가 직접 처리한 끌어다 놓기: 곧이어 운영체제가 알려 주는 같은 파일 목록은 무시
     zones: Vec<(Rect, PathBuf)>,           // 지난 화면에서 각 창의 목록 자리와 폴더 (밖에서 끌어다 놓을 때 어느 창인지 알기 위해)
     v_down: bool,                          // Ctrl+V 가 지난 화면에서 눌려 있었는지 (Windows)

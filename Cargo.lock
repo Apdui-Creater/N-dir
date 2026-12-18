@@ -2075,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "ndir"
-version = "3.0.2"
+version = "3.0.3-beta.1"
 dependencies = [
  "chrono",
  "eframe",
@@ -2088,6 +2088,7 @@ dependencies = [
  "serde_json",
  "trash",
  "windows 0.101.0",
+ "windows-core 0.101.0",
  "windows-sys 0.61.2",
  "winresource",
  "zip",

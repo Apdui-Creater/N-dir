@@ -145,22 +145,25 @@ pub fn zip_extract_one(p: &Path) -> Result<PathBuf, String> {
 
 /// ZIP 안 파일을 열려고 풀어 둔 임시 폴더 가운데 하루 넘은 것을 지움 (프로그램을 켤 때 한 번)
 pub fn clean_zip_temp() {
-    let Ok(rd) = std::fs::read_dir(std::env::temp_dir().join("N-dir_zip")) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .map_or(false, |a| a.as_secs() > 24 * 3600);
-        if old {
-            let _ = if e.path().is_dir() {
-                std::fs::remove_dir_all(e.path())
-            } else {
-                std::fs::remove_file(e.path())
-            };
+    // ZIP 안 파일을 열려고 풀어 둔 것(N-dir_zip), 끌어 넣은 메일 첨부를 잠시 받아 둔 것(N-dir_drop)
+    for sub in ["N-dir_zip", "N-dir_drop"] {
+        let Ok(rd) = std::fs::read_dir(std::env::temp_dir().join(sub)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map_or(false, |a| a.as_secs() > 24 * 3600);
+            if old {
+                let _ = if e.path().is_dir() {
+                    std::fs::remove_dir_all(e.path())
+                } else {
+                    std::fs::remove_file(e.path())
+                };
+            }
         }
     }
 }
