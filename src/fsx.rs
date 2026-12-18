@@ -104,7 +104,9 @@ pub fn scan_counted(dir: &Path) -> Result<(Vec<Entry>, usize), String> {
             Err(_) => match std::fs::symlink_metadata(e.path()) {
                 Ok(_) => match e.metadata() { Ok(m) => m, Err(_) => { unread += 1; continue } },   // 끊어진 바로가기·연결 폴더 등: 항목 자체는 있음
                 Err(er) if er.kind() == std::io::ErrorKind::NotFound => continue, // 항목 자체가 없음 = 유령
-                Err(_) => match e.metadata() { Ok(m) => m, Err(_) => { unread += 1; continue } },   // 권한 없음 등: 그대로 보여 줌
+                // 접근 거부(5)·다른 프로그램이 쓰는 중(32, 33)이면 실제로 있는 항목이니 보여 줌. 그 밖의 오류(이름이 잘못됨 등)로 열 수 없는 항목은 유령으로 보고 건너뜀
+                Err(er) if er.kind() == std::io::ErrorKind::PermissionDenied || matches!(er.raw_os_error(), Some(5) | Some(32) | Some(33)) => match e.metadata() { Ok(m) => m, Err(_) => { unread += 1; continue } },
+                Err(_) => continue,
             },
         };
         let dir = md.is_dir();

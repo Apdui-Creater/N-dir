@@ -48,18 +48,18 @@ fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
     if let Err(e) = r { drop(o); let _ = std::fs::remove_file(dst); return Err(e); } // 우리가 만든 파일이므로 지워도 됨
     if let Ok(t) = md.modified() { let _ = o.set_modified(t); }
     drop(o);
-    copy_attrs(src, dst, &md);
+    if !copy_attrs(src, dst, &md) { if let Ok(mut n) = ctl.notes.lock() { n.push(format!("{} — 내용은 복사했지만 속성(읽기 전용·숨김 등)을 맞추지 못함", dst.display())); } }
     Ok(())
 }
 #[cfg(windows)]
-fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) {
+fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) -> bool {
     use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
     let w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
     let a = md.file_attributes() & (0x1 | 0x2 | 0x4 | 0x20); // 읽기 전용·숨김·시스템·보관
-    if a != 0 { unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(w.as_ptr(), a); } }
+    a == 0 || unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(w.as_ptr(), a) } != 0
 }
 #[cfg(not(windows))]
-fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) { let _ = std::fs::set_permissions(dst, md.permissions()); }
+fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) -> bool { std::fs::set_permissions(dst, md.permissions()).is_ok() }
 
 /// 이름 바꿔 옮기기 — 받는 자리에 이미 무언가 있으면 덮어쓰지 않고 AlreadyExists 로 실패한다(운영체제가 한 번에 판단).
 /// 다른 드라이브라서 못 옮기는 경우 등은 그 밖의 오류로 돌려주고, 부르는 쪽이 복사 후 삭제로 넘어간다.
@@ -91,7 +91,17 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// 폴더째 복사. 연결 폴더(심볼릭 링크·정션)는 탐색기처럼 내용을 따라가 복사하되,
 /// 지금 복사 중인 위쪽 폴더를 다시 가리키면(돌고 도는 구조) 그 연결 폴더는 건너뛰고 적어 둔다.
-fn copy_tree(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> { copy_tree_in(src, dst, ctl, &mut Vec::new()) }
+/// 실패·취소하면 '이번에 우리가 만든' 복사본만 통째로 지운다. 받는 자리에 원래 있던 것(만들기 단계에서 AlreadyExists)은 건드리지 않는다.
+fn copy_tree(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
+    if ctl.cancel.load(Ordering::Relaxed) { return Err(stopped()); }
+    if !src.is_dir() { return copy_file(src, dst, ctl); }           // 파일: copy_file 이 쓰다 만 것을 스스로 지움
+    let real = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    std::fs::create_dir(dst)?;                                      // 여기서 실패하면 우리가 만든 것이 없음 → 지울 것도 없음
+    let mut above = vec![real];
+    let r = (|| { for e in std::fs::read_dir(src)? { let e = e?; copy_tree_in(&e.path(), &dst.join(e.file_name()), ctl, &mut above)?; } Ok(()) })();
+    if r.is_err() { let _ = std::fs::remove_dir_all(dst); }         // 만들기에 성공한 뒤의 실패: 반쯤 복사된 폴더를 남기지 않음
+    r
+}
 fn copy_tree_in(src: &Path, dst: &Path, ctl: &Ctl, above: &mut Vec<PathBuf>) -> std::io::Result<()> {
     if ctl.cancel.load(Ordering::Relaxed) { return Err(stopped()); }
     if src.is_dir() {
@@ -107,7 +117,6 @@ fn copy_tree_in(src: &Path, dst: &Path, ctl: &Ctl, above: &mut Vec<PathBuf>) -> 
         r
     } else { copy_file(src, dst, ctl) }
 }
-fn remove_any(p: &Path) { let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; }
 
 /// srcs 를 dest 폴더에 복사(cut 이면 이동). 이동할 곳에 같은 이름이 있으면 그 항목은 실패로 남긴다(덮어쓰지 않음)
 pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &Ctl) -> Outcome {
@@ -127,13 +136,13 @@ pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &Ctl) -> Outcome 
                 // 같은 드라이브면 이름만 바꿔 옮기고, 다른 드라이브면 복사한 뒤 원본을 지움. 복사가 끝나기 전에는 원본을 건드리지 않음
                 rename_noreplace(s, &to).or_else(|e| {
                     if e.kind() == std::io::ErrorKind::AlreadyExists { return Err(e); } // 그사이 같은 이름이 생김: 덮어쓰지 않고 원본도 그대로
-                    copy_tree(s, &to, ctl).map_err(|e| { if e.kind() != std::io::ErrorKind::AlreadyExists { remove_any(&to); } e })
+                    copy_tree(s, &to, ctl)
                         .and_then(|_| (if s.is_dir() { std::fs::remove_dir_all(s) } else { std::fs::remove_file(s) }).map_err(|e| std::io::Error::other(format!("옮길 곳에 복사는 끝났지만 원본을 지우지 못함 (양쪽에 다 있음): {e}"))))
                 }).map(|_| to)
             }
         } else {
             let to = free_name(dest, &name, " - 복사본");
-            copy_tree(s, &to, ctl).map_err(|e| { if e.kind() != std::io::ErrorKind::AlreadyExists { remove_any(&to); } e }).map(|_| to) // '이미 있음'이면 남의 것이니 지우지 않음
+            copy_tree(s, &to, ctl).map(|_| to)
         };
         match r {
             Ok(to) => { o.done.push(s.clone()); o.made.push(to); }

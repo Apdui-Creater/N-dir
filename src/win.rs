@@ -221,6 +221,27 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
     }
 }
 
+/// 복사·이동을 Windows 에 맡김: 탐색기와 같은 진행 창·이름 충돌 창이 그대로 뜬다. → (전부 끝남, 사용자가 취소하거나 일부를 건너뜀)
+/// keep_both = 같은 폴더에 복사할 때 "이름 - 복사본" 으로 만들기
+pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) -> (bool, bool) {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
+    unsafe {
+        let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // 이 작업 스레드에서 셸을 쓰기 위한 준비. 끝나면 아래에서 짝 맞춰 해제
+        let mut from: Vec<u16> = vec![];
+        for p in srcs { from.extend(p.as_os_str().encode_wide()); from.push(0); }
+        from.push(0);
+        let mut to: Vec<u16> = dest.as_os_str().encode_wide().collect(); to.push(0); to.push(0);
+        let mut op: SHFILEOPSTRUCTW = zeroed();
+        op.wFunc = if mv { 1 } else { 2 }; // FO_MOVE / FO_COPY
+        op.pFrom = from.as_ptr(); op.pTo = to.as_ptr();
+        op.fFlags = 0x40 | 0x200 | if keep_both { 0x8 } else { 0 }; // 되돌리기 허용 | 폴더 만들기는 묻지 않음 | (같은 폴더면) 이름 바꿔 둘 다 유지
+        let rc = SHFileOperationW(&mut op);
+        if co.is_ok() { CoUninitialize(); }
+        (rc == 0 && op.fAnyOperationsAborted == 0, op.fAnyOperationsAborted != 0 || rc == 1223)
+    }
+}
+
 /// (여유, 전체) 바이트
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

@@ -313,7 +313,36 @@ fn crisp_plus(p: &egui::Painter, c: Pos2, arm: f32, col: Color32) {
     p.add(egui::Shape::mesh(m));
 }
 /// 그 폴더가 있는 디스크의 여유 공간 (알 수 없으면 None)
-fn disk_free_of(_dir: &Path) -> Option<u64> { #[cfg(windows)] { return win::disk_free(_dir).map(|f| f.0); } #[cfg(not(windows))] { None } }
+#[cfg(windows)]
+fn disk_free_of(dir: &Path) -> Option<u64> { win::disk_free(dir).map(|f| f.0) }
+#[cfg(unix)]
+fn disk_free_of(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 { return None; }
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
+}
+/// 복사·이동. Windows 에서는 탐색기와 같은 진행 창·이름 충돌 창이 뜨도록 Windows 에 맡기고, 그 밖에는 직접 한다.
+#[cfg(not(windows))]
+fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops::Outcome { ops::transfer(srcs, dest, cut, ctl) }
+#[cfg(windows)]
+fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops::Outcome {
+    let same = srcs.iter().all(|s| s.parent() == Some(dest));
+    // ZIP 안에서 꺼내는 경우, 같은 자리로 '이동'(할 일 없음)은 직접 처리
+    if (cut && same) || srcs.iter().any(|s| !s.exists()) || !dest.is_dir() { return ops::transfer(srcs, dest, cut, ctl); }
+    let (ok, aborted) = win::shell_transfer(srcs, dest, cut, !cut && same);
+    let mut o = ops::Outcome::default();
+    for s in srcs {
+        let there = s.file_name().map(|n| dest.join(n));
+        let finished = ok || if cut { !s.exists() } else { !same && there.as_ref().map_or(false, |t| t.exists()) };
+        if finished { o.done.push(s.clone()); if let Some(t) = there.filter(|t| !same && t.exists()) { o.made.push(t); } }
+        else if aborted { o.left.push(s.clone()); }
+        else { o.failed.push((s.clone(), "Windows 가 이 항목을 끝내지 못했습니다".into())); }
+    }
+    o.cancelled = aborted && !o.left.is_empty();
+    o
+}
 /// 그림 열기. 풀었을 때 지나치게 큰 그림(6천만 화소 초과)은 메모리를 다 쓰지 않도록 열지 않음
 fn open_image(p: &Path) -> Result<image::DynamicImage, String> {
     let (w, h) = image::ImageReader::open(p).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?.into_dimensions().map_err(|e| e.to_string())?;
@@ -521,7 +550,7 @@ impl App {
         let (tx, ctx) = (self.op_tx.clone(), ctx.clone());
         self.running += 1;
         let ctl = Arc::new(ops::Ctl::default()); self.ctl = Some(ctl.clone()); self.ctls.push(ctl.clone());
-        std::thread::spawn(move || { let out = ops::transfer(&srcs, &dest, cut, &ctl); #[cfg(windows)] if cut && clip_seq.is_none() && out.failed.is_empty() && !out.cancelled { win::clip_clear(); } let _ = tx.send(OpDone { cut: if cut { clip_seq.or(Some(0)) } else { None }, what: if cut { "이동" } else { "복사" }, dest: Some(dest), out }); ctx.request_repaint(); });
+        std::thread::spawn(move || { let out = transfer_os(&srcs, &dest, cut, &ctl); #[cfg(windows)] if cut && clip_seq.is_none() && out.failed.is_empty() && !out.cancelled { win::clip_clear(); } let _ = tx.send(OpDone { cut: if cut { clip_seq.or(Some(0)) } else { None }, what: if cut { "이동" } else { "복사" }, dest: Some(dest), out }); ctx.request_repaint(); });
     }
     fn ops_done(&mut self, ctx: &egui::Context) {
         while let Ok(d) = self.op_rx.try_recv() {
