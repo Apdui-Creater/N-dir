@@ -528,7 +528,7 @@ mod droptarget {
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use windows::Win32::Foundation::{HWND, POINTL};
-    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL, TYMED_ISTREAM};
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM};
     use windows::Win32::System::Ole::{
         DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, ReleaseStgMedium,
     };
@@ -634,7 +634,15 @@ mod droptarget {
                 if fd.dwFileAttributes & 0x10 != 0 {
                     continue; // 폴더 표시는 건너뜀 (안의 파일은 각자 항목으로 옴)
                 }
-                let Ok(mut c) = (unsafe { d.GetData(&fmt(cf, i as i32, (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0) as u32)) }) else {
+                // 내용을 받는 형태: 흐름(첨부 파일 대부분) · 메모리 덩어리 · 저장소(Outlook 의 메일 한 통 = .msg).
+                // 한꺼번에 물어서 안 주는 프로그램이 있어, 안 되면 하나씩 다시 물어봄
+                let kinds = [
+                    (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0) as u32,
+                    TYMED_ISTREAM.0 as u32,
+                    TYMED_ISTORAGE.0 as u32,
+                    TYMED_HGLOBAL.0 as u32,
+                ];
+                let Some(mut c) = kinds.iter().find_map(|k| unsafe { d.GetData(&fmt(cf, i as i32, *k)) }.ok()) else {
                     bad += 1;
                     continue;
                 };
@@ -660,6 +668,27 @@ mod droptarget {
                                 };
                             }
                         }
+                    })()
+                    .is_ok()
+                } else if c.tymed == TYMED_ISTORAGE.0 as u32 {
+                    // Outlook 에서 메일 한 통을 끌어온 경우: 저장소째 새 복합 파일(.msg)로 복사
+                    (|| -> windows::core::Result<()> {
+                        use windows::Win32::System::Com::StructuredStorage::StgCreateDocfile;
+                        use windows::Win32::System::Com::{STGC_DEFAULT, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE};
+                        let src = unsafe { (*c.u.pstg).clone() }
+                            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                        let dst = unsafe {
+                            StgCreateDocfile(
+                                &windows::core::HSTRING::from(to.as_os_str()),
+                                STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+                                None,
+                            )?
+                        };
+                        unsafe {
+                            src.CopyTo(None, None, &dst)?;
+                            dst.Commit(STGC_DEFAULT.0 as u32)?;
+                        }
+                        Ok(())
                     })()
                     .is_ok()
                 } else if c.tymed == TYMED_HGLOBAL.0 as u32 {
@@ -729,8 +758,9 @@ mod droptarget {
                 DropIn {
                     paths: v,
                     temp: true,
-                    note: (bad > 0)
-                        .then(|| format!("끌어온 항목 {bad}개는 내용을 받지 못했습니다 (메일 자체나 폴더는 받을 수 없습니다)")),
+                    note: (bad > 0).then(|| {
+                        format!("끌어온 항목 {bad}개는 내용을 받지 못했습니다 (이 프로그램이 내용을 넘겨주지 않는 항목입니다)")
+                    }),
                 }
             };
             if let Ok(mut q) = DROPS.lock() {
