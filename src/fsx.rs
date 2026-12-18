@@ -245,6 +245,13 @@ pub fn scan_counted(dir: &Path) -> Result<(Vec<Entry>, usize), String> {
         let b = dir.as_os_str().as_encoded_bytes();
         b.len() >= 2 && b[1] == b':'
     };
+    #[cfg(windows)]
+    let dir_path = dir;
+    #[cfg(windows)]
+    let mut names: Option<(
+        Option<std::collections::HashSet<String>>,
+        Option<std::collections::HashSet<String>>,
+    )> = None;
     for e in rd {
         let e = match e {
             Ok(e) => e,
@@ -273,14 +280,25 @@ pub fn scan_counted(dir: &Path) -> Result<(Vec<Entry>, usize), String> {
         // 유령 폴더: 목록에는 나오는데 이름으로 직접 물으면 "없음"인 폴더(열 수도 지울 수도 없음. 사례: 내 문서의 "'6_H3S)").
         // 지금까지 본 것은 모두 기호로 시작하는 이름이라, 그런 폴더에만 한 번 더 물어봄
         #[cfg(windows)]
-        if local
-            && dir
-            && !link
-            && name.chars().next().map_or(false, |c| c.is_ascii_punctuation())
-            && crate::win::missing_by_name(&e.path())
-        {
-            diag(&format!("건너뜀(이름으로 물으면 없음) {}", e.path().display()));
-            continue;
+        if local && dir && !link && name.chars().next().map_or(false, |c| c.is_ascii_punctuation()) {
+            // 이런 이름의 폴더가 있을 때만(대부분의 폴더에서는 건너뜀) 폴더 목록을 두 가지 조회 방식으로 한 번씩 더 읽어 비교
+            let (basic, standard) = names.get_or_insert_with(|| crate::win::dir_names(dir_path));
+            let (in_b, in_s) = (
+                basic.as_ref().map(|h| h.contains(&name)),
+                standard.as_ref().map(|h| h.contains(&name)),
+            );
+            let one_sided = matches!((in_b, in_s), (Some(x), Some(y)) if x != y);
+            let gone = crate::win::missing_by_name(&e.path());
+            let refused = crate::win::listing_refused(&e.path());
+            let hide = one_sided || gone || refused;
+            diag(&format!(
+                "{} {} | 기본 방식={in_b:?} 표준 방식={in_s:?} 이름으로 물으면 없음={gone} 안을 훑으면 없음={refused}",
+                if hide { "숨김" } else { "표시" },
+                e.path().display()
+            ));
+            if hide {
+                continue;
+            }
         }
         let ext = if dir {
             String::new()

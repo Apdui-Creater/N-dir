@@ -376,6 +376,64 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) 
     }
 }
 
+/// 폴더 안 이름을 두 가지 조회 방식으로 각각 모음 (기본 정보 방식 / 표준 방식). 실패한 쪽은 None.
+/// 어떤 프로그램(보안 프로그램의 숨은 폴더 등)은 한쪽 방식에서만 이름이 보이는 항목을 만든다 → 양쪽에 다 있는 것만 진짜로 본다.
+pub fn dir_names(
+    dir: &Path,
+) -> (
+    Option<std::collections::HashSet<String>>,
+    Option<std::collections::HashSet<String>>,
+) {
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileExW, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW};
+    let mut pat: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    if pat.last() != Some(&(b'\\' as u16)) {
+        pat.push(b'\\' as u16);
+    }
+    pat.push(b'*' as u16);
+    pat.push(0);
+    let collect = |basic: bool| -> Option<std::collections::HashSet<String>> {
+        unsafe {
+            let mut fd: WIN32_FIND_DATAW = zeroed();
+            let h = if basic {
+                FindFirstFileExW(pat.as_ptr(), 1, &mut fd as *mut _ as *mut _, 0, null_mut(), 2)
+            } else {
+                FindFirstFileW(pat.as_ptr(), &mut fd)
+            }; // 1 = FindExInfoBasic, 2 = LARGE_FETCH
+            if h as isize == -1 || h.is_null() {
+                return None;
+            }
+            let mut out = std::collections::HashSet::new();
+            loop {
+                let n = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
+                out.insert(String::from_utf16_lossy(&fd.cFileName[..n]));
+                if FindNextFileW(h, &mut fd) == 0 {
+                    break;
+                }
+            }
+            FindClose(h);
+            Some(out)
+        }
+    };
+    (collect(true), collect(false))
+}
+/// 폴더 안을 훑으려 하면 "파일을 찾을 수 없습니다"가 나오는가. 진짜 폴더는 비어 있어도 자기 자신을 뜻하는 "." 항목이 꼭 나오므로,
+/// 이 오류가 나는 것은 보안 프로그램이 만들어 감춰 둔 미끼 폴더처럼 겉이름만 보이는 것이다 (cmd 의 dir 이 같은 말을 함)
+pub fn listing_refused(p: &Path) -> bool {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let mut pat: Vec<u16> = p.as_os_str().encode_wide().collect();
+    pat.extend("\\*".encode_utf16());
+    pat.push(0);
+    unsafe {
+        let mut fd: WIN32_FIND_DATAW = zeroed();
+        let h = FindFirstFileW(pat.as_ptr(), &mut fd);
+        if h as isize == -1 || h.is_null() {
+            return matches!(GetLastError(), 2 | 3 | 18); // 파일 없음 · 경로 없음 · 더 이상 파일 없음
+        }
+        FindClose(h);
+        false
+    }
+}
 /// 그 경로를 이름으로 직접 물었을 때 "없음"이라고 나오는가 (목록에는 나오는데 실제로는 없는 항목 가려내기)
 pub fn missing_by_name(p: &Path) -> bool {
     use windows_sys::Win32::Foundation::GetLastError;
