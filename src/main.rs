@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-const VERSION: &str = "3.0.0-a24";
+const VERSION: &str = "3.0.0-a25";
 const CONTACT: &str = "ndir.supply@gmail.com";
 const GREEN: Color32 = Color32::from_rgb(0, 145, 120);
 const PALE: Color32 = Color32::from_rgb(190, 228, 219);
@@ -272,20 +272,29 @@ fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
     if resp.clicked() || entered { ui.close(); }
     resp.clicked() || entered
 }
-/// 손가락을 편 손 모양 커서. Windows 에는 이 모양의 기본 커서가 없어 화살표를 숨기고 매끄럽게 그린 그림(64x64)을 마우스 자리에 그림
-fn hand_cursor(ctx: &egui::Context) {
+/// 손 모양 커서 (펼친 손 / 끄는 동안은 움켜쥔 손). Windows 기본 커서에 없는 모양이라 화살표를 숨기고
+/// 도형(둥근 네모·굵은 선)으로 직접 그림 — 그림 파일이 아니라서 화면 배율이 달라도 깨지지 않음
+fn hand_cursor(ctx: &egui::Context, closed: bool) {
     let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
     ctx.set_cursor_icon(egui::CursorIcon::None);
-    let id = egui::Id::new("hand-cursor-tex");
-    let tex: egui::TextureHandle = match ctx.data(|d| d.get_temp(id)) {
-        Some(t) => t,
-        None => { let t = ctx.load_texture("hand", egui::ColorImage::from_rgba_unmultiplied([64, 64], include_bytes!("hand64.rgba")), egui::TextureOptions::LINEAR); ctx.data_mut(|d| d.insert_temp(id, t.clone())); t }
-    };
-    let k = ctx.pixels_per_point();
-    let sz = (24.0 * k).round() / k;
-    let o = Pos2::new(((pos.x - sz / 2.0) * k).round() / k, ((pos.y - sz / 2.0) * k).round() / k);
     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("panedrag")));
-    lp.image(tex.id(), Rect::from_min_size(o, vec2(sz, sz)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    let k = 24.0 / 32.0;                                   // 32칸 도안을 24pt 로
+    let o = pos - vec2(16.0 * k, 16.0 * k);
+    let at = |x: f32, y: f32| o + vec2(x * k, y * k);
+    // (왼쪽, 위, 오른쪽) 손가락 넷 — 아래는 손바닥 속으로 들어감. 움켜쥐면 짧아짐
+    let fingers: [(f32, f32, f32); 4] = if closed { [(9.2, 12.0, 13.0), (13.4, 11.0, 17.2), (17.6, 11.4, 21.4), (21.8, 12.6, 25.2)] } else { [(9.2, 5.0, 13.0), (13.4, 3.0, 17.2), (17.6, 4.2, 21.4), (21.8, 7.5, 25.2)] };
+    let (palm_top, palm_bot) = if closed { (14.5, 27.0) } else { (14.0, 29.0) };
+    let thumb = if closed { (Pos2::new(11.0, 22.0), Pos2::new(8.2, 18.6)) } else { (Pos2::new(11.5, 24.0), Pos2::new(5.6, 17.2)) };
+    let edge = (1.15 * k).max(1.0 / ctx.pixels_per_point()); // 테두리 굵기: 적어도 화면 점 하나
+    for (grow, col) in [(edge, Color32::BLACK), (0.0, Color32::WHITE)] {
+        for (x0, y0, x1) in fingers { let r = Rect::from_min_max(at(x0, y0), at(x1, 20.0)).expand(grow); lp.rect_filled(r, r.width() / 2.0, col); }
+        let r = Rect::from_min_max(at(9.2, palm_top), at(25.2, palm_bot)).expand(grow);
+        lp.rect_filled(r, 5.5 * k + grow, col);
+        let (a, b, w) = (at(thumb.0.x, thumb.0.y), at(thumb.1.x, thumb.1.y), 4.2 * k + 2.0 * grow);
+        lp.line_segment([a, b], Stroke::new(w, col)); lp.circle_filled(a, w / 2.0, col); lp.circle_filled(b, w / 2.0, col);
+    }
+    let (y0, y1) = if closed { (13.5, 17.5) } else { (9.0, 17.0) };
+    for x in [13.2, 17.4, 21.6] { lp.line_segment([at(x, y0), at(x, y1)], Stroke::new((0.7 * k).max(1.0 / ctx.pixels_per_point()), Color32::BLACK)); }
 }
 /// 화면 점에 딱 맞춘 + 표시: 창 위치가 소수점 자리에 걸려도 가로·세로 획이 늘 같은 굵기, 정가운데에서 만남
 fn crisp_plus(p: &egui::Painter, c: Pos2, arm: f32, col: Color32) {
@@ -1507,7 +1516,7 @@ impl eframe::App for App {
                     }
                     lp.rect_stroke(g, 3.0, Stroke::new(1.0, al(GREEN)), StrokeKind::Inside);
                 }
-                hand_cursor(&ctx);
+                hand_cursor(&ctx, true);
                 if let Some(d) = d {
                     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
                     let r = to_rect(layout::drop_rect(&rects, ar, d));
@@ -1701,7 +1710,7 @@ fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pane, active: 
     for k in 0..7 { if need > hw { show[k] = false; need -= 21.0; } }
     let show_addr = hw >= 21.0 * 4.0 + 40.0;
     let grip = icon(&mut h, Ic::Grip, "끌어서 이 창을 다른 자리로 옮기기\n· 다른 창의 가장자리에 놓으면 그 창 옆으로\n· 다른 창의 가운데에 놓으면 서로 자리 바꿈\n· 화면 맨 바깥 가장자리에 놓으면 그쪽 끝에 길게(전체 높이·전체 폭) 붙음", Sense::drag());
-    if grip.hovered() && !grip.dragged() { hand_cursor(h.ctx()); }
+    if grip.hovered() && !grip.dragged() { hand_cursor(h.ctx(), h.input(|i| i.pointer.primary_down())); }
     if grip.drag_started() { acts.push(Act::DragPane(pid)); }
     let nav = |h: &mut egui::Ui, k: Ic, tip: &str, on: bool| -> bool { h.add_enabled_ui(on, |h| icon(h, k, tip, Sense::click()).clicked()).inner };
     if show[4] && nav(&mut h, Ic::Back, "뒤로 (Alt+←)", can_back) { acts.push(Act::Back(pid)); }
