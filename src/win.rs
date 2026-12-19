@@ -923,10 +923,20 @@ mod droptarget {
                     }
                     _ => {}
                 }
-                if ok {
-                    if c_was_storage {
-                        total += std::fs::metadata(&to).map_or(0, |m| m.len());
-                    }
+                // 메일(.msg)은 미리 센 크기와 실제로 만들어진 파일 크기가 조금 다를 수 있어(파일 구조에 드는 부가 자료), 저장한 뒤 한 번 더 확인
+                let made = if ok && c_was_storage {
+                    std::fs::metadata(&to).map_or(0, |m| m.len())
+                } else {
+                    0
+                };
+                if ok && c_was_storage && (made > ONE || total + made > room) {
+                    let _ = std::fs::remove_file(&to);
+                    total = before;
+                    bad.push(format!(
+                        "{name} (너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지)"
+                    ));
+                } else if ok {
+                    total += made;
                     out.push(to);
                 } else {
                     let _ = std::fs::remove_file(&to);
