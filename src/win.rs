@@ -376,6 +376,15 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) 
     }
 }
 
+/// Windows 에 직접 물을 때 쓰는 경로 글자열. 드라이브 글자로 시작하는 경로에는 긴 경로용 표기(\\\\?\\)를 붙인다 —
+/// 붙이지 않으면 전체 길이가 260자쯤 넘는 경로는 실제로 있어도 "경로 없음"으로 답이 와서, 멀쩡한 폴더를 없는 것으로 오해하게 된다
+fn long_wide(p: &Path) -> Vec<u16> {
+    let raw: Vec<u16> = p.as_os_str().encode_wide().collect();
+    let drive = raw.len() >= 3 && raw[1] == b':' as u16 && raw[2] == b'\\' as u16;
+    let mut v: Vec<u16> = if drive { "\\\\?\\".encode_utf16().collect() } else { vec![] };
+    v.extend(raw);
+    v
+}
 /// 폴더 안 이름을 두 가지 조회 방식으로 각각 모음 (기본 정보 방식 / 표준 방식). 실패한 쪽은 None.
 /// 어떤 프로그램(보안 프로그램의 숨은 폴더 등)은 한쪽 방식에서만 이름이 보이는 항목을 만든다 → 양쪽에 다 있는 것만 진짜로 본다.
 pub fn dir_names(
@@ -385,7 +394,7 @@ pub fn dir_names(
     Option<std::collections::HashSet<String>>,
 ) {
     use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileExW, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW};
-    let mut pat: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    let mut pat: Vec<u16> = long_wide(dir);
     if pat.last() != Some(&(b'\\' as u16)) {
         pat.push(b'\\' as u16);
     }
@@ -421,7 +430,7 @@ pub fn dir_names(
 pub fn listing_refused(p: &Path) -> bool {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
-    let mut pat: Vec<u16> = p.as_os_str().encode_wide().collect();
+    let mut pat: Vec<u16> = long_wide(p);
     pat.extend("\\*".encode_utf16());
     pat.push(0);
     unsafe {
@@ -438,7 +447,8 @@ pub fn listing_refused(p: &Path) -> bool {
 pub fn missing_by_name(p: &Path) -> bool {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Storage::FileSystem::GetFileAttributesW;
-    let w = wide(p.as_os_str());
+    let mut w = long_wide(p);
+    w.push(0);
     unsafe { GetFileAttributesW(w.as_ptr()) == u32::MAX && matches!(GetLastError(), 2 | 3 | 123 | 161) } // 파일 없음·경로 없음·이름 잘못됨
 }
 
@@ -610,16 +620,75 @@ mod droptarget {
         unsafe { windows::Win32::System::DataExchange::RegisterClipboardFormatW(name) as u16 }
     }
     /// HGLOBAL 에 든 바이트를 복사해 옴
-    unsafe fn global_bytes(h: windows::Win32::Foundation::HGLOBAL) -> Vec<u8> {
+    /// HGLOBAL 에 든 바이트를 복사해 옴. limit 보다 크면 복사하지 않고 Err(크기), 잠글 수 없으면(받기 실패) Err(0) —
+    /// 정말로 내용이 0바이트인 것(Ok(빈 것))과 구분한다
+    unsafe fn global_bytes(h: windows::Win32::Foundation::HGLOBAL, limit: u64) -> Result<Vec<u8>, u64> {
         use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
         let raw = h.0 as *mut core::ffi::c_void;
-        let (p, n) = unsafe { (GlobalLock(raw) as *const u8, GlobalSize(raw)) };
+        if raw.is_null() {
+            return Err(0);
+        }
+        let n = unsafe { GlobalSize(raw) };
+        if n as u64 > limit {
+            return Err(n as u64); // 메모리로 옮기기 전에 거절
+        }
+        let p = unsafe { GlobalLock(raw) } as *const u8;
         if p.is_null() {
-            return vec![];
+            return Err(0);
         }
         let v = unsafe { std::slice::from_raw_parts(p, n).to_vec() };
         unsafe { GlobalUnlock(raw) };
-        v
+        Ok(v)
+    }
+    /// 저장소(.msg) 안에 든 내용의 전체 크기를 복사하기 전에 미리 셈. 한도(limit)를 넘거나 구조가 비정상적으로 깊고 많으면 None
+    unsafe fn storage_size(
+        st: &windows::Win32::System::Com::StructuredStorage::IStorage,
+        limit: u64,
+        depth: u32,
+        seen: &mut u32,
+    ) -> Option<u64> {
+        use windows::Win32::System::Com::{CoTaskMemFree, STATSTG, STGM_READ, STGM_SHARE_EXCLUSIVE};
+        if depth > 24 {
+            return None;
+        }
+        let en = unsafe { st.EnumElements(None, None, None) }.ok()?;
+        let mut sum = 0u64;
+        loop {
+            let mut item = [STATSTG::default()];
+            let mut got = 0u32;
+            if unsafe { en.Next(&mut item, Some(&mut got)) }.is_err() || got == 0 {
+                break;
+            }
+            *seen += 1;
+            let it = &item[0];
+            let name = it.pwcsName;
+            let sub = if it.r#type == 1 {
+                // 1 = 안쪽 저장소(첨부 등): 열어서 그 안도 셈
+                let inner = unsafe {
+                    st.OpenStorage(
+                        windows::core::PCWSTR(name.0),
+                        None,
+                        STGM_READ | STGM_SHARE_EXCLUSIVE,
+                        std::ptr::null(),
+                        0,
+                    )
+                };
+                match inner {
+                    Ok(s2) => unsafe { storage_size(&s2, limit, depth + 1, seen) },
+                    Err(_) => Some(0), // 열 수 없는 것은 0 으로 (복사 때 실패하면 그때 실패 처리됨)
+                }
+            } else {
+                Some(it.cbSize)
+            };
+            if !name.0.is_null() {
+                unsafe { CoTaskMemFree(Some(name.0 as *const _)) };
+            }
+            sum = sum.saturating_add(sub?);
+            if sum > limit || *seen > 200_000 {
+                return None;
+            }
+        }
+        Some(sum)
     }
     /// 이름에서 폴더 구분·금지 글자를 걷어 냄 (보낸 쪽이 준 이름을 그대로 경로로 쓰지 않기 위해)
     fn safe_name(s: &str) -> String {
@@ -667,7 +736,7 @@ mod droptarget {
             let Ok(mut m) = (unsafe { d.GetData(&fmt(reg(w!("FileGroupDescriptorW")), -1, TYMED_HGLOBAL.0 as u32)) }) else {
                 return (out, bad);
             };
-            let bytes = unsafe { global_bytes(m.u.hGlobal) };
+            let bytes = unsafe { global_bytes(m.u.hGlobal, 64 * 1024 * 1024) }.unwrap_or_default(); // 이름 목록은 클 이유가 없음
             unsafe { ReleaseStgMedium(&mut m) };
             if bytes.len() < 4 {
                 return (out, bad);
@@ -723,6 +792,7 @@ mod droptarget {
                 };
                 let to = crate::ops::free_name(&dir, &name, "");
                 let c_was_storage = c.tymed == TYMED_ISTORAGE.0 as u32;
+                let too_big = std::cell::Cell::new(false);
                 let mut why = "내용을 쓰지 못함";
                 let before = total;
                 let ok = if c.tymed == TYMED_ISTREAM.0 as u32 {
@@ -764,6 +834,12 @@ mod droptarget {
                         use windows::Win32::System::Com::{STGC_DEFAULT, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE};
                         let src = unsafe { (*c.u.pstg).clone() }
                             .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+                        // 복사를 시작하기 전에 안에 든 내용의 크기를 미리 세어, 한도를 넘으면 시작하지 않음
+                        let mut seen = 0u32;
+                        if unsafe { storage_size(&src, ONE.min(room.saturating_sub(total)), 0, &mut seen) }.is_none() {
+                            too_big.set(true);
+                            return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+                        }
                         let dst = unsafe {
                             StgCreateDocfile(
                                 &windows::core::HSTRING::from(to.as_os_str()),
@@ -779,22 +855,32 @@ mod droptarget {
                     })()
                     .is_ok()
                 } else if c.tymed == TYMED_HGLOBAL.0 as u32 {
-                    let mut b = unsafe { global_bytes(c.u.hGlobal) };
-                    let size = ((fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64) as usize;
-                    if fd.dwFlags & 0x40 != 0 && size <= b.len() {
-                        b.truncate(size); // 보낸 쪽이 크기를 알려 줬으면 그만큼만 (메모리 덩어리는 조금 더 크게 잡힐 수 있음)
-                    }
-                    total += b.len() as u64;
-                    if b.len() as u64 > ONE || total > room {
-                        why = "너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지";
-                        false
-                    } else {
-                        std::fs::write(&to, b).is_ok()
+                    // 메모리 덩어리로 온 내용: 크기를 먼저 보고, 한도를 넘으면 메모리로 옮기지도 않음
+                    match unsafe { global_bytes(c.u.hGlobal, ONE.min(room.saturating_sub(total))) } {
+                        Ok(mut b) => {
+                            let size = ((fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64) as usize;
+                            if fd.dwFlags & 0x40 != 0 && size <= b.len() {
+                                b.truncate(size); // 보낸 쪽이 크기를 알려 줬으면 그만큼만 (메모리 덩어리는 조금 더 크게 잡힐 수 있음)
+                            }
+                            total += b.len() as u64;
+                            std::fs::write(&to, b).is_ok()
+                        }
+                        Err(0) => {
+                            why = "내용을 받지 못함";
+                            false
+                        }
+                        Err(_) => {
+                            why = "너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지";
+                            false
+                        }
                     }
                 } else {
                     false
                 };
                 unsafe { ReleaseStgMedium(&mut c) };
+                if too_big.get() {
+                    why = "너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지";
+                }
                 if ok {
                     if c_was_storage {
                         total += std::fs::metadata(&to).map_or(0, |m| m.len());

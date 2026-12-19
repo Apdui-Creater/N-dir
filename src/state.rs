@@ -55,6 +55,7 @@ impl App {
             notice_seen: (String::new(), std::time::Instant::now()),
             disk: None,
             disk_in: Default::default(),
+            disk_busy: Default::default(),
             drop_ready: false,
             skip_drop: None,
             zones: vec![],

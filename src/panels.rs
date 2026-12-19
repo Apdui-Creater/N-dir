@@ -216,10 +216,12 @@ impl App {
             let keep = self.disk.as_ref().filter(|d| d.0 == root).and_then(|d| d.2);
             self.disk = Some((root.clone(), std::time::Instant::now(), keep));
             #[cfg(windows)]
-            {
-                let (slot, r2, c2) = (self.disk_in.clone(), root.clone(), ui.ctx().clone());
+            if !self.disk_busy.swap(true, Ordering::Relaxed) {
+                // 앞서 물은 것의 답이 아직 안 왔으면(끊긴 네트워크 드라이브 등) 새로 묻지 않음 — 기다리는 스레드가 쌓이지 않게
+                let (slot, r2, c2, busy) = (self.disk_in.clone(), root.clone(), ui.ctx().clone(), self.disk_busy.clone());
                 std::thread::spawn(move || {
                     let v = win::disk_free(&r2);
+                    busy.store(false, Ordering::Relaxed);
                     if let Ok(mut s) = slot.lock() {
                         *s = Some((r2, v));
                     }
