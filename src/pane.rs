@@ -633,6 +633,9 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                                 .font(FontId::proportional(FONT))
                                 .margin(vec2(2.0, 1.0)),
                         );
+                        if rn.focus || resp.gained_focus() {
+                            select_name(ui.ctx(), resp.id, &rn.text, e.dir);
+                        }
                         if rn.focus {
                             resp.request_focus();
                             rn.focus = false;
@@ -691,6 +694,9 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                                         .font(FontId::proportional(FONT))
                                         .margin(vec2(3.0, 1.0)),
                                 );
+                                if rn.focus || resp.gained_focus() {
+                                    select_name(ui.ctx(), resp.id, &rn.text, e.dir);
+                                }
                                 if rn.focus {
                                     resp.request_focus();
                                     rn.focus = false;
@@ -1042,4 +1048,20 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         Stroke::new(if active { 2.0 } else { 1.0 }, if active { GREEN } else { LINE }),
         StrokeKind::Inside,
     );
+}
+
+/// 이름 바꾸기를 시작할 때 이름을 선택해 둠: 바로 치면 새 이름으로 바뀌도록. 탐색기처럼 파일은 확장자 앞까지, 폴더는 전체
+fn select_name(ctx: &egui::Context, id: egui::Id, text: &str, dir: bool) {
+    let all = text.chars().count();
+    let end = if dir {
+        all
+    } else {
+        text.rfind('.').filter(|&i| i > 0).map_or(all, |i| text[..i].chars().count())
+    };
+    let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(end),
+    )));
+    st.store(ctx, id);
 }

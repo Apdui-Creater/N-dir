@@ -1092,6 +1092,7 @@ impl eframe::App for App {
                     "colors" => self.apply(&ctx, Act::ColorsOpen),
                     "nexttab" => self.apply(&ctx, Act::NextTab(1)),
                     "nextpane" => self.apply(&ctx, Act::NextPane(1)),
+                    "rename" => self.apply(&ctx, Act::StartRename),
                     "tabkey" => self.inject.push(egui::Event::Key {
                         key: Key::Tab,
                         physical_key: None,
