@@ -1047,7 +1047,8 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
 /// · 작업 폴더는 그 파일이 있는 폴더로 넘김 — 넘기지 않으면 열린 프로그램이 N-dir 설치 폴더를 붙잡아, 새 버전 설치가 막힌다
 /// · 인터넷에서 받은 파일에 붙는 "열기 전 경고"는 탐색기와 같은 기준으로: 실행 파일·스크립트처럼 위험한 종류에만 뜨고,
 ///   그림·문서 같은 종류는 묻지 않고 연다(이 표시를 켜지 않으면 받은 그림을 열 때마다 경고가 뜸)
-pub fn shell_open(p: &Path) -> bool {
+/// 돌려주는 값: Some(true) = 열림 · Some(false) = 사용자가 경고 창·프로그램 선택 창에서 취소함(다시 시도하면 안 됨) · None = 열지 못함
+pub fn shell_open(p: &Path) -> Option<bool> {
     use windows_sys::Win32::UI::Shell::{AssocIsDangerous, SHELLEXECUTEINFOW, ShellExecuteExW};
     let file = wide(p.as_os_str());
     let dir = p.parent().filter(|d| d.is_dir()).map(|d| wide(d.as_os_str()));
@@ -1058,11 +1059,17 @@ pub fn shell_open(p: &Path) -> bool {
     unsafe {
         let mut si: SHELLEXECUTEINFOW = zeroed();
         si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-        si.fMask = 0x0000_0100 | if risky { 0 } else { 0x0080_0000 }; // 비동기 허용 | (안전한 종류면) 받은 곳 확인 생략
+        si.fMask = if risky { 0 } else { 0x0080_0000 }; // (안전한 종류면) 받은 곳 확인 생략. 프로그램이 뜰 때까지 기다리게 하는 표시는 넣지 않음 — 화면이 멈추지 않게
         si.lpFile = file.as_ptr();
         si.lpDirectory = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
         si.nShow = 1;
-        ShellExecuteExW(&mut si) != 0
+        if ShellExecuteExW(&mut si) != 0 {
+            return Some(true);
+        }
+        if windows_sys::Win32::Foundation::GetLastError() == 1223 {
+            return Some(false); // ERROR_CANCELLED: 사용자가 취소
+        }
+        None
     }
 }
 

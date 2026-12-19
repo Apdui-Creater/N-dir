@@ -47,6 +47,13 @@ pub fn dest_dir() -> PathBuf {
 /// 새 파일을 옆에 다 써 놓고 한 번에 바꾸므로 중간에 실패해도 기존 실행 파일은 남는다. 예전 판(파이썬판)이 남긴 다른 파일은 지울 수 있는 만큼 지운다.
 #[cfg(windows)]
 pub fn place(me: &Path, dest: &Path) -> std::io::Result<()> {
+    // 안전장치: 설치 위치가 온전한 경로가 아니면(환경 변수가 비어 있는 등) 멈춤 — 아래에서 그 폴더 안의 다른 파일을 지우기 때문
+    if !dest.is_absolute() || dest.file_name().map_or(true, |n| n != "N-dir") {
+        return Err(std::io::Error::other(format!(
+            "설치 위치를 알 수 없습니다: {}",
+            dest.display()
+        )));
+    }
     std::fs::create_dir_all(dest)?;
     let (exe, new) = (dest.join("N-dir.exe"), dest.join("N-dir.exe.new"));
     let _ = std::fs::remove_file(&new);
@@ -70,17 +77,13 @@ pub fn place(me: &Path, dest: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&new);
         return Err(e);
     }
-    // 예전 판이 남긴 것 정리 (못 지우는 것은 그대로 둠 — 설치 자체는 끝난 상태)
-    if let Ok(rd) = std::fs::read_dir(dest) {
-        for e in rd.flatten() {
-            if e.file_name() != "N-dir.exe" {
-                let p = e.path();
-                let _ = if p.is_dir() {
-                    std::fs::remove_dir_all(&p)
-                } else {
-                    std::fs::remove_file(&p)
-                };
-            }
+    // 예전 파이썬판(2.x)이 남긴 것만 정리: 그 판의 표식인 _internal 폴더가 있을 때에 한해, 그 판이 깔았던 것들만 지운다.
+    // 설치 폴더에 사용자가 따로 넣어 둔 파일이 있더라도 건드리지 않는다. 못 지우는 것은 그대로 둠(설치 자체는 끝난 상태)
+    if dest.join("_internal").is_dir() {
+        let _ = std::fs::remove_dir_all(dest.join("_internal"));
+        let _ = std::fs::remove_dir_all(dest.join("licenses"));
+        for f in ["읽어보기.txt", "README.txt", "설치.bat"] {
+            let _ = std::fs::remove_file(dest.join(f));
         }
     }
     Ok(())
@@ -357,12 +360,24 @@ mod tests {
         std::fs::create_dir_all(dest.join("_internal")).unwrap();
         std::fs::write(dest.join("N-dir.exe"), "old python build").unwrap();
         std::fs::write(dest.join("_internal/x.dll"), "x").unwrap();
+        std::fs::write(dest.join("읽어보기.txt"), "2.x").unwrap();
+        std::fs::write(dest.join("내가 넣은 파일.txt"), "사용자 것").unwrap();
         let me = d.join("N-dir_Setup.exe");
         std::fs::write(&me, "new").unwrap();
         place(&me, &dest).unwrap();
         assert_eq!(std::fs::read_to_string(dest.join("N-dir.exe")).unwrap(), "new");
         assert!(!dest.join("_internal").exists() && !dest.join("N-dir.exe.new").exists());
-        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "실행 파일 하나만 남아야 함");
+        assert!(!dest.join("읽어보기.txt").exists(), "2.x 가 깔았던 파일은 정리");
+        assert!(
+            dest.join("내가 넣은 파일.txt").exists(),
+            "사용자가 넣어 둔 파일은 건드리지 않음"
+        );
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
+        // 바꾸지 못했을 때(받는 자리가 폴더라 이름을 바꿀 수 없는 경우로 흉내) 기존 것이 그대로 남고 .new 도 남지 않음
+        let broken = d.join("막힌곳").join("N-dir");
+        std::fs::create_dir_all(broken.join("N-dir.exe")).unwrap();
+        assert!(place(&me, &broken).is_err());
+        assert!(broken.join("N-dir.exe").is_dir() && !broken.join("N-dir.exe.new").exists());
         let fresh = d.join("없던곳").join("N-dir");
         place(&me, &fresh).unwrap();
         assert!(fresh.join("N-dir.exe").exists());
