@@ -751,6 +751,7 @@ mod droptarget {
         unsafe fn virtual_files(d: &IDataObject) -> (Vec<PathBuf>, Vec<String>) {
             let (mut out, mut bad): (Vec<PathBuf>, Vec<String>) = (vec![], vec![]);
             let Ok(mut m) = (unsafe { d.GetData(&fmt(reg(w!("FileGroupDescriptorW")), -1, TYMED_HGLOBAL.0 as u32)) }) else {
+                bad.push("끌어온 항목의 목록을 보낸 프로그램이 주지 않았습니다".into());
                 return (out, bad);
             };
             // 이름 목록은 클 이유가 없음(64MB 한도). 받지 못했으면 '아무것도 없었다'로 넘기지 않고 알림
@@ -791,6 +792,8 @@ mod droptarget {
             for i in 0..count.min(2000) {
                 let at = first + i * each;
                 if at + each > bytes.len() {
+                    // 목록에 적힌 개수보다 실제 자료가 짧음: 여기까지만 받고, 나머지는 받지 못했다고 알림
+                    bad.push(format!("목록이 중간에 끊겨 나머지 {}개는 받지 못함", count.min(2000) - i));
                     break;
                 }
                 let fd: FILEDESCRIPTORW = unsafe { std::ptr::read_unaligned(bytes.as_ptr().add(at) as *const FILEDESCRIPTORW) };
