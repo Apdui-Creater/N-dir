@@ -1051,7 +1051,6 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
 pub fn shell_open(p: &Path) -> Option<bool> {
     use windows_sys::Win32::UI::Shell::{AssocIsDangerous, SHELLEXECUTEINFOW, ShellExecuteExW};
     let file = wide(p.as_os_str());
-    let dir = p.parent().filter(|d| d.is_dir()).map(|d| wide(d.as_os_str()));
     let ext = p
         .extension()
         .map(|e| wide(std::ffi::OsStr::new(&format!(".{}", e.to_string_lossy()))));
@@ -1059,9 +1058,11 @@ pub fn shell_open(p: &Path) -> Option<bool> {
     unsafe {
         let mut si: SHELLEXECUTEINFOW = zeroed();
         si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-        si.fMask = if risky { 0 } else { 0x0080_0000 }; // (안전한 종류면) 받은 곳 확인 생략. 프로그램이 뜰 때까지 기다리게 하는 표시는 넣지 않음 — 화면이 멈추지 않게
+        // 시험용(beta.13 한정, 정식 전에 뺌): Caps Lock 이 켜져 있으면 "받은 곳 확인 생략" 없이 연다 — 사진 뷰어에서 방향키로 옆 사진 넘기기가 이 표시 때문에 막히는지 가리기 위함
+        let plain = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x14) & 1 != 0;
+        si.fMask = if risky || plain { 0 } else { 0x0080_0000 }; // (안전한 종류면) 받은 곳 확인 생략. 프로그램이 뜰 때까지 기다리게 하는 표시는 넣지 않음 — 화면이 멈추지 않게
         si.lpFile = file.as_ptr();
-        si.lpDirectory = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+        // 작업 폴더는 따로 넘기지 않는다(beta.10 까지와 같게). N-dir 자신의 작업 폴더가 시작할 때 사용자 폴더로 옮겨져 있어, 연 프로그램이 설치 폴더를 붙잡지 않는다
         si.nShow = 1;
         if ShellExecuteExW(&mut si) != 0 {
             return Some(true);
