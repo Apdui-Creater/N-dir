@@ -1053,7 +1053,7 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
 /// (beta.11~13 은 화면 스레드에서 경로만 넘겼는데, 그러면 Windows 사진 앱이 같은 폴더의 다른 사진 정보를 받지 못해 방향키로 넘어가지 않았다)
 /// 화면 스레드가 아니므로 기다려도 N-dir 화면은 멈추지 않는다.
 pub fn shell_open(p: &Path) -> bool {
-    // 시험용(beta.15 한정, 정식 전에 뺌): Caps Lock 이 켜져 있으면 열 때마다 방식 1~5 를 차례로 써 본다 — 어느 방식에서 사진 앱의 옆 사진 넘기기가 되는지 가리기 위함
+    // 시험용(beta.15~16 한정, 정식 전에 뺌): Caps Lock 이 켜져 있으면 열 때마다 방식 1~5 를 차례로 써 본다 — 어느 방식에서 사진 앱의 옆 사진 넘기기가 되는지 가리기 위함
     if unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x14) } & 1 != 0 {
         static TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 + 1;
@@ -1074,7 +1074,7 @@ pub fn shell_open(p: &Path) -> bool {
         .is_ok()
 }
 
-/// 시험용(beta.15 한정): 방식 n 으로 엶
+/// 시험용(beta.15~16 한정): 방식 n 으로 엶
 /// 1 = PowerShell 과 같은 표시(0x540)·경로만 · 2 = 1 + 받은 곳 확인 생략 · 3 = 1 + 위치 정보(IDLIST)
 /// 4 = 예전 방식 그대로(PowerShell 경유) · 5 = PowerShell 경유 + 받은 곳 확인 생략(환경 변수)
 fn open_trial(p: &Path, n: u32) {

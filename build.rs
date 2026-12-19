@@ -7,9 +7,30 @@ fn main() {
         res.set_icon("ndir.ico")
             .set("ProductName", "N-dir")
             .set("FileDescription", "N-dir 파일 탐색기")
-            .set("LegalCopyright", "N-dir");
+            .set("LegalCopyright", "N-dir")
+            // Windows 10/11 용 프로그램이라는 표식. 없으면 Windows 가 옛 버전용으로 취급해 일부 기능을 꺼 둔다
+            // (사진 앱에 같은 폴더의 다른 사진 정보를 넘기지 않는 문제의 유력한 원인)
+            .set_manifest(MANIFEST);
         if let Err(e) = res.compile() {
             println!("cargo:warning=아이콘을 넣지 못함: {e}");
         }
     }
 }
+
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="N-dir" version="1.0.0.0"/>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+"#;
