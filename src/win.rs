@@ -380,10 +380,23 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) 
 /// 붙이지 않으면 전체 길이가 260자쯤 넘는 경로는 실제로 있어도 "경로 없음"으로 답이 와서, 멀쩡한 폴더를 없는 것으로 오해하게 된다
 fn long_wide(p: &Path) -> Vec<u16> {
     let raw: Vec<u16> = p.as_os_str().encode_wide().collect();
-    let drive = raw.len() >= 3 && raw[1] == b':' as u16 && raw[2] == b'\\' as u16;
-    let mut v: Vec<u16> = if drive { "\\\\?\\".encode_utf16().collect() } else { vec![] };
-    v.extend(raw);
-    v
+    let bs = b'\\' as u16;
+    if raw.len() >= 4 && raw[0] == bs && raw[1] == bs && (raw[2] == b'?' as u16 || raw[2] == b'.' as u16) {
+        return raw; // 이미 긴 경로·장치 표기
+    }
+    if raw.len() >= 3 && raw[1] == b':' as u16 && raw[2] == bs {
+        // C:\... → \\?\C:\...
+        let mut v: Vec<u16> = "\\\\?\\".encode_utf16().collect();
+        v.extend(raw);
+        return v;
+    }
+    if raw.len() >= 3 && raw[0] == bs && raw[1] == bs {
+        // 네트워크 경로 \\서버\공유\... → \\?\UNC\서버\공유\...
+        let mut v: Vec<u16> = "\\\\?\\UNC\\".encode_utf16().collect();
+        v.extend_from_slice(&raw[2..]);
+        return v;
+    }
+    raw
 }
 /// 폴더 안 이름을 두 가지 조회 방식으로 각각 모음 (기본 정보 방식 / 표준 방식). 실패한 쪽은 None.
 /// 어떤 프로그램(보안 프로그램의 숨은 폴더 등)은 한쪽 방식에서만 이름이 보이는 항목을 만든다 → 양쪽에 다 있는 것만 진짜로 본다.
@@ -656,7 +669,11 @@ mod droptarget {
         loop {
             let mut item = [STATSTG::default()];
             let mut got = 0u32;
-            if unsafe { en.Next(&mut item, Some(&mut got)) }.is_err() || got == 0 {
+            // 오류로 끊긴 것과 끝까지 다 본 것을 구분: 오류면 '크기를 알 수 없음'으로 보고 복사하지 않음
+            if unsafe { en.Next(&mut item, Some(&mut got)) }.is_err() {
+                return None;
+            }
+            if got == 0 {
                 break;
             }
             *seen += 1;
@@ -675,7 +692,7 @@ mod droptarget {
                 };
                 match inner {
                     Ok(s2) => unsafe { storage_size(&s2, limit, depth + 1, seen) },
-                    Err(_) => Some(0), // 열 수 없는 것은 0 으로 (복사 때 실패하면 그때 실패 처리됨)
+                    Err(_) => None, // 안을 확인할 수 없으면 크기를 알 수 없는 것 → 복사하지 않음
                 }
             } else {
                 Some(it.cbSize)
@@ -736,11 +753,16 @@ mod droptarget {
             let Ok(mut m) = (unsafe { d.GetData(&fmt(reg(w!("FileGroupDescriptorW")), -1, TYMED_HGLOBAL.0 as u32)) }) else {
                 return (out, bad);
             };
-            let bytes = unsafe { global_bytes(m.u.hGlobal, 64 * 1024 * 1024) }.unwrap_or_default(); // 이름 목록은 클 이유가 없음
+            // 이름 목록은 클 이유가 없음(64MB 한도). 받지 못했으면 '아무것도 없었다'로 넘기지 않고 알림
+            let got = unsafe { global_bytes(m.u.hGlobal, 64 * 1024 * 1024) };
             unsafe { ReleaseStgMedium(&mut m) };
-            if bytes.len() < 4 {
-                return (out, bad);
-            }
+            let bytes = match got {
+                Ok(b) if b.len() >= 4 => b,
+                _ => {
+                    bad.push("끌어온 항목의 목록을 받지 못했습니다".into());
+                    return (out, bad);
+                }
+            };
             let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
             let (first, each) = (std::mem::offset_of!(FILEGROUPDESCRIPTORW, fgd), size_of::<FILEDESCRIPTORW>());
             let stamp = std::time::SystemTime::now()
