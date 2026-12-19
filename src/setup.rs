@@ -42,31 +42,47 @@ pub fn dest_dir() -> PathBuf {
         .join("N-dir")
 }
 
-/// 새 폴더를 옆에 다 만들어 놓고 한 번에 바꿔치기 — 중간에 실패해도 기존 것이 남는다. 기존 폴더(파이썬판 포함)는 통째로 없어진다.
+/// 설치 폴더 안의 실행 파일만 새것으로 바꾼다. 폴더를 통째로 바꿔치기하지 않는 이유: N-dir 에서 연 프로그램이
+/// 설치 폴더를 작업 폴더로 붙잡고 있으면 폴더 이름을 바꿀 수 없어 설치가 실패한다(os error 32).
+/// 새 파일을 옆에 다 써 놓고 한 번에 바꾸므로 중간에 실패해도 기존 실행 파일은 남는다. 예전 판(파이썬판)이 남긴 다른 파일은 지울 수 있는 만큼 지운다.
 #[cfg(windows)]
 pub fn place(me: &Path, dest: &Path) -> std::io::Result<()> {
-    let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let (new, bak) = (
-        dest.with_file_name(format!("{name}.new")),
-        dest.with_file_name(format!("{name}.old")),
-    );
-    let _ = std::fs::remove_dir_all(&new);
-    std::fs::create_dir_all(&new)?;
+    std::fs::create_dir_all(dest)?;
+    let (exe, new) = (dest.join("N-dir.exe"), dest.join("N-dir.exe.new"));
+    let _ = std::fs::remove_file(&new);
     // 읽어서 새로 씀: 그냥 복사하면 '인터넷에서 받은 파일' 표시까지 따라가 실행할 때마다 경고가 뜰 수 있음
-    std::fs::write(new.join("N-dir.exe"), std::fs::read(me)?)?;
-    let had = dest.is_dir();
-    if had {
-        let _ = std::fs::remove_dir_all(&bak);
-        std::fs::rename(dest, &bak)?;
-    }
-    if let Err(e) = std::fs::rename(&new, dest) {
-        if had {
-            let _ = std::fs::rename(&bak, dest);
+    std::fs::write(&new, std::fs::read(me)?)?;
+    // 백신이 방금 닫힌 실행 파일을 잠깐 붙잡고 검사하는 일이 있어, 잠시 간격을 두고 몇 번 다시 시도
+    let mut last = None;
+    for n in 0..12 {
+        match std::fs::rename(&new, &exe) {
+            Ok(()) => {
+                last = None;
+                break;
+            }
+            Err(e) => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(250 + 100 * n));
+            }
         }
-        let _ = std::fs::remove_dir_all(&new);
+    }
+    if let Some(e) = last {
+        let _ = std::fs::remove_file(&new);
         return Err(e);
     }
-    let _ = std::fs::remove_dir_all(&bak);
+    // 예전 판이 남긴 것 정리 (못 지우는 것은 그대로 둠 — 설치 자체는 끝난 상태)
+    if let Ok(rd) = std::fs::read_dir(dest) {
+        for e in rd.flatten() {
+            if e.file_name() != "N-dir.exe" {
+                let p = e.path();
+                let _ = if p.is_dir() {
+                    std::fs::remove_dir_all(&p)
+                } else {
+                    std::fs::remove_file(&p)
+                };
+            }
+        }
+    }
     Ok(())
 }
 
@@ -95,7 +111,9 @@ pub fn install() {
     };
     if let Err(e) = place(&me, &dest) {
         msg(
-            &format!("설치하지 못했습니다.\n\n{e}\n\nN-dir 가 켜져 있으면 닫고 다시 실행해 주세요."),
+            &format!(
+                "설치하지 못했습니다.\n\n{e}\n\nN-dir 가 켜져 있으면 닫고 다시 실행해 주세요.\n닫았는데도 이 창이 뜨면 백신이 파일을 검사하는 중일 수 있으니 잠시 뒤 다시 실행해 주세요."
+            ),
             0x10,
         );
         return;
@@ -343,7 +361,8 @@ mod tests {
         std::fs::write(&me, "new").unwrap();
         place(&me, &dest).unwrap();
         assert_eq!(std::fs::read_to_string(dest.join("N-dir.exe")).unwrap(), "new");
-        assert!(!dest.join("_internal").exists() && !d.join("N-dir.old").exists() && !d.join("N-dir.new").exists());
+        assert!(!dest.join("_internal").exists() && !dest.join("N-dir.exe.new").exists());
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "실행 파일 하나만 남아야 함");
         let fresh = d.join("없던곳").join("N-dir");
         place(&me, &fresh).unwrap();
         assert!(fresh.join("N-dir.exe").exists());

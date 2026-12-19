@@ -1043,6 +1043,29 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
     droptarget::install(hwnd)
 }
 
+/// 파일·폴더를 연결된 프로그램으로 엶 (탐색기에서 더블클릭한 것과 같게).
+/// · 작업 폴더는 그 파일이 있는 폴더로 넘김 — 넘기지 않으면 열린 프로그램이 N-dir 설치 폴더를 붙잡아, 새 버전 설치가 막힌다
+/// · 인터넷에서 받은 파일에 붙는 "열기 전 경고"는 탐색기와 같은 기준으로: 실행 파일·스크립트처럼 위험한 종류에만 뜨고,
+///   그림·문서 같은 종류는 묻지 않고 연다(이 표시를 켜지 않으면 받은 그림을 열 때마다 경고가 뜸)
+pub fn shell_open(p: &Path) -> bool {
+    use windows_sys::Win32::UI::Shell::{AssocIsDangerous, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let file = wide(p.as_os_str());
+    let dir = p.parent().filter(|d| d.is_dir()).map(|d| wide(d.as_os_str()));
+    let ext = p
+        .extension()
+        .map(|e| wide(std::ffi::OsStr::new(&format!(".{}", e.to_string_lossy()))));
+    let risky = !p.is_dir() && ext.as_ref().map_or(true, |e| unsafe { AssocIsDangerous(e.as_ptr()) } != 0); // 확장자가 없으면 조심하는 쪽으로
+    unsafe {
+        let mut si: SHELLEXECUTEINFOW = zeroed();
+        si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        si.fMask = 0x0000_0100 | if risky { 0 } else { 0x0080_0000 }; // 비동기 허용 | (안전한 종류면) 받은 곳 확인 생략
+        si.lpFile = file.as_ptr();
+        si.lpDirectory = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+        si.nShow = 1;
+        ShellExecuteExW(&mut si) != 0
+    }
+}
+
 /// (여유, 전체) 바이트
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

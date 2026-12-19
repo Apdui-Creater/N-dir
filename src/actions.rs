@@ -1332,7 +1332,7 @@ impl App {
                     self.nav(ctx, a, v[0].clone(), true);
                 } else {
                     for p in v.into_iter().take(10) {
-                        let _ = open::that_detached(p);
+                        open_file(p);
                     }
                 }
             }
@@ -1459,7 +1459,7 @@ impl App {
                 else if !path.exists() && fsx::split_zip(&path).is_some() {
                     match fsx::zip_extract_one(&path) {
                         Ok(tmp) => {
-                            let _ = open::that_detached(tmp);
+                            open_file(tmp);
                         }
                         Err(e) => {
                             self.notice = Some(Notice {
@@ -1470,7 +1470,7 @@ impl App {
                         }
                     }
                 } else {
-                    let _ = open::that_detached(path);
+                    open_file(path);
                 }
             }
             Act::SortBy(p, col) => {

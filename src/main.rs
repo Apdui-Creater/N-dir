@@ -682,6 +682,14 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
     o.cancelled = aborted && !o.left.is_empty();
     o
 }
+/// 파일·폴더를 연결된 프로그램으로 엶
+fn open_file(p: impl AsRef<Path>) {
+    #[cfg(windows)]
+    if win::shell_open(p.as_ref()) {
+        return;
+    }
+    let _ = open::that_detached(p.as_ref());
+}
 /// 그림 열기. 풀었을 때 지나치게 큰 그림(6천만 화소 초과)은 메모리를 다 쓰지 않도록 열지 않음
 fn open_image(p: &Path) -> Result<image::DynamicImage, String> {
     let (w, h) = image::ImageReader::open(p)
@@ -905,6 +913,11 @@ fn main() -> eframe::Result {
             .with_icon(app_icon()),
         ..Default::default()
     };
+    // 작업 폴더를 설치 폴더에 두지 않음: 여기서 띄운 다른 프로그램(명령 프롬프트 등)이 설치 폴더를 붙잡으면 새 버전 설치가 막힘
+    #[cfg(windows)]
+    if let Some(h) = std::env::var_os("USERPROFILE") {
+        let _ = std::env::set_current_dir(h);
+    }
     std::thread::spawn(fsx::clean_zip_temp);
     eframe::run_native(
         "N-dir",
