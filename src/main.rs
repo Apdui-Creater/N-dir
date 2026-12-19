@@ -684,7 +684,7 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
 }
 /// 파일·폴더를 연결된 프로그램으로 엶
 fn open_file(p: impl AsRef<Path>) {
-    // Windows: 전용 스레드에서 엶 (열지 못했을 때의 예비 방식도 그 안에서 처리)
+    // Windows: 시험 장치가 가져가지 않으면 아래의 예전 방식(PowerShell 경유)으로 엶 — 사진 앱의 옆 사진 넘기기가 이 방식에서만 됨
     #[cfg(windows)]
     if win::shell_open(p.as_ref()) {
         return;

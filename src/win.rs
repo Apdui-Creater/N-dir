@@ -1047,131 +1047,58 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
 /// · 작업 폴더는 그 파일이 있는 폴더로 넘김 — 넘기지 않으면 열린 프로그램이 N-dir 설치 폴더를 붙잡아, 새 버전 설치가 막힌다
 /// · 인터넷에서 받은 파일에 붙는 "열기 전 경고"는 탐색기와 같은 기준으로: 실행 파일·스크립트처럼 위험한 종류에만 뜨고,
 ///   그림·문서 같은 종류는 묻지 않고 연다(이 표시를 켜지 않으면 받은 그림을 열 때마다 경고가 뜸)
-/// 파일·폴더를 연결된 프로그램으로 엶. 돌려주는 값: false = 이 방식으로 열지 않음(호출한 쪽이 예비 방식으로 엶)
+/// 파일·폴더를 연결된 프로그램으로 엶. 돌려주는 값: false = 여기서 열지 않음(호출한 쪽이 예전 방식 = PowerShell 경유로 엶)
 ///
-/// 요청은 전용 작업 스레드에서, 끝날 때까지 기다리는 방식으로, 파일의 셸 위치 정보(IDLIST)와 함께 보낸다 — 탐색기·PowerShell 이 여는 방식과 같게.
-/// (beta.11~13 은 화면 스레드에서 경로만 넘겼는데, 그러면 Windows 사진 앱이 같은 폴더의 다른 사진 정보를 받지 못해 방향키로 넘어가지 않았다)
-/// 화면 스레드가 아니므로 기다려도 N-dir 화면은 멈추지 않는다.
+/// beta.11~16 에서 N-dir 이 직접 ShellExecuteEx 로 여는 방식을 여러 가지로 써 봤지만(표시 조합, 전용 스레드, 위치 정보, 매니페스트),
+/// 그렇게 열면 Windows 사진 앱이 같은 폴더의 다른 사진 정보를 받지 못해 방향키로 넘어가지 않았다. PowerShell 을 거치면 된다.
+/// 그래서 기본은 예전 방식으로 되돌렸다.
 pub fn shell_open(p: &Path) -> bool {
-    // 시험용(beta.15~16 한정, 정식 전에 뺌): Caps Lock 이 켜져 있으면 열 때마다 방식 1~5 를 차례로 써 본다 — 어느 방식에서 사진 앱의 옆 사진 넘기기가 되는지 가리기 위함
-    if unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x14) } & 1 != 0 {
+    // 시험용(beta.17 한정, 정식 전에 뺌): Caps Lock 이 켜져 있으면 열 때마다 방식 1~3 을 차례로 써 본다
+    if unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x14) } & 1 != 0 && !p.is_dir() {
         static TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 + 1;
+        let n = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 + 1;
         let p = p.to_path_buf();
         return std::thread::Builder::new()
             .name("open-test".into())
             .spawn(move || open_trial(&p, n))
             .is_ok();
     }
-    let p = p.to_path_buf();
-    std::thread::Builder::new()
-        .name("open".into())
-        .spawn(move || {
-            if shell_open_now(&p).is_none() {
-                let _ = open::that_detached(&p); // 아예 열지 못했을 때만 예비 방식. 사용자가 취소했으면 다시 열지 않음
-            }
-        })
-        .is_ok()
+    false
 }
 
-/// 시험용(beta.15~16 한정): 방식 n 으로 엶
-/// 1 = PowerShell 과 같은 표시(0x540)·경로만 · 2 = 1 + 받은 곳 확인 생략 · 3 = 1 + 위치 정보(IDLIST)
-/// 4 = 예전 방식 그대로(PowerShell 경유) · 5 = PowerShell 경유 + 받은 곳 확인 생략(환경 변수)
+/// 시험용(beta.17 한정): 다른 Windows 기본 프로그램에게 열기를 맡기는 방식 n
 fn open_trial(p: &Path, n: u32) {
     use std::os::windows::process::CommandExt;
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
     let what = match n {
-        1 => "방식 1: 직접 열기 (PowerShell 과 같은 표시)",
-        2 => "방식 2: 직접 열기 + 경고 생략",
-        3 => "방식 3: 직접 열기 + 위치 정보",
-        4 => "방식 4: 예전 방식 (PowerShell 경유)",
-        _ => "방식 5: PowerShell 경유 + 경고 생략",
+        1 => "방식 1: 탐색기에게 맡김",
+        2 => "방식 2: rundll32 (shell32)",
+        _ => "방식 3: rundll32 (url)",
     };
     let text = wide(std::ffi::OsStr::new(&format!("{what}\n\n확인을 누르면 이 방식으로 엽니다.")));
     let title = wide(std::ffi::OsStr::new("N-dir 열기 방식 시험"));
     unsafe {
         MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), 0x0004_0040); // 정보 그림 + 맨 위
     }
-    if n >= 4 {
-        let mut c = std::process::Command::new("powershell.exe");
-        c.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Invoke-Item -LiteralPath $env:NDIR_OPEN",
-        ])
-        .env("NDIR_OPEN", p)
-        .creation_flags(0x0800_0000); // 창 없이
-        if n == 5 {
-            c.env("SEE_MASK_NOZONECHECKS", "1");
+    let quoted = format!("\"{}\"", p.display()); // Windows 경로에는 따옴표가 들어갈 수 없으므로 감싸기만 하면 됨
+    let mut c = match n {
+        1 => {
+            let mut c = std::process::Command::new("explorer.exe");
+            c.raw_arg(&quoted);
+            c
         }
-        let _ = c.spawn();
-        return;
-    }
-    let file = wide(p.as_os_str());
-    unsafe {
-        let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let pidl = if n == 3 {
-            ILCreateFromPathW(file.as_ptr())
-        } else {
-            null_mut()
-        };
-        let mut si: SHELLEXECUTEINFOW = zeroed();
-        si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-        si.fMask = 0x0000_0540 | if n == 2 { 0x0080_0000 } else { 0 } | if pidl.is_null() { 0 } else { 0x0000_000C };
-        si.lpFile = file.as_ptr();
-        si.lpIDList = pidl as *mut core::ffi::c_void;
-        si.nShow = 1;
-        ShellExecuteExW(&mut si);
-        if !si.hProcess.is_null() {
-            windows_sys::Win32::Foundation::CloseHandle(si.hProcess);
+        2 => {
+            let mut c = std::process::Command::new("rundll32.exe");
+            c.raw_arg(format!("shell32.dll,ShellExec_RunDLL {quoted}"));
+            c
         }
-        if !pidl.is_null() {
-            ILFree(pidl);
+        _ => {
+            let mut c = std::process::Command::new("rundll32.exe");
+            c.raw_arg(format!("url.dll,FileProtocolHandler {quoted}"));
+            c
         }
-        if co.is_ok() {
-            CoUninitialize();
-        }
-    }
-}
-
-/// Some(true) = 열림 · Some(false) = 사용자가 경고 창·프로그램 선택 창에서 취소함(다시 시도하면 안 됨) · None = 열지 못함
-fn shell_open_now(p: &Path) -> Option<bool> {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-    use windows_sys::Win32::UI::Shell::{AssocIsDangerous, ILCreateFromPathW, ILFree, SHELLEXECUTEINFOW, ShellExecuteExW};
-    let file = wide(p.as_os_str());
-    let ext = p
-        .extension()
-        .map(|e| wide(std::ffi::OsStr::new(&format!(".{}", e.to_string_lossy()))));
-    let risky = !p.is_dir() && ext.as_ref().map_or(true, |e| unsafe { AssocIsDangerous(e.as_ptr()) } != 0); // 확장자가 없으면 조심하는 쪽으로
-    unsafe {
-        let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // 이 스레드에서 셸을 쓰기 위한 준비. 끝나면 아래에서 짝 맞춰 정리
-        let pidl = ILCreateFromPathW(file.as_ptr());
-        let mut si: SHELLEXECUTEINFOW = zeroed();
-        si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-        // 0x100 = 끝날 때까지 기다림(이 스레드는 곧 끝나므로 꼭 필요) · 0x80_0000 = (안전한 종류면) 받은 곳 확인 생략 · 0xC = 위치 정보로 실행
-        si.fMask = 0x0000_0100 | if risky { 0 } else { 0x0080_0000 } | if pidl.is_null() { 0 } else { 0x0000_000C };
-        si.lpFile = file.as_ptr();
-        si.lpIDList = pidl as *mut core::ffi::c_void;
-        si.nShow = 1;
-        let ok = ShellExecuteExW(&mut si) != 0;
-        let err = windows_sys::Win32::Foundation::GetLastError();
-        if !pidl.is_null() {
-            ILFree(pidl);
-        }
-        if co.is_ok() {
-            CoUninitialize();
-        }
-        if ok {
-            Some(true)
-        } else if err == 1223 {
-            Some(false) // ERROR_CANCELLED: 사용자가 취소
-        } else {
-            None
-        }
-    }
+    };
+    let _ = c.creation_flags(0x0800_0000).spawn(); // 창 없이
 }
 
 /// (여유, 전체) 바이트
