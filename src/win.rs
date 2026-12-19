@@ -660,7 +660,8 @@ mod droptarget {
         depth: u32,
         seen: &mut u32,
     ) -> Option<u64> {
-        use windows::Win32::System::Com::{CoTaskMemFree, STATSTG, STGM_READ, STGM_SHARE_EXCLUSIVE};
+        // 돌려주는 값: Some(크기) = 다 셈 · Some(u64::MAX) = 한도를 넘음 · None = 크기를 알 수 없음(오류·비정상 구조)
+        use windows::Win32::System::Com::{CoTaskMemFree, STATSTG, STGM_READ, STGM_READWRITE, STGM_SHARE_EXCLUSIVE};
         if depth > 24 {
             return None;
         }
@@ -681,15 +682,17 @@ mod droptarget {
             let name = it.pwcsName;
             let sub = if it.r#type == 1 {
                 // 1 = 안쪽 저장소(첨부 등): 열어서 그 안도 셈
-                let inner = unsafe {
+                // 읽기 전용으로 열어 보고, 안 되면 읽기·쓰기로 한 번 더 (보낸 프로그램에 따라 한쪽만 받아 줌)
+                let open = |mode| unsafe {
                     st.OpenStorage(
                         windows::core::PCWSTR(name.0),
                         None,
-                        STGM_READ | STGM_SHARE_EXCLUSIVE,
+                        mode | STGM_SHARE_EXCLUSIVE,
                         std::ptr::null(),
                         0,
                     )
                 };
+                let inner = open(STGM_READ).or_else(|_| open(STGM_READWRITE));
                 match inner {
                     Ok(s2) => unsafe { storage_size(&s2, limit, depth + 1, seen) },
                     Err(_) => None, // 안을 확인할 수 없으면 크기를 알 수 없는 것 → 복사하지 않음
@@ -701,7 +704,10 @@ mod droptarget {
                 unsafe { CoTaskMemFree(Some(name.0 as *const _)) };
             }
             sum = sum.saturating_add(sub?);
-            if sum > limit || *seen > 200_000 {
+            if sum > limit {
+                return Some(u64::MAX); // 실제로 한도를 넘음
+            }
+            if *seen > 200_000 {
                 return None;
             }
         }
@@ -817,7 +823,7 @@ mod droptarget {
                 };
                 let to = crate::ops::free_name(&dir, &name, "");
                 let c_was_storage = c.tymed == TYMED_ISTORAGE.0 as u32;
-                let too_big = std::cell::Cell::new(false);
+                let too_big = std::cell::Cell::new(0u8);
                 let mut why = "내용을 쓰지 못함";
                 let before = total;
                 let ok = if c.tymed == TYMED_ISTREAM.0 as u32 {
@@ -861,9 +867,16 @@ mod droptarget {
                             .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
                         // 복사를 시작하기 전에 안에 든 내용의 크기를 미리 세어, 한도를 넘으면 시작하지 않음
                         let mut seen = 0u32;
-                        if unsafe { storage_size(&src, ONE.min(room.saturating_sub(total)), 0, &mut seen) }.is_none() {
-                            too_big.set(true);
-                            return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+                        match unsafe { storage_size(&src, ONE.min(room.saturating_sub(total)), 0, &mut seen) } {
+                            Some(u64::MAX) => {
+                                too_big.set(1); // 실제로 너무 큼
+                                return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+                            }
+                            None => {
+                                too_big.set(2); // 크기를 확인하지 못함 (크다는 뜻이 아님)
+                                return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+                            }
+                            Some(_) => {}
                         }
                         let dst = unsafe {
                             StgCreateDocfile(
@@ -903,8 +916,12 @@ mod droptarget {
                     false
                 };
                 unsafe { ReleaseStgMedium(&mut c) };
-                if too_big.get() {
-                    why = "너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지";
+                match too_big.get() {
+                    1 => why = "너무 큼: 파일 하나 2GB, 한 번에 8GB 또는 임시 드라이브 여유 공간까지",
+                    2 => {
+                        why = "이 메일의 크기를 확인하지 못해 받지 않음 (메일을 열어 '다른 이름으로 저장'으로 저장할 수 있습니다)"
+                    }
+                    _ => {}
                 }
                 if ok {
                     if c_was_storage {
