@@ -1053,9 +1053,15 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
 /// (beta.11~13 은 화면 스레드에서 경로만 넘겼는데, 그러면 Windows 사진 앱이 같은 폴더의 다른 사진 정보를 받지 못해 방향키로 넘어가지 않았다)
 /// 화면 스레드가 아니므로 기다려도 N-dir 화면은 멈추지 않는다.
 pub fn shell_open(p: &Path) -> bool {
-    // 시험용(beta.14 한정, 정식 전에 뺌): Caps Lock 이 켜져 있으면 beta.10 까지의 예전 방식(PowerShell 경유)으로 엶 — 대조용
+    // 시험용(beta.15 한정, 정식 전에 뺌): Caps Lock 이 켜져 있으면 열 때마다 방식 1~5 를 차례로 써 본다 — 어느 방식에서 사진 앱의 옆 사진 넘기기가 되는지 가리기 위함
     if unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x14) } & 1 != 0 {
-        return false;
+        static TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 + 1;
+        let p = p.to_path_buf();
+        return std::thread::Builder::new()
+            .name("open-test".into())
+            .spawn(move || open_trial(&p, n))
+            .is_ok();
     }
     let p = p.to_path_buf();
     std::thread::Builder::new()
@@ -1066,6 +1072,69 @@ pub fn shell_open(p: &Path) -> bool {
             }
         })
         .is_ok()
+}
+
+/// 시험용(beta.15 한정): 방식 n 으로 엶
+/// 1 = PowerShell 과 같은 표시(0x540)·경로만 · 2 = 1 + 받은 곳 확인 생략 · 3 = 1 + 위치 정보(IDLIST)
+/// 4 = 예전 방식 그대로(PowerShell 경유) · 5 = PowerShell 경유 + 받은 곳 확인 생략(환경 변수)
+fn open_trial(p: &Path, n: u32) {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
+    let what = match n {
+        1 => "방식 1: 직접 열기 (PowerShell 과 같은 표시)",
+        2 => "방식 2: 직접 열기 + 경고 생략",
+        3 => "방식 3: 직접 열기 + 위치 정보",
+        4 => "방식 4: 예전 방식 (PowerShell 경유)",
+        _ => "방식 5: PowerShell 경유 + 경고 생략",
+    };
+    let text = wide(std::ffi::OsStr::new(&format!("{what}\n\n확인을 누르면 이 방식으로 엽니다.")));
+    let title = wide(std::ffi::OsStr::new("N-dir 열기 방식 시험"));
+    unsafe {
+        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), 0x0004_0040); // 정보 그림 + 맨 위
+    }
+    if n >= 4 {
+        let mut c = std::process::Command::new("powershell.exe");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Invoke-Item -LiteralPath $env:NDIR_OPEN",
+        ])
+        .env("NDIR_OPEN", p)
+        .creation_flags(0x0800_0000); // 창 없이
+        if n == 5 {
+            c.env("SEE_MASK_NOZONECHECKS", "1");
+        }
+        let _ = c.spawn();
+        return;
+    }
+    let file = wide(p.as_os_str());
+    unsafe {
+        let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let pidl = if n == 3 {
+            ILCreateFromPathW(file.as_ptr())
+        } else {
+            null_mut()
+        };
+        let mut si: SHELLEXECUTEINFOW = zeroed();
+        si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        si.fMask = 0x0000_0540 | if n == 2 { 0x0080_0000 } else { 0 } | if pidl.is_null() { 0 } else { 0x0000_000C };
+        si.lpFile = file.as_ptr();
+        si.lpIDList = pidl as *mut core::ffi::c_void;
+        si.nShow = 1;
+        ShellExecuteExW(&mut si);
+        if !si.hProcess.is_null() {
+            windows_sys::Win32::Foundation::CloseHandle(si.hProcess);
+        }
+        if !pidl.is_null() {
+            ILFree(pidl);
+        }
+        if co.is_ok() {
+            CoUninitialize();
+        }
+    }
 }
 
 /// Some(true) = 열림 · Some(false) = 사용자가 경고 창·프로그램 선택 창에서 취소함(다시 시도하면 안 됨) · None = 열지 못함
