@@ -684,9 +684,9 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
 }
 /// 파일·폴더를 연결된 프로그램으로 엶
 fn open_file(p: impl AsRef<Path>) {
-    // Windows: 열렸거나 사용자가 취소했으면 거기서 끝 (취소했는데 다른 방식으로 또 열면 같은 창이 한 번 더 뜸). 아예 열지 못했을 때만 예비 방식으로
+    // Windows: 전용 스레드에서 엶 (열지 못했을 때의 예비 방식도 그 안에서 처리)
     #[cfg(windows)]
-    if win::shell_open(p.as_ref()).is_some() {
+    if win::shell_open(p.as_ref()) {
         return;
     }
     let _ = open::that_detached(p.as_ref());
