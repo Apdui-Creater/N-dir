@@ -1330,6 +1330,10 @@ impl App {
                 } else if v.len() == 1 && v[0].is_dir() {
                     let a = self.active;
                     self.nav(ctx, a, v[0].clone(), true);
+                } else if let Some(dir) = v.first().filter(|_| v.len() == 1).and_then(|p| link_dir(p)) {
+                    // 폴더를 가리키는 바로가기는 이 창에서 그 폴더로 (2.5 와 같게)
+                    let a = self.active;
+                    self.nav(ctx, a, dir, true);
                 } else {
                     for p in v.into_iter().take(10) {
                         open_file(p);
@@ -1447,7 +1451,11 @@ impl App {
                 }
             }
             Act::Open(path) => {
-                if path
+                // 폴더를 가리키는 바로가기는 이 창에서 그 폴더로 (2.5 와 같게)
+                if let Some(dir) = link_dir(&path) {
+                    let a = self.active;
+                    self.nav(ctx, a, dir, true);
+                } else if path
                     .extension()
                     .map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip")
                     && path.is_file()

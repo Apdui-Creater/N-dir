@@ -682,6 +682,16 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
     o.cancelled = aborted && !o.left.is_empty();
     o
 }
+/// 바로가기(.lnk)가 폴더를 가리키면 그 폴더. 바로가기가 아니거나, 파일·프로그램을 가리키거나, 알 수 없으면 None
+fn link_dir(p: &Path) -> Option<PathBuf> {
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return None;
+    }
+    #[cfg(windows)]
+    return win::link_target(p).filter(|t| t.is_dir());
+    #[cfg(not(windows))]
+    None
+}
 /// 파일·폴더를 연결된 프로그램으로 엶
 fn open_file(p: impl AsRef<Path>) {
     // Windows: rundll32 에게 맡겨 엶(win::shell_open 설명 참고). 그렇게 못 했을 때만 아래의 예비 방식(PowerShell 경유)
