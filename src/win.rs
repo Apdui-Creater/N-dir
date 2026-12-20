@@ -322,6 +322,9 @@ pub fn cursor_in_window() -> Option<(f32, f32)> {
 pub fn ctrl_down() -> bool {
     unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 }
 }
+pub fn shift_down() -> bool {
+    unsafe { (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0 }
+}
 
 // ---------------------------------------------------------------- 삭제(Windows 의 확인 창 그대로), 디스크 여유 공간
 /// 탐색기와 같은 방식으로 삭제. to_trash 면 휴지통으로, 아니면 완전 삭제. 확인 창과 진행 표시는 Windows 가 띄움.
@@ -1139,6 +1142,43 @@ pub fn link_target(p: &Path) -> Option<PathBuf> {
                 t
             }
         })
+    }
+}
+
+/// 바탕화면(0)·문서(1)·다운로드(2)의 실제 위치. OneDrive 의 "PC 폴더 백업"으로 옮겨진 경우도 옮겨진 곳을 돌려준다
+pub fn known_folder(n: u8) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
+    let id = match n {
+        0 => &FOLDERID_Desktop,
+        1 => &FOLDERID_Documents,
+        _ => &FOLDERID_Downloads,
+    };
+    unsafe {
+        let s = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = PathBuf::from(std::ffi::OsString::from_wide(s.as_wide()));
+        CoTaskMemFree(Some(s.0 as *const core::ffi::c_void));
+        Some(path).filter(|p| !p.as_os_str().is_empty())
+    }
+}
+
+/// 네트워크 위치인가: \\서버\공유 꼴이거나, 네트워크 드라이브로 연결된 문자
+pub fn is_remote(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    match p.components().next() {
+        Some(Component::Prefix(pre)) => match pre.kind() {
+            Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
+                let root = [d as u16, b':' as u16, b'\\' as u16, 0];
+                unsafe { GetDriveTypeW(root.as_ptr()) == 4 } // 4 = 네트워크 드라이브
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 

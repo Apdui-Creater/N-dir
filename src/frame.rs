@@ -463,12 +463,8 @@ impl eframe::App for App {
                 }
                 let mr = ui
                     .menu_button("이동(G)", |ui| {
-                        let h = home();
-                        for (label, p) in [
-                            ("바탕화면", h.join("Desktop")),
-                            ("문서", h.join("Documents")),
-                            ("다운로드", h.join("Downloads")),
-                        ] {
+                        for (label, p) in [("바탕화면", user_dir(0)), ("문서", user_dir(1)), ("다운로드", user_dir(2))]
+                        {
                             if mi(ui, label, "") {
                                 acts.push(Act::Nav(a, p));
                             }
@@ -850,15 +846,24 @@ impl eframe::App for App {
 
         // 파일을 끌어다 놓기: 폴더 줄 위면 그 폴더로, 아니면 그 창의 폴더로. Ctrl 을 누르면 복사, 다른 드라이브면 복사, 그 밖에는 이동
         if let Some(files) = self.file_drag.clone() {
-            let (pos, down, ctrl) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.modifiers.command));
+            let (pos, down, ctrl, shift) = ui.input(|i| {
+                (
+                    i.pointer.latest_pos(),
+                    i.pointer.primary_down(),
+                    i.modifiers.command,
+                    i.modifiers.shift,
+                )
+            });
             let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
             let target = drop_to.clone().filter(|t| {
                 files.iter().all(|f| f.parent() != Some(t.as_path()) || ctrl) && !files.iter().any(|f| t.starts_with(f))
             });
+            // Ctrl = 복사, Shift = 이동, 아무것도 안 누르면 같은 드라이브는 이동·다른 드라이브는 복사
             let copy = ctrl
-                || target
-                    .as_ref()
-                    .map_or(false, |t| files.first().map_or(false, |f| root(f) != root(t)));
+                || (!shift
+                    && target
+                        .as_ref()
+                        .map_or(false, |t| files.first().map_or(false, |f| root(f) != root(t))));
             if down {
                 if let Some(p) = pos {
                     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("filedrag")));
@@ -977,8 +982,9 @@ impl eframe::App for App {
                     .into_iter()
                     .filter(|f| f.parent() != Some(t.as_path()) && !t.starts_with(f))
                     .collect();
-                // 탐색기와 같은 규칙: 같은 드라이브면 이동, 다른 드라이브면 복사 (Ctrl 을 누르고 있으면 복사)
-                let copy = ctx.input(|i| i.modifiers.command) || files.first().map_or(true, |f| root(f) != root(&t));
+                // 탐색기와 같은 규칙: 같은 드라이브면 이동, 다른 드라이브면 복사 (Ctrl 을 누르고 있으면 복사, Shift 면 이동)
+                let (ctrl, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
+                let copy = ctrl || (!shift && files.first().map_or(true, |f| root(f) != root(&t)));
                 if !files.is_empty() {
                     self.run_transfer(&ctx, files, t, !copy, None);
                 }

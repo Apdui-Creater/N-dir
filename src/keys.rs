@@ -69,6 +69,13 @@ impl App {
             if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
                 acts.push(Act::Back(a));
             }
+            // 마우스 옆 단추: 뒤로·앞으로
+            if i.pointer.button_pressed(egui::PointerButton::Extra1) {
+                acts.push(Act::Back(a));
+            }
+            if i.pointer.button_pressed(egui::PointerButton::Extra2) {
+                acts.push(Act::Fwd(a));
+            }
             if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
                 acts.push(Act::Fwd(a));
             }

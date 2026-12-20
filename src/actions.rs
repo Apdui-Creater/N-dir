@@ -695,7 +695,9 @@ impl App {
                                         .filter(|f| f.parent() != Some(t.as_path()) && !t.starts_with(f))
                                         .cloned()
                                         .collect();
-                                    let copy = win::ctrl_down() || list.first().map_or(true, |f| root(f) != root(&t));
+                                    // Ctrl = 복사, Shift = 이동, 아무것도 안 누르면 같은 드라이브는 이동·다른 드라이브는 복사
+                                    let copy = win::ctrl_down()
+                                        || (!win::shift_down() && list.first().map_or(true, |f| root(f) != root(&t)));
                                     if list.is_empty() {
                                         self.notice = Some(Notice {
                                             text: "같은 폴더에 놓아 옮길 것이 없습니다".into(),
@@ -1081,14 +1083,15 @@ impl App {
             }
             Act::OpenOutside => {
                 let v = self.selection(self.active);
-                let d = v.iter().find(|p| p.is_dir()).cloned().or_else(|| self.cur_dir(self.active));
+                let d = v.iter().find_map(|p| folder_of(p)).or_else(|| self.cur_dir(self.active)); // 폴더 바로가기는 가리키는 폴더로
                 if let Some(d) = d.filter(|d| d != Path::new(fsx::PC)) {
                     let _ = open::that_detached(d);
                 }
             }
             Act::NewTabAt => {
                 let v = self.selection(self.active);
-                for d in v.into_iter().filter(|p| p.is_dir()).take(10) {
+                for d in v.iter().filter_map(|p| folder_of(p)).take(10) {
+                    // 폴더 바로가기는 가리키는 폴더로
                     self.next_tab += 1;
                     let id = self.next_tab;
                     if let Some(pp) = self.panes.get_mut(&self.active) {

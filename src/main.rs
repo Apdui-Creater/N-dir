@@ -682,15 +682,49 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
     o.cancelled = aborted && !o.left.is_empty();
     o
 }
+/// 바탕화면(0)·문서(1)·다운로드(2)의 실제 위치. Windows 에서는 시스템이 알려 주는 곳(OneDrive 로 옮겨진 경우 포함), 그 밖에는 사용자 폴더 아래
+fn user_dir(n: u8) -> PathBuf {
+    static DIRS: std::sync::OnceLock<[PathBuf; 3]> = std::sync::OnceLock::new();
+    DIRS.get_or_init(|| {
+        let h = home();
+        [0u8, 1, 2].map(|k| {
+            #[cfg(windows)]
+            if let Some(p) = win::known_folder(k) {
+                return p;
+            }
+            h.join(["Desktop", "Documents", "Downloads"][k as usize])
+        })
+    })[n.min(2) as usize]
+        .clone()
+}
 /// 바로가기(.lnk)가 폴더를 가리키면 그 폴더. 바로가기가 아니거나, 파일·프로그램을 가리키거나, 알 수 없으면 None
 fn link_dir(p: &Path) -> Option<PathBuf> {
     if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
         return None;
     }
     #[cfg(windows)]
-    return win::link_target(p).filter(|t| t.is_dir());
+    {
+        let t = win::link_target(p)?;
+        if !win::is_remote(&t) {
+            return Some(t).filter(|t| t.is_dir());
+        }
+        // 네트워크 위치는 꺼져 있으면 확인에 수십 초가 걸려 화면이 멈춘다. 뒤쪽에서 잠깐만 확인하고, 답이 없으면 폴더가 아닌 것으로 보고 Windows 에 넘긴다
+        let (tx, rx) = std::sync::mpsc::channel();
+        let probe = t.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(probe.is_dir());
+        });
+        return match rx.recv_timeout(std::time::Duration::from_millis(1500)) {
+            Ok(true) => Some(t),
+            _ => None,
+        };
+    }
     #[cfg(not(windows))]
     None
+}
+/// 항목이 폴더면 그 경로, 폴더를 가리키는 바로가기면 가리키는 폴더, 아니면 None
+fn folder_of(p: &Path) -> Option<PathBuf> {
+    if p.is_dir() { Some(p.to_path_buf()) } else { link_dir(p) }
 }
 /// 파일·폴더를 연결된 프로그램으로 엶
 fn open_file(p: impl AsRef<Path>) {
@@ -733,7 +767,7 @@ fn layout_dir() -> PathBuf {
     data_dir().join("layouts")
 }
 fn out_dir() -> PathBuf {
-    let d = home().join("Documents");
+    let d = user_dir(1);
     if d.is_dir() { d.join("N-dir") } else { data_dir().join("out") }
 }
 
@@ -776,9 +810,8 @@ fn data_dir() -> PathBuf {
 }
 fn start_dirs() -> Vec<PathBuf> {
     let h = home();
-    ["Desktop", "Documents", "Downloads"]
-        .iter()
-        .map(|d| h.join(d))
+    (0..3u8)
+        .map(user_dir)
         .map(|p| if p.is_dir() { p } else { h.clone() })
         .chain(std::iter::once(PathBuf::from(fsx::PC)))
         .collect()

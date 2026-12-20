@@ -129,12 +129,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                     }
                 }
                 ui.separator();
-                let hm = home();
-                for (label, d) in [
-                    ("바탕화면", hm.join("Desktop")),
-                    ("문서", hm.join("Documents")),
-                    ("다운로드", hm.join("Downloads")),
-                ] {
+                for (label, d) in [("바탕화면", user_dir(0)), ("문서", user_dir(1)), ("다운로드", user_dir(2))] {
                     if menu_item(ui, label, "") {
                         acts.push(Act::Nav(pid, d));
                     }
