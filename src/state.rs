@@ -31,7 +31,7 @@ impl App {
             alt_menu: None,
             icons: Icons::default(),
             favorites: vec![],
-            show_tree: false,
+            show_tree: true, // 처음 쓰는 사람에게는 폴더 트리를 켠 채로 (끄기: F9)
             tree_w: 220.0,
             tree_open: BTreeSet::new(),
             tree_kids: HashMap::new(),
@@ -66,6 +66,8 @@ impl App {
             pv_rx,
             layouts: vec![],
             name_input: None,
+            shortcut_input: None,
+            fav_edit: None,
             batch: None,
             keep_dirs: false,
             hide_temp: false,
@@ -112,6 +114,21 @@ impl App {
             a.preset(k);
             a.undo.clear();
         } // '항상 이 배치로 시작'
+        // 실행할 때 넘겨받은 것: 상태 파일(*.ndir)이면 그 상태로 시작, 폴더면 그 폴더를 새 탭으로 (바탕 화면의 상태 바로가기가 이렇게 엶)
+        for arg in std::env::args_os().skip(1).map(PathBuf::from) {
+            if arg.extension().is_some_and(|e| e.eq_ignore_ascii_case("ndir")) && arg.is_file() {
+                a.load_layout_file(&arg);
+                a.undo.clear();
+            } else if arg.is_dir() {
+                a.next_tab += 1;
+                let id = a.next_tab;
+                let act = a.active;
+                if let Some(pp) = a.panes.get_mut(&act) {
+                    pp.tabs.push(Tab::new(id, arg, Sort::default()));
+                    pp.cur = pp.tabs.len() - 1;
+                }
+            }
+        }
         if let Ok(sc) = std::env::var("NDIR_SCRIPT") {
             a.script = sc
                 .split('|')
@@ -296,6 +313,24 @@ impl App {
             .unwrap_or_default();
         v.sort_by(|a, b| fsx::natural(&a.to_string_lossy(), &b.to_string_lossy()));
         self.layouts = v;
+    }
+    /// 지금 배치와 열린 탭을 상태 파일(*.ndir)로 저장하고 그 파일을 돌려줌. 같은 이름이 있으면 덮어쓰지 않고 번호를 붙임
+    pub(crate) fn write_layout(&self, name: &str) -> Option<PathBuf> {
+        let mut s = self.snapshot();
+        s.favorites.clear();
+        s.ext_colors = None;
+        s.zoom = None;
+        s.use_colors = None;
+        let d = layout_dir();
+        std::fs::create_dir_all(&d).ok()?;
+        let f = d.join(format!("{name}.ndir"));
+        let f = if f.exists() {
+            ops::free_name(&d, &format!("{name}.ndir"), "")
+        } else {
+            f
+        };
+        std::fs::write(&f, serde_json::to_string_pretty(&s).ok()?).ok()?;
+        Some(f)
     }
     pub(crate) fn load_layout_file(&mut self, p: &Path) {
         match std::fs::read_to_string(p)

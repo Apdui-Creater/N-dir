@@ -842,10 +842,27 @@ impl App {
                 if let Some(_p) = t.filter(|d| d != Path::new(fsx::PC)) {
                     #[cfg(windows)]
                     win::properties(&_p);
-                    #[cfg(not(windows))]
+                    // Mac: Finder 의 "정보 가져오기" 창
+                    #[cfg(target_os = "macos")]
+                    {
+                        let esc = _p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+                        let _ = std::process::Command::new("osascript")
+                            .args([
+                                "-e",
+                                "tell application \"Finder\"",
+                                "-e",
+                                &format!("open information window of (POSIX file \"{esc}\" as alias)"),
+                                "-e",
+                                "activate",
+                                "-e",
+                                "end tell",
+                            ])
+                            .spawn();
+                    }
+                    #[cfg(not(any(windows, target_os = "macos")))]
                     {
                         self.notice = Some(Notice {
-                            text: "속성 창은 Windows 에서만 됩니다".into(),
+                            text: "속성 창은 Windows 와 Mac 에서만 됩니다".into(),
                             bad: false,
                             retry: None,
                         });
@@ -923,6 +940,68 @@ impl App {
             Act::FavDel(i) => {
                 if i < self.favorites.len() {
                     self.favorites.remove(i);
+                }
+            }
+            Act::FavOrganize => {
+                self.fav_edit = Some(FavEdit {
+                    list: self.favorites.clone(),
+                    sel: None,
+                });
+            }
+            Act::FavSet(list) => {
+                self.favorites = list;
+                self.fav_edit = None;
+            }
+            Act::MoveTab(p, from, to) => {
+                if let Some(pp) = self.panes.get_mut(&p) {
+                    if from < pp.tabs.len() && to < pp.tabs.len() && from != to {
+                        pp.tabs.swap(from, to);
+                        if pp.cur == from {
+                            pp.cur = to;
+                        } else if pp.cur == to {
+                            pp.cur = from;
+                        }
+                    }
+                }
+            }
+            Act::ShortcutAsk => {
+                self.shortcut_input = Some(String::new());
+            }
+            Act::ShortcutMake(name) => {
+                let name: String = name.trim().chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
+                if !name.is_empty() {
+                    let made = self.write_layout(&name);
+                    self.scan_layouts();
+                    let text = match made {
+                        None => Err("상태를 저장하지 못했습니다".to_string()),
+                        Some(_f) => {
+                            #[cfg(windows)]
+                            {
+                                let e = setup::state_shortcut(&name, &_f);
+                                if e.is_empty() {
+                                    Ok(())
+                                } else {
+                                    Err(format!("바로가기를 만들지 못했습니다: {e}"))
+                                }
+                            }
+                            #[cfg(not(windows))]
+                            Err("바탕 화면 바로가기는 Windows 에서만 만들 수 있습니다 (상태는 저장했습니다)".to_string())
+                        }
+                    };
+                    self.notice = Some(match text {
+                        Ok(()) => Notice {
+                            text: format!(
+                                "바탕 화면에 \"N-dir - {name}\" 바로가기를 만들었습니다. 이 바로가기로 열면 지금의 창 배치와 폴더로 시작합니다"
+                            ),
+                            bad: false,
+                            retry: None,
+                        },
+                        Err(e) => Notice {
+                            text: e,
+                            bad: true,
+                            retry: None,
+                        },
+                    });
                 }
             }
             Act::ToggleHidden => {

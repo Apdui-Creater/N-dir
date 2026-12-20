@@ -269,6 +269,40 @@ fn make_shortcuts(places: &[&str]) -> String {
     }
 }
 
+/// 바탕 화면에 "N-dir - 이름" 바로가기를 만든다. 이 바로가기는 상태 파일을 넘겨 N-dir 를 열어 그 배치로 시작하게 한다. 돌려주는 값: 빈 글자 = 성공
+#[cfg(windows)]
+pub fn state_shortcut(name: &str, file: &std::path::Path) -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return "실행 파일 위치를 알 수 없음".into();
+    };
+    let q = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    let (exe_s, dir_s) = (
+        exe.to_string_lossy().into_owned(),
+        exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+    );
+    // 바탕 화면 위치는 Windows 에 물어봄 (OneDrive 로 옮겨진 경우 포함)
+    let cmd = format!(
+        "$d = [Environment]::GetFolderPath('Desktop'); $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d {})); $s.TargetPath = {}; $s.Arguments = {}; $s.WorkingDirectory = {}; $s.IconLocation = {}; $s.Description = 'N-dir 파일 탐색기 (저장한 상태로 열기)'; $s.Save()",
+        q(&format!("N-dir - {name}.lnk")),
+        q(&exe_s),
+        q(&format!("\"{}\"", file.to_string_lossy())),
+        q(&dir_s),
+        q(&format!("{exe_s},0"))
+    );
+    match hidden("powershell").args(["-NoProfile", "-Command", &cmd]).output() {
+        Ok(o) if o.status.success() => String::new(),
+        Ok(o) => {
+            let t = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if t.is_empty() {
+                "바로가기 만들기 실패".into()
+            } else {
+                t
+            }
+        }
+        Err(e) => e.to_string(),
+    }
+}
+
 struct Finish {
     pick: std::sync::Arc<std::sync::Mutex<(bool, bool, bool)>>,
 }

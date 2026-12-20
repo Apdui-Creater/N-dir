@@ -243,28 +243,31 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     } else {
         cap
     };
-    let mut x = tabs.min.x;
-    for i in 0..pane.tabs.len() {
-        let cur = i == pane.cur;
-        let show_x = !tight || cur;
-        let w = match (cap2, tight) {
+    let ws: Vec<f32> = (0..pane.tabs.len())
+        .map(|i| match (cap2, tight) {
             (None, _) => nat[i],
             (Some(c), false) => nat[i].min(c),
             (Some(c), true) => {
-                if cur {
+                if i == pane.cur {
                     nat[i].min(c + xw)
                 } else {
                     (nat[i] - xw).min(c)
                 }
             }
-        };
+        })
+        .collect();
+    let mut x = tabs.min.x;
+    for i in 0..pane.tabs.len() {
+        let cur = i == pane.cur;
+        let show_x = !tight || cur;
+        let w = ws[i];
         let r = Rect::from_min_size(Pos2::new(x, tabs.min.y), vec2(w, tabs.height()));
         x += w;
         if r.min.x > tabs.max.x - 28.0 {
             break;
         }
         let resp = ui
-            .interact(r, ui.scope_id().with((pid, "tab", pane.tabs[i].id)), Sense::click())
+            .interact(r, ui.scope_id().with((pid, "tab", pane.tabs[i].id)), Sense::click_and_drag())
             .on_hover_text(pane.tabs[i].path.to_string_lossy());
         p.rect_filled(
             r.shrink2(vec2(0.5, 0.0)),
@@ -328,6 +331,19 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
             if resp.middle_clicked() {
                 acts.push(Act::CloseTab(pid, i));
+            }
+            // 탭을 끌어서 순서 바꾸기: 옆 탭 자리로 넘어가면 그 탭과 자리를 바꿈 (바꾼 뒤의 제자리 안에 들어왔을 때만 — 폭이 달라도 왔다 갔다 하지 않게)
+            if resp.drag_started() {
+                acts.push(Act::SelTab(pid, i));
+            }
+            if resp.dragged() {
+                if let Some(px) = ui.input(|k| k.pointer.latest_pos()).map(|q| q.x) {
+                    if i > 0 && px < r.min.x && px < r.min.x - ws[i - 1] + w {
+                        acts.push(Act::MoveTab(pid, i, i - 1));
+                    } else if i + 1 < ws.len() && px > r.max.x && px > r.min.x + ws[i + 1] {
+                        acts.push(Act::MoveTab(pid, i, i + 1));
+                    }
+                }
             }
         }
         resp.context_menu(|ui| {

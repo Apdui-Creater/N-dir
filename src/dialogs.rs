@@ -188,6 +188,131 @@ impl App {
                 self.name_input = None;
             }
         }
+        if let Some(name) = &mut self.shortcut_input {
+            let (mut open, mut go) = (true, false);
+            subwin(
+                ctx,
+                "ndir-shortcutname",
+                "바탕 화면에 상태 바로가기 만들기",
+                [440.0, 130.0],
+                &mut open,
+                |ui| {
+                    ui.label("바로가기 이름 (바탕 화면에 \"N-dir - 이름\" 으로 만들어집니다).");
+                    ui.label("이 바로가기로 열면 지금의 창 배치와 폴더로 시작합니다.");
+                    let r = ui.add(
+                        egui::TextEdit::singleline(name)
+                            .hint_text("예: 딜 검토용")
+                            .desired_width(260.0),
+                    );
+                    r.request_focus();
+                    if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || ui.button("만들기").clicked() {
+                        go = true;
+                    }
+                },
+            );
+            if go {
+                acts.push(Act::ShortcutMake(name.clone()));
+                self.shortcut_input = None;
+            } else if !open {
+                self.shortcut_input = None;
+            }
+        }
+        if let Some(fe) = &mut self.fav_edit {
+            let (mut open, mut ok, mut cancel) = (true, false, false);
+            subwin(ctx, "ndir-favs", "즐겨찾기 구성", [620.0, 400.0], &mut open, |ui| {
+                ui.label("끌어서 순서를 바꿉니다. 빼려면 고른 뒤 [빼기] (폴더 자체는 지워지지 않음)");
+                let row_h = 24.0;
+                let list_h = (ui.available_height() - 44.0).max(60.0);
+                egui::ScrollArea::vertical()
+                    .max_height(list_h)
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        let mut swap = None;
+                        let n = fe.list.len();
+                        for i in 0..n {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::hover());
+                            // 항목(경로)마다 고정된 이름표: 순서가 바뀌어도 끌고 있는 항목을 계속 따라감
+                            let resp = ui.interact(rect, ui.id().with(("fav", &fe.list[i])), egui::Sense::click_and_drag());
+                            if resp.clicked() || resp.drag_started() {
+                                fe.sel = Some(i);
+                            }
+                            let picked = fe.sel == Some(i);
+                            if picked || resp.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    2.0,
+                                    if picked {
+                                        egui::Color32::from_rgb(204, 228, 247)
+                                    } else {
+                                        egui::Color32::from_rgb(238, 238, 238)
+                                    },
+                                );
+                            }
+                            ui.painter().with_clip_rect(rect).text(
+                                egui::Pos2::new(rect.min.x + 8.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                fe.list[i].to_string_lossy(),
+                                egui::FontId::proportional(FONT),
+                                egui::Color32::from_rgb(30, 30, 30),
+                            );
+                            if resp.dragged() {
+                                if let Some(y) = ui.input(|k| k.pointer.latest_pos()).map(|p| p.y) {
+                                    if y < rect.min.y && i > 0 {
+                                        swap = Some((i, i - 1));
+                                    } else if y > rect.max.y && i + 1 < n {
+                                        swap = Some((i, i + 1));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((a, b)) = swap {
+                            fe.list.swap(a, b);
+                            fe.sel = Some(b);
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let sel = fe.sel.filter(|&i| i < fe.list.len());
+                    if ui.add_enabled(sel.is_some(), egui::Button::new("빼기")).clicked() {
+                        if let Some(i) = sel {
+                            fe.list.remove(i);
+                            fe.sel = None;
+                        }
+                    }
+                    if ui
+                        .add_enabled(sel.is_some_and(|i| i > 0), egui::Button::new("▲ 위로"))
+                        .clicked()
+                    {
+                        if let Some(i) = sel {
+                            fe.list.swap(i, i - 1);
+                            fe.sel = Some(i - 1);
+                        }
+                    }
+                    if ui
+                        .add_enabled(sel.is_some_and(|i| i + 1 < fe.list.len()), egui::Button::new("▼ 아래로"))
+                        .clicked()
+                    {
+                        if let Some(i) = sel {
+                            fe.list.swap(i, i + 1);
+                            fe.sel = Some(i + 1);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("취소").clicked() {
+                            cancel = true;
+                        }
+                        if ui.button("확인").clicked() {
+                            ok = true;
+                        }
+                    });
+                });
+            });
+            if ok {
+                acts.push(Act::FavSet(fe.list.clone()));
+            } else if cancel || !open {
+                self.fav_edit = None;
+            }
+        }
         if let Some(b) = &mut self.batch {
             let (mut open, mut go) = (true, false);
             subwin(ctx, "ndir-batch", "이름 일괄 바꾸기", [620.0, 480.0], &mut open, |ui| {

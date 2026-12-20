@@ -88,6 +88,9 @@ impl eframe::App for App {
                         if mi(ui, "현재 상태 저장… (*.ndir)", "") {
                             acts.push(Act::LayoutAsk);
                         }
+                        if cfg!(windows) && mi(ui, "바탕 화면에 현재 상태 바로가기 만들기…", "") {
+                            acts.push(Act::ShortcutAsk);
+                        }
                         ui.separator();
                         if cfg!(windows) {
                             if mi(ui, "명령 프롬프트 (지금 폴더에서)", "") {
@@ -288,6 +291,9 @@ impl eframe::App for App {
                                     }
                                 }
                             });
+                            if mi(ui, "즐겨찾기 구성… (순서 바꾸기)", "") {
+                                acts.push(Act::FavOrganize);
+                            }
                         });
                         ui.separator();
                         for f in &self.favorites {
@@ -1059,6 +1065,7 @@ impl eframe::App for App {
                     "tree" => self.apply(&ctx, Act::ToggleTree),
                     "treeopen" => self.apply(&ctx, Act::TreeToggle(home().join(arg))),
                     "fav" => self.apply(&ctx, Act::FavAdd),
+                    "favorg" => self.apply(&ctx, Act::FavOrganize),
                     "sizes" => self.apply(&ctx, Act::FolderSizes),
                     "help" => self.apply(&ctx, Act::Help),
                     "find" => {

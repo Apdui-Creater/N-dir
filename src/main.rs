@@ -337,6 +337,11 @@ enum Act {
     NextPane(i32),
     FavAdd,
     FavDel(usize),
+    FavOrganize,
+    FavSet(Vec<PathBuf>),
+    MoveTab(PaneId, usize, usize),
+    ShortcutAsk,
+    ShortcutMake(String),
     ToggleHidden,
     ToggleTree,
     FolderSizes,
@@ -477,15 +482,17 @@ struct App {
     pv: Option<Preview>,
     pv_tx: Sender<(PathBuf, Result<Loaded, String>)>,
     pv_rx: Receiver<(PathBuf, Result<Loaded, String>)>,
-    layouts: Vec<PathBuf>,       // 저장해 둔 배치 파일들
-    name_input: Option<String>,  // 배치 이름 입력 창
-    batch: Option<Batch>,        // 이름 일괄 바꾸기 창
-    keep_dirs: bool,             // 필터를 걸어도 폴더는 보이기
-    hide_temp: bool,             // 임시 파일 숨기기
-    filters: Vec<String>,        // 저장해 둔 필터
-    sync: bool,                  // 창 연동 이동
-    purge: Option<Vec<PathBuf>>, // 완전 삭제 확인 창
-    show_cols: [bool; 3],        // 수정한 날짜, 종류, 크기 열을 보일지
+    layouts: Vec<PathBuf>,          // 저장해 둔 배치 파일들
+    name_input: Option<String>,     // 배치 이름 입력 창
+    shortcut_input: Option<String>, // 바탕 화면 상태 바로가기 이름 입력 창
+    fav_edit: Option<FavEdit>,      // 즐겨찾기 구성 창
+    batch: Option<Batch>,           // 이름 일괄 바꾸기 창
+    keep_dirs: bool,                // 필터를 걸어도 폴더는 보이기
+    hide_temp: bool,                // 임시 파일 숨기기
+    filters: Vec<String>,           // 저장해 둔 필터
+    sync: bool,                     // 창 연동 이동
+    purge: Option<Vec<PathBuf>>,    // 완전 삭제 확인 창
+    show_cols: [bool; 3],           // 수정한 날짜, 종류, 크기 열을 보일지
     statusbar: bool,
     ontop: bool,
     start: i8, // 시작할 때 배치: -1 = 마지막 상태 그대로, 0~5 = 항상 그 배치
@@ -769,6 +776,12 @@ fn layout_dir() -> PathBuf {
 fn out_dir() -> PathBuf {
     let d = user_dir(1);
     if d.is_dir() { d.join("N-dir") } else { data_dir().join("out") }
+}
+
+/// 즐겨찾기 구성 창에서 고치는 중인 목록 (확인을 눌러야 반영)
+struct FavEdit {
+    list: Vec<PathBuf>,
+    sel: Option<usize>,
 }
 
 struct Find {
