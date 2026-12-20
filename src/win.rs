@@ -1089,21 +1089,39 @@ fn unblock_image(p: &Path) {
 /// 바로가기(.lnk)가 가리키는 곳. 읽지 못하면 None. 대상을 찾아다니지 않고(Resolve 안 함) 적혀 있는 경로만 읽으므로 창이 뜨거나 오래 걸리지 않는다
 pub fn link_target(p: &Path) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, STGM,
+    };
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows::core::{Interface, PCWSTR};
     let file = wide(p.as_os_str());
     unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        let pf: IPersistFile = link.cast().ok()?;
-        pf.Load(PCWSTR(file.as_ptr()), STGM(0)).ok()?;
-        let mut buf = [0u16; 1024];
-        link.GetPath(&mut buf, null_mut(), 0).ok()?;
-        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        if n == 0 {
-            return None;
+        // 이 스레드에서 셸을 쓰기 위한 준비. 화면 스레드는 이미 준비돼 있지만(끌어다 놓기 때문에) 그것에 기대지 않는다.
+        // 이미 다른 방식으로 준비돼 있으면 실패로 돌아오는데, 그때는 그 상태 그대로 쓰면 되고 짝 맞춰 정리하지도 않는다
+        let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let target = (|| {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let pf: IPersistFile = link.cast().ok()?;
+            pf.Load(PCWSTR(file.as_ptr()), STGM(0)).ok()?;
+            let mut buf = vec![0u16; 32768]; // Windows 경로의 최대 길이
+            link.GetPath(&mut buf, null_mut(), 0).ok()?;
+            let n = buf.iter().position(|&c| c == 0)?; // 끝 표시가 없으면 잘린 것 — 쓰지 않음
+            if n == 0 {
+                return None;
+            }
+            Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+        })();
+        if co.is_ok() {
+            CoUninitialize();
         }
-        Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+        // 상대 경로로 적힌 바로가기는 바로가기 파일이 있는 폴더를 기준으로
+        target.map(|t| {
+            if t.is_relative() {
+                p.parent().map_or(t.clone(), |d| d.join(&t))
+            } else {
+                t
+            }
+        })
     }
 }
 
