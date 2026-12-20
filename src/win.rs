@@ -1089,10 +1089,11 @@ fn unblock_image(p: &Path) {
 /// 바로가기(.lnk)가 가리키는 곳. 읽지 못하면 None. 대상을 찾아다니지 않고(Resolve 안 함) 적혀 있는 경로만 읽으므로 창이 뜨거나 오래 걸리지 않는다
 pub fn link_target(p: &Path) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, STGM,
     };
-    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::Win32::UI::Shell::{IShellItem, IShellLinkW, SHCreateItemFromIDList, SIGDN_FILESYSPATH, ShellLink};
     use windows::core::{Interface, PCWSTR};
     let file = wide(p.as_os_str());
     unsafe {
@@ -1103,7 +1104,23 @@ pub fn link_target(p: &Path) -> Option<PathBuf> {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
             let pf: IPersistFile = link.cast().ok()?;
             pf.Load(PCWSTR(file.as_ptr()), STGM(0)).ok()?;
-            let mut buf = vec![0u16; 32768]; // Windows 경로의 최대 길이
+            // 먼저 위치 정보(IDLIST)로 읽는다 — GetPath 는 260자까지만 돌려주므로 긴 경로의 대상을 놓친다
+            if let Ok(pidl) = link.GetIDList() {
+                if !pidl.is_null() {
+                    let item: windows::core::Result<IShellItem> = SHCreateItemFromIDList(pidl);
+                    let name = item.and_then(|it| it.GetDisplayName(SIGDN_FILESYSPATH));
+                    CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+                    if let Ok(name) = name {
+                        let path = PathBuf::from(std::ffi::OsString::from_wide(name.as_wide()));
+                        CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
+                        if !path.as_os_str().is_empty() {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+            // 위치 정보가 없거나 파일 경로가 아닌 바로가기는 적혀 있는 경로로
+            let mut buf = vec![0u16; 32768];
             link.GetPath(&mut buf, null_mut(), 0).ok()?;
             let n = buf.iter().position(|&c| c == 0)?; // 끝 표시가 없으면 잘린 것 — 쓰지 않음
             if n == 0 {
