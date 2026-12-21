@@ -1080,7 +1080,6 @@ impl eframe::App for App {
                         if let Some(f) = &mut self.find {
                             f.query = arg.to_string();
                             f.here = false;
-                            f.again = true;
                         }
                     }
                     "reveal" => self.apply(&ctx, Act::Reveal(home().join(arg))),

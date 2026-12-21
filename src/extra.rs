@@ -8,6 +8,8 @@ pub enum FindMsg {
     /// 찾은 파일과 수정 시각(1970년부터의 초)
     Hits(Vec<(PathBuf, i64)>),
     Skip(PathBuf),
+    /// 맞는 파일의 전체 수 (색인에서 찾았을 때)
+    Total(usize),
     Done,
 }
 

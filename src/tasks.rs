@@ -326,6 +326,19 @@ impl App {
         }
     }
 
+    /// 파일 색인을 뒤에서 만든다. fresh_only 면 저장해 둔 것은 건너뛰고 새로 훑기만 한다. 이미 만드는 중이면 아무 일도 하지 않음
+    pub(crate) fn index_start(&mut self, fresh_only: bool, wake: impl Fn() + Send + 'static) {
+        index::spawn_build(
+            local_drives,
+            data_dir().join("index.bin"),
+            fresh_only,
+            self.index_count.clone(),
+            self.index_busy.clone(),
+            self.index_tx.clone(),
+            wake,
+        );
+    }
+
     pub(crate) fn tree_load(&mut self, ctx: &egui::Context, p: PathBuf) {
         if self.tree_kids.contains_key(&p) || !self.tree_wait.insert(p.clone()) {
             return;
@@ -405,6 +418,9 @@ impl App {
                 }
             });
         }
+        while let Ok(ix) = self.index_rx.try_recv() {
+            self.index = Some(ix);
+        }
         if let Some(f) = &mut self.find {
             if let Some(rx) = &f.rx {
                 let mut got = false;
@@ -418,6 +434,10 @@ impl App {
                             if f.skipped.len() < 300 {
                                 f.skipped.push(p)
                             }
+                        }
+                        extra::FindMsg::Total(n) => {
+                            f.total = n;
+                            f.limit = n > f.limit_n;
                         }
                         extra::FindMsg::Done => f.running = false,
                     }
@@ -433,4 +453,21 @@ impl App {
             }
         }
     }
+}
+
+/// 찾기·색인의 대상이 되는 드라이브: 이 PC 에 달린 로컬 드라이브. 네트워크 드라이브(꺼져 있으면 오래 멈춤)와
+/// Google Drive(파일이 클라우드에 있어 훑기가 느림)는 뺀다
+pub(crate) fn local_drives() -> Vec<PathBuf> {
+    fsx::scan(Path::new(fsx::PC))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.path)
+        .filter(|_p| {
+            #[cfg(windows)]
+            if win::is_remote(_p) || win::volume_label(_p).to_lowercase().contains("google drive") {
+                return false;
+            }
+            true
+        })
+        .collect()
 }

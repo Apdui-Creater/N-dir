@@ -975,6 +975,10 @@ impl App {
                     self.favorites.remove(i);
                 }
             }
+            Act::IndexRebuild => {
+                let c = ctx.clone();
+                self.index_start(true, move || c.request_repaint());
+            }
             Act::TreeRefresh => {
                 // 읽어 둔 것을 버리면, 트리를 그릴 때 펼쳐져 있는 폴더부터 다시 읽는다
                 self.tree_kids.clear();
@@ -1152,6 +1156,11 @@ impl App {
                     Act::FindIn(p) => (p, true),
                     _ => (self.cur_dir(self.active).unwrap_or_else(home), false),
                 };
+                // 색인이 없거나 5분 넘게 묵었으면 뒤에서 다시 만든다 (쓰던 색인은 새것이 올 때까지 그대로 씀)
+                if self.index.as_ref().is_none_or(|ix| index::now() - ix.built > 300) {
+                    let c = ctx.clone();
+                    self.index_start(self.index.is_some(), move || c.request_repaint());
+                }
                 match &mut self.find {
                     Some(f) => {
                         f.open = true;
@@ -1169,6 +1178,9 @@ impl App {
                             root,
                             here,
                             scope: String::new(),
+                            last_key: Default::default(),
+                            typed: None,
+                            total: 0,
                             results: vec![],
                             skipped: vec![],
                             running: false,

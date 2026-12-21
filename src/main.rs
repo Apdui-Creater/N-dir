@@ -4,6 +4,7 @@ mod dialogs;
 mod extra;
 mod frame;
 mod fsx;
+mod index;
 mod keys;
 mod layout;
 mod ops;
@@ -341,6 +342,7 @@ enum Act {
     FavOrganize,
     TreeRefresh,
     FindIn(PathBuf),
+    IndexRebuild,
     FavSet(Vec<PathBuf>),
     MoveTab(PaneId, usize, usize),
     ShortcutAsk,
@@ -477,6 +479,11 @@ struct App {
     tree_tx: Sender<(PathBuf, Vec<(String, PathBuf)>)>,
     tree_rx: Receiver<(PathBuf, Vec<(String, PathBuf)>)>,
     find: Option<Find>,
+    index: Option<Arc<index::Index>>, // 파일 색인 (만들어지기 전에는 None)
+    index_tx: Sender<Arc<index::Index>>,
+    index_rx: Receiver<Arc<index::Index>>,
+    index_count: Arc<std::sync::atomic::AtomicUsize>, // 색인을 만드는 동안 지금까지 찾은 파일 수
+    index_busy: Arc<AtomicBool>,                      // 색인을 만드는 중
     size_tx: Sender<(u64, PathBuf, u64, usize)>,
     size_rx: Receiver<(u64, PathBuf, u64, usize)>,
     size_cancel: Arc<AtomicBool>,
@@ -795,9 +802,12 @@ struct Find {
     again: bool,
     query: String,
     root: PathBuf,
-    here: bool,                   // 참 = 지금 폴더(root) 아래에서만, 거짓 = 디스크 전체
-    scope: String,                // 디스크 전체를 찾을 때 실제로 찾는 드라이브들 (화면 표시용)
-    results: Vec<(PathBuf, i64)>, // 찾은 파일과 수정 시각. 최신순, 많으면 최신 limit_n 개만 남김
+    here: bool,                        // 참 = 지금 폴더(root) 아래에서만, 거짓 = 디스크 전체
+    scope: String,                     // 디스크 전체를 찾을 때 실제로 찾는 드라이브들 (화면 표시용)
+    last_key: (String, bool, PathBuf), // 마지막으로 본 (검색어, 지금 폴더에서만, 찾는 곳) — 바뀌면 색인에서 다시 찾는다
+    typed: Option<std::time::Instant>, // 검색어가 바뀐 시각 (잠깐 기다렸다가 찾기 시작)
+    total: usize,                      // 맞는 파일의 전체 수 (색인에서 찾았을 때만 앎, 모르면 0)
+    results: Vec<(PathBuf, i64)>,      // 찾은 파일과 수정 시각. 최신순, 많으면 최신 limit_n 개만 남김
     skipped: Vec<PathBuf>,
     running: bool,
     limit: bool,

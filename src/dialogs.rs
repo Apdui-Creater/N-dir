@@ -482,6 +482,10 @@ impl App {
                 self.color_edit = None;
             }
         }
+        // 색인의 상태 (찾기 창에 보여 주고, 쓸 수 있으면 글자를 칠 때마다 색인에서 찾는다)
+        let ix = self.index.clone();
+        let ix_busy = self.index_busy.load(Ordering::Relaxed);
+        let ix_count = self.index_count.load(Ordering::Relaxed);
         let Some(f) = &mut self.find else { return };
         if !f.open {
             return;
@@ -546,11 +550,53 @@ impl App {
                                 .color(Color32::GRAY),
                             );
                         });
-                        let mut status = format!("파일 {}개 (최신순)", f.results.len());
+                        // 색인 상태 한 줄
+                        ui.horizontal(|ui| {
+                            let (text, tip) = match &ix {
+                                Some(ix) => {
+                                    let age = (index::now() - ix.built).max(0);
+                                    let age = if age < 90 {
+                                        "방금".to_string()
+                                    } else if age < 5400 {
+                                        format!("{}분 전", age / 60)
+                                    } else {
+                                        format!("{}시간 전", age / 3600)
+                                    };
+                                    (
+                                        format!(
+                                            "색인: 파일 {}개 · {age} 기준{}",
+                                            ix.files(),
+                                            if ix_busy { format!(" · 새로 만드는 중… {ix_count}개") } else { String::new() }
+                                        ),
+                                        "색인이 준비되어 있어 글자를 치는 대로 바로 찾습니다.\n초성(ㅌㅅㅂㄱㅅ)과 한영 오타(xntla)도 알아봅니다.",
+                                    )
+                                }
+                                None if ix_busy => (
+                                    format!("색인 만드는 중… {ix_count}개 — 끝나면 글자를 치는 대로 바로 찾습니다"),
+                                    "그 전에는 [찾기]를 누르면 디스크를 직접 훑어 찾습니다 (시간이 걸립니다).",
+                                ),
+                                None => ("색인 없음".to_string(), "[색인 새로 만들기]를 누르면 만듭니다."),
+                            };
+                            ui.label(egui::RichText::new(text).size(11.0).color(Color32::from_rgb(0, 110, 70)))
+                                .on_hover_text(tip);
+                            if !ix_busy
+                                && ui
+                                    .small_button("색인 새로 만들기")
+                                    .on_hover_text("디스크를 다시 훑어 색인을 새로 만듭니다 (새로 생기거나 지워진 파일 반영)")
+                                    .clicked()
+                            {
+                                acts.push(Act::IndexRebuild);
+                            }
+                        });
+                        let mut status = if f.limit && f.total > 0 {
+                            format!("파일 {}개 중 최신 {}개", f.total, f.results.len())
+                        } else {
+                            format!("파일 {}개 (최신순)", f.results.len())
+                        };
                         if f.running {
                             status += " · 찾는 중…";
                         }
-                        if f.limit {
+                        if f.limit && f.total == 0 {
                             status += &format!(" · 더 많이 찾았지만 최신 {}개만 보여 줍니다", f.limit_n);
                         }
                         ui.horizontal(|ui| {
@@ -687,44 +733,87 @@ impl App {
         if std::mem::take(&mut f.again) {
             start = true;
         }
-        if start && !f.query.trim().is_empty() {
+        // 색인을 쓸 수 있는가: 디스크 전체를 찾거나, 찾는 폴더가 색인에 든 드라이브 안일 때
+        let usable = ix.filter(|ix| !f.here || ix.covers(&f.root));
+        // 검색어(또는 찾는 곳)가 바뀌면 잠깐 기다렸다가 색인에서 찾는다 — [찾기]를 누르지 않아도 됨
+        let key = (f.query.clone(), f.here, f.root.clone());
+        if key != f.last_key {
+            f.last_key = key;
+            f.typed = Some(std::time::Instant::now());
+        }
+        let mut auto = false;
+        if let Some(t) = f.typed {
+            const WAIT: f32 = 0.09;
+            if usable.is_none() {
+                f.typed = None;
+            } else if t.elapsed().as_secs_f32() >= WAIT {
+                f.typed = None;
+                auto = true;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f32(WAIT));
+            }
+        }
+        // 색인을 만드는 중이면 진행 숫자가 보이게 가끔 다시 그림
+        if ix_busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(400));
+        }
+        if (start || auto) && f.query.trim().is_empty() {
+            f.cancel.store(true, Ordering::Relaxed);
+            f.results.clear();
+            f.skipped.clear();
+            (f.limit, f.total, f.running) = (false, 0, false);
+        } else if (start || auto) && usable.is_some() || start {
             f.cancel.store(true, Ordering::Relaxed);
             f.cancel = Arc::new(AtomicBool::new(false));
             f.results.clear();
             f.skipped.clear();
-            f.limit = false;
-            f.running = true;
+            (f.limit, f.total, f.running) = (false, 0, true);
             let (tx, rx) = channel();
             f.rx = Some(rx);
-            // 찾는 곳: 지금 폴더, 또는 로컬 드라이브 전부 (네트워크 드라이브는 뺌 — 꺼져 있으면 오래 멈춘다)
-            let roots: Vec<PathBuf> = if f.here {
-                vec![f.root.clone()]
-            } else {
-                fsx::scan(Path::new(fsx::PC))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|e| e.path)
-                    .filter(|_p| {
-                        // 네트워크 드라이브(꺼져 있으면 오래 멈춤)와 Google Drive(파일이 클라우드에 있어 훑기가 느림)는 뺀다
-                        #[cfg(windows)]
-                        if win::is_remote(_p) || win::volume_label(_p).to_lowercase().contains("google drive") {
-                            return false;
+            let (q, cancel, c2, lim) = (f.query.clone(), f.cancel.clone(), ctx.clone(), f.limit_n);
+            match usable {
+                // 색인에서: 바로 끝난다
+                Some(ix) => {
+                    f.scope = if f.here {
+                        String::new()
+                    } else {
+                        ix.roots
+                            .iter()
+                            .map(|r| r.to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    };
+                    let scope = f.here.then(|| f.root.clone());
+                    std::thread::spawn(move || {
+                        let (hits, total) = ix.search(&q, scope.as_deref(), lim, &cancel);
+                        if !cancel.load(Ordering::Relaxed) {
+                            let _ = tx.send(extra::FindMsg::Hits(hits));
+                            let _ = tx.send(extra::FindMsg::Total(total));
                         }
-                        true
-                    })
-                    .collect()
-            };
-            f.scope = if f.here {
-                String::new()
-            } else {
-                roots
-                    .iter()
-                    .map(|r| r.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            };
-            let (whole, q, cancel, c2) = (!f.here, f.query.clone(), f.cancel.clone(), ctx.clone());
-            std::thread::spawn(move || extra::find(roots, q, cancel, whole, tx, move || c2.request_repaint()));
+                        let _ = tx.send(extra::FindMsg::Done);
+                        c2.request_repaint();
+                    });
+                }
+                // 색인이 없거나 색인에 없는 곳: 디스크를 직접 훑는다
+                None => {
+                    let roots: Vec<PathBuf> = if f.here {
+                        vec![f.root.clone()]
+                    } else {
+                        crate::tasks::local_drives()
+                    };
+                    f.scope = if f.here {
+                        String::new()
+                    } else {
+                        roots
+                            .iter()
+                            .map(|r| r.to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    };
+                    let whole = !f.here;
+                    std::thread::spawn(move || extra::find(roots, q, cancel, whole, tx, move || c2.request_repaint()));
+                }
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ impl App {
         let (tree_tx, tree_rx) = channel();
         let (size_tx, size_rx) = channel();
         let (pv_tx, pv_rx) = channel();
+        let (index_tx, index_rx) = channel();
         let mut a = App {
             tree: Node::Pane(0),
             panes: HashMap::new(),
@@ -44,6 +45,11 @@ impl App {
             tree_tx,
             tree_rx,
             find: None,
+            index: None,
+            index_tx,
+            index_rx,
+            index_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            index_busy: Arc::new(AtomicBool::new(false)),
             size_tx,
             size_rx,
             size_cancel: Arc::new(AtomicBool::new(false)),
@@ -116,6 +122,10 @@ impl App {
             .filter_map(|(k, v)| Some((k.trim_start_matches('.').to_lowercase(), hex(v)?)))
             .collect();
         a.scan_layouts();
+        // 파일 색인을 뒤에서 준비한다 (저장해 둔 것이 있으면 그것부터, 이어서 새로 훑은 것으로 바꿈). 시험 명령으로 돌릴 때는 하지 않는다
+        if std::env::var_os("NDIR_SCRIPT").is_none() || std::env::var_os("NDIR_INDEX").is_some() {
+            a.index_start(false, || {});
+        }
         if a.start >= 0 {
             let k = a.start as usize;
             a.preset(k);
