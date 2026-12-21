@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>N-dir 파일 탐색기</title>
-<meta name="description" content="N-dir: 탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 무료 파일 탐색기. 글자를 치는 대로 바로 찾는 빠른 검색(초성·한영 오타 인식). Windows·Mac용.">
+<meta name="description" content="N-dir: 탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 무료 파일 탐색기. 글자를 치는 대로 바로 찾는 빠른 검색(초성·한영 오타 인식). 관리자 권한 없이 설치. Windows·Mac용.">
 <link rel="icon" href="favicon.png">
 <style>
   :root { --bg:#0f1c2e; --panel:#17283f; --line:#2a3f5c; --ink:#eaf1f8; --mute:#9fb2c8; --accent:#3ecfb2; --accent-ink:#06261f; --warn:#f2b84b; }
@@ -31,17 +31,18 @@
   .card h3 { margin:0 0 6px; font-size:1.02rem; color:var(--accent); }
   .card p { margin:0; color:var(--mute); font-size:.95rem; }
   .note { background:var(--panel); border-left:4px solid var(--warn); border-radius:8px; padding:14px 18px; margin:12px 0; font-size:.95rem; }
-  .note b { color:var(--warn); display:block; margin-bottom:2px; }
+  .note > b:first-child { color:var(--warn); display:block; margin-bottom:2px; }
   ol, ul { padding-left:1.3em; margin:8px 0; }
   li { margin:4px 0; }
   kbd { background:#0b1524; border:1px solid var(--line); border-radius:5px; padding:1px 6px; font-size:.85em; font-family:inherit; }
   table { width:100%; border-collapse:collapse; font-size:.95rem; }
   td { padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   td:first-child { white-space:nowrap; color:var(--accent); width:1%; padding-right:18px; }
-  .hero { background:linear-gradient(135deg,#17344a,#17283f); border:1px solid var(--accent); border-radius:14px; padding:22px 24px; }
-  .hero h2 { color:var(--accent); margin-bottom:6px; }
-  .hero .lead { margin:0 0 14px; font-size:1.05rem; }
-  .hero .grid .card { background:rgba(15,28,46,.55); }
+  .card.hero { grid-column:1/-1; background:linear-gradient(135deg,#17344a,#17283f); border:1px solid var(--accent); padding:20px 22px; }
+  .card.hero h3 { font-size:1.25rem; }
+  .card.hero .lead { color:var(--ink); margin:4px 0 8px; font-size:1rem; }
+  .card.hero li { color:var(--mute); font-size:.95rem; }
+  .card.hero li b { color:var(--ink); }
   footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--mute); font-size:.88rem; text-align:center; }
 </style>
 </head>
@@ -51,41 +52,38 @@
 <header>
   <img src="ndir.png" alt="N-dir 로고" width="128" height="128">
   <h1>N-dir</h1>
-  <p class="tag">탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 파일 탐색기<br>파일 이름은 글자를 치는 대로 바로 찾습니다</p>
+  <p class="tag">탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 파일 탐색기<br>글자를 치는 대로 바로 찾는 빠른 검색</p>
   <span class="ver" id="ver">최신 버전 확인 중…</span>
 
   <div class="dl">
-    <a class="btn" id="dl-win" href="#">Windows 다운로드<small id="dl-win-sub">설치 파일 (.exe) · Windows 10/11</small></a>
-    <a class="btn" id="dl-mac" href="#">Mac 다운로드<small id="dl-mac-sub">디스크 이미지 (.dmg) · Intel용 (Apple Silicon 은 Rosetta 로 실행)</small></a>
+    <a class="btn" id="dl-win" href="#">Windows 다운로드<small id="dl-win-sub">설치 파일(.exe) · Windows 10/11</small></a>
+    <a class="btn" id="dl-mac" href="#">Mac 다운로드<small id="dl-mac-sub">디스크 이미지(.dmg) · Intel용(Apple Silicon은 Rosetta로 실행)</small></a>
   </div>
-  <p class="sub">무료 · 광고 없음 · 관리자 권한 없이 설치 ·
+  <p class="sub">무료 · 광고 없음 · 관리자 권한 없이 설치·실행 ·
     <a id="dl-zip" href="#">Windows Zip</a> · <span id="dl-intel-wrap" style="display:none"><a id="dl-intel" href="#">Intel Mac용</a> · </span><a id="all" href="#">전체 버전</a></p>
 </header>
 
 <section>
-  <div class="hero">
-    <h2>치는 대로 바로 찾는 빠른 검색</h2>
-    <p class="lead">N-dir 는 켜져 있는 동안 뒤에서 디스크의 파일 목록(색인)을 만들어 둡니다. 그래서 검색 창에 글자를 치는 순간 결과가 나옵니다. [찾기] 단추를 누르거나 폴더를 하나씩 훑기를 기다리지 않아도 됩니다.</p>
-    <div class="grid">
-      <div class="card"><h3>초성으로 찾기</h3><p><kbd>ㅌㅅㅂㄱㅅ</kbd> 만 쳐도 "투심보고서" 가 나옵니다. "ㅌㅅ보고" 처럼 섞어 써도 됩니다.</p></div>
-      <div class="card"><h3>한영 오타도 알아서</h3><p>한글 자판으로 바꾸지 않고 친 <kbd>xntla</kbd> 는 "투심" 으로, 반대로 친 <kbd>ㅔㅇㄹ</kbd> 는 "pdf" 로 알아봅니다.</p></div>
-      <div class="card"><h3>여러 단어·최신순</h3><p>"투심 보고서" 처럼 띄어 치면 두 단어가 모두 들어간 파일을 찾습니다. 결과는 최근에 고친 파일부터 보여 줍니다.</p></div>
-      <div class="card"><h3>네트워크·Google Drive 까지</h3><p>로컬 드라이브는 물론 네트워크 드라이브와 Google Drive 도 함께 찾습니다. 느린 드라이브는 따로 훑어서 로컬 검색을 늦추지 않습니다.</p></div>
-      <div class="card"><h3>찾고 싶은 곳만</h3><p>폴더 트리에서 고른 폴더나 지금 보는 폴더 아래에서만 찾을 수 있습니다. 맨 위 <b>검색</b> 메뉴(<kbd>Alt</kbd>+<kbd>Q</kbd>)나 <kbd>F3</kbd> 으로 엽니다.</p></div>
-      <div class="card"><h3>깔끔한 결과</h3><p>문서를 열어 둘 때 생기는 <b>~$</b> 임시 파일과 숨김·시스템 파일은 빼고, 그사이 지워진 파일도 결과에서 뺍니다.</p></div>
-    </div>
-  </div>
-</section>
-
-<section>
   <h2>주요 기능</h2>
   <div class="grid">
-    <div class="card"><h3>자유로운 창 분할</h3><p>2창·4창으로 정해져 있지 않습니다. 어느 창에서든 위·아래·왼쪽·오른쪽으로 원하는 만큼 계속 붙일 수 있습니다.</p></div>
-    <div class="card"><h3>끌어서 재배치</h3><p>창 왼쪽 위의 손잡이를 잡고 끌면 됩니다. 다른 창 옆에 놓으면 그 자리로 옮겨지고, 가운데에 놓으면 서로 자리를 바꾸며, 화면 맨 끝에 놓으면 길게 붙습니다. <kbd>Ctrl</kbd>+<kbd>Z</kbd> 로 되돌립니다.</p></div>
-    <div class="card"><h3>고정 정렬</h3><p>"오늘 / 어제 / 지난주" 같은 묶음이 끼어들지 않습니다. 고른 순서 그대로 보이고, 폴더를 옮겨도 정렬이 바뀌지 않습니다.</p></div>
-    <div class="card"><h3>배치 저장·복원</h3><p>창 배치, 각 창의 폴더와 탭, 정렬이 다음 실행 때 그대로 돌아옵니다. 자주 쓰는 배치는 이름을 붙여 저장해 둘 수 있습니다.</p></div>
-    <div class="card"><h3>탭·필터·폴더 용량</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> 으로 다룹니다. 지금 폴더를 이름으로 바로 거르고, 폴더별 용량도 한 번에 계산합니다.</p></div>
-    <div class="card"><h3>가벼운 구성</h3><p>광고와 계정 가입이 없고 인터넷 연결 없이 씁니다. 설정은 내 컴퓨터에만 저장됩니다.</p></div>
+    <div class="card hero">
+      <h3>빠른 검색</h3>
+      <p class="lead">N-dir가 켜져 있는 동안 디스크의 파일 목록(색인)을 뒤에서 만들어 둡니다. 검색 창에 글자를 치면 바로 결과가 나오고, [찾기]를 누르거나 폴더를 하나씩 훑을 때까지 기다릴 필요가 없습니다.</p>
+      <ul>
+        <li><b>초성 검색</b>: <kbd>ㅌㅅㅂㄱㅅ</kbd>만 쳐도 "투심보고서"가 나옵니다. "ㅌㅅ보고"처럼 섞어 쳐도 됩니다.</li>
+        <li><b>한영 오타 인식</b>: 자판을 바꾸지 않고 친 <kbd>xntla</kbd>는 "투심"으로, <kbd>ㅔㅇㄹ</kbd>는 "pdf"로 알아봅니다.</li>
+        <li><b>여러 단어 검색</b>: "투심 보고서"처럼 띄어 치면 두 단어가 모두 들어간 파일을 찾고, 최근에 고친 파일부터 보여 줍니다.</li>
+        <li><b>네트워크 드라이브·Google Drive</b>: 로컬 드라이브와 함께 찾습니다. 느린 드라이브는 따로 훑으므로 로컬 검색은 늦어지지 않습니다.</li>
+        <li><b>검색 범위 지정</b>: 폴더 트리에서 고른 폴더나 지금 보는 폴더 아래에서만 찾을 수 있습니다. 맨 위 <b>검색</b> 메뉴(<kbd>Alt</kbd>+<kbd>Q</kbd>)나 <kbd>F3</kbd>으로 엽니다.</li>
+        <li><b>임시 파일 제외</b>: 문서를 열 때 생기는 <b>~$</b> 임시 파일과 숨김·시스템 파일은 빼고, 그사이 지운 파일도 결과에서 뺍니다.</li>
+      </ul>
+    </div>
+    <div class="card"><h3>자유로운 창 분할</h3><p>2창·4창으로 정해져 있지 않습니다. 어느 창에서든 위·아래·왼쪽·오른쪽으로 원하는 만큼 붙일 수 있습니다.</p></div>
+    <div class="card"><h3>끌어서 재배치</h3><p>창 왼쪽 위의 손잡이를 잡고 끕니다. 다른 창 옆에 놓으면 그 자리로 옮겨지고, 가운데에 놓으면 두 창의 자리가 바뀌며, 화면 맨 끝에 놓으면 길게 붙습니다. <kbd>Ctrl</kbd>+<kbd>Z</kbd>로 되돌립니다.</p></div>
+    <div class="card"><h3>고정 정렬</h3><p>"오늘 / 어제 / 지난주" 같은 묶음이 끼어들지 않습니다. 고른 순서대로 보이고, 다른 폴더로 옮겨도 정렬이 그대로입니다.</p></div>
+    <div class="card"><h3>배치 저장·복원</h3><p>창 배치, 창마다 열어 둔 폴더와 탭, 정렬을 다음에 켤 때 그대로 되살립니다. 자주 쓰는 배치는 이름을 붙여 저장해 둘 수 있습니다.</p></div>
+    <div class="card"><h3>탭·필터·폴더 용량</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd>으로 다룹니다. 지금 폴더를 이름으로 바로 거르고, 폴더별 용량도 한 번에 계산합니다.</p></div>
+    <div class="card"><h3>관리자 권한 불필요</h3><p>설치할 때도, 쓸 때도 관리자 권한을 요구하지 않습니다. 회사 PC처럼 권한이 막힌 곳에서도 바로 설치해 씁니다. 광고와 계정 가입이 없고 인터넷에 연결하지 않아도 되며, 설정은 내 컴퓨터에만 저장합니다.</p></div>
   </div>
 </section>
 
@@ -95,37 +93,37 @@
     <div class="card">
       <h3>Windows</h3>
       <ol>
-        <li><b>Windows 다운로드</b> 를 누릅니다. Edge 에서 "일반적으로 다운로드되지 않습니다" 라며 받기를 멈추면, 다운로드 목록에서 파일에 마우스를 올리고 <b>… → 유지(Keep)</b> 를 누른 다음 <b>자세히 표시(Show more) → 그래도 유지(Keep anyway)</b> 를 누릅니다.</li>
-        <li>내려받은 <b>N-dir_Setup.exe</b> 를 실행합니다.</li>
-        <li>"Windows의 PC 보호" 창이 뜨면 <b>추가 정보 → 실행</b> 을 누릅니다.</li>
-        <li>바로가기를 만들 곳을 고르고 <b>완료</b> 를 누릅니다.</li>
+        <li><b>Chrome</b>으로 이 페이지를 열고 <b>Windows 다운로드</b>를 누릅니다.</li>
+        <li>내려받은 <b>N-dir_Setup.exe</b>를 실행합니다. 관리자 권한은 묻지 않습니다.</li>
+        <li>"Windows의 PC 보호" 창이 뜨면 <b>추가 정보 → 실행</b>을 누릅니다.</li>
+        <li>바로가기를 만들 곳을 고르고 <b>완료</b>를 누릅니다.</li>
       </ol>
     </div>
     <div class="card">
       <h3>Mac</h3>
       <ol>
-        <li>내려받은 <b>.dmg</b> 를 열고 N-dir 를 <b>응용 프로그램</b> 폴더로 끌어다 놓습니다.</li>
-        <li><b>응용 프로그램</b> 폴더에서 N-dir 를 한 번 엽니다. "열리지 않음(Not Opened)" 창이 뜨면 <b>완료(Done)</b> 를 누릅니다.</li>
-        <li><b>시스템 설정 → 개인정보 보호 및 보안</b> 을 열고 아래로 내려 N-dir 옆의 <b>그래도 열기(Open Anyway)</b> 를 누른 뒤 암호를 입력합니다.</li>
-        <li>폴더 접근 허용을 물으면 <b>허용</b> 을 누릅니다.</li>
+        <li>내려받은 <b>.dmg</b>를 열고 N-dir를 <b>응용 프로그램</b> 폴더로 끌어다 놓습니다.</li>
+        <li><b>응용 프로그램</b> 폴더에서 N-dir를 한 번 엽니다. "열리지 않음(Not Opened)" 창이 뜨면 <b>완료(Done)</b>를 누릅니다.</li>
+        <li><b>시스템 설정 → 개인정보 보호 및 보안</b>을 열고 아래로 내려 N-dir 옆의 <b>그래도 열기(Open Anyway)</b>를 누른 뒤 암호를 입력합니다.</li>
+        <li>폴더 접근 허용을 물으면 <b>허용</b>을 누릅니다.</li>
       </ol>
-      <p style="margin-top:8px">macOS 14 이하에서는 2~3번 대신 N-dir 를 <b>Control+클릭 → 열기</b> 로 엽니다.</p>
+      <p style="margin-top:8px">macOS 14 이하에서는 2~3번 대신 N-dir를 <b>Control+클릭 → 열기</b>로 엽니다.</p>
     </div>
   </div>
-  <div class="note"><b>실행 경고 안내</b>N-dir 는 개인이 만든 프로그램이라 유료 코드 서명이 없습니다. 그래서 Edge 가 내려받을 때, Windows 와 Mac 이 처음 실행할 때 한 번씩 확인을 요청합니다. Mac 에서는 dmg 창 안에서 바로 열지 말고 응용 프로그램 폴더로 옮긴 뒤에 엽니다. 새 버전은 같은 방법으로 다시 설치하면 되고, 즐겨찾기와 창 배치 같은 내 설정은 그대로 유지됩니다. 지울 때는 Windows 설정의 <b>앱 → 설치된 앱</b> 에서 N-dir 를 제거합니다.</div>
-  <div class="note"><b>낯선 폴더가 목록 맨 위에 보일 때</b>백신이 랜섬웨어 감시용으로 만들어 두는 숨은 폴더(이름이 기호로 시작)가 목록에 보이는 경우가 있습니다. N-dir 는 이런 폴더를 가려 주지만, 설치 직후에는 계속 보일 수 있습니다. 그럴 때는 PC 를 한 번 다시 시작해 주세요.</div>
-  <div class="note"><b>2.x 에서 3.0 으로</b>3.0 은 프로그램을 새로 만든 버전입니다. 설치 파일을 실행하면 같은 자리의 2.x 가 3.0 으로 바뀌고 바로가기는 그대로 쓸 수 있습니다. 즐겨찾기와 확장자 글자색은 이어받고, 창 배치와 열려 있던 탭은 새로 시작합니다.</div>
-  <div class="note"><b>Mac용 안내</b>Mac용은 Intel용 하나로 제공하며 Apple Silicon(M1 이후) 에서는 Rosetta 로 실행됩니다. Windows용보다 시험이 충분하지 않고, Windows 전용 기능(우클릭 메뉴, PDF 미리보기 등)은 빠져 있습니다. 문제가 있으면 아래 주소로 알려 주세요.</div>
+  <div class="note"><b>실행 경고 안내</b>N-dir는 개인이 만든 프로그램이라 유료 코드 서명이 없습니다. 그래서 Windows와 Mac이 처음 실행할 때 한 번 확인을 요청합니다. Mac에서는 dmg 창에서 바로 열지 말고 응용 프로그램 폴더로 옮긴 뒤에 엽니다. 새 버전도 같은 방법으로 설치하면 되고, 즐겨찾기와 창 배치 같은 설정은 그대로 남습니다. 지울 때는 Windows 설정의 <b>앱 → 설치된 앱</b>에서 N-dir를 제거합니다.</div>
+  <div class="note"><b>목록 맨 위의 낯선 폴더</b>백신이 랜섬웨어를 감시하려고 만들어 두는 숨은 폴더(이름이 기호로 시작)가 목록에 보이기도 합니다. N-dir는 이런 폴더를 가리지만, 설치 직후에는 계속 보일 수 있습니다. 그때는 PC를 한 번 다시 시작해 주세요.</div>
+  <div class="note"><b>2.x에서 3.0으로 업그레이드</b>3.0은 프로그램을 새로 만든 버전입니다. 설치 파일을 실행하면 같은 자리의 2.x가 3.0으로 바뀌고, 바로가기는 그대로 쓸 수 있습니다. 즐겨찾기와 확장자 글자색은 이어받고, 창 배치와 열려 있던 탭은 새로 시작합니다.</div>
+  <div class="note"><b>Mac용 안내</b>Mac용은 Intel용 하나만 있고, Apple Silicon(M1 이후)에서는 Rosetta로 실행됩니다. Windows용보다 시험을 덜 했고, Windows 전용 기능(우클릭 메뉴, PDF 미리보기 등)은 빠져 있습니다. 문제가 있으면 아래 주소로 알려 주세요.</div>
 </section>
 
 <section>
   <h2>주요 단축키</h2>
   <table>
     <tr><td>Ctrl + T / W</td><td>새 탭 / 탭 닫기</td></tr>
-    <tr><td>Ctrl + Tab</td><td>다음 탭 (Shift 를 함께 누르면 이전 탭)</td></tr>
+    <tr><td>Ctrl + Tab</td><td>다음 탭(Shift를 함께 누르면 이전 탭)</td></tr>
     <tr><td>Tab</td><td>다음 창으로 이동</td></tr>
     <tr><td>Ctrl + 1 ~ 4</td><td>1창 / 2창 / 3창 / 4창 배치</td></tr>
-    <tr><td>Ctrl + B</td><td>창 추가 (방향키로 붙일 자리 선택)</td></tr>
+    <tr><td>Ctrl + B</td><td>창 추가(방향키로 붙일 자리 선택)</td></tr>
     <tr><td>손잡이 끌기</td><td>창을 다른 자리로 옮기기 · 자리 바꾸기 · 화면 끝에 길게 붙이기</td></tr>
     <tr><td>Ctrl + Z</td><td>창 옮기기·창 닫기 되돌리기</td></tr>
     <tr><td>F3 / Alt + Q</td><td>빠른 검색 창 / 검색 메뉴</td></tr>
@@ -134,23 +132,23 @@
     <tr><td>Ctrl + Enter</td><td>고른 폴더를 기본 탐색기(Finder) 창으로 열기</td></tr>
     <tr><td>F1</td><td>프로그램 안에서 전체 단축키 보기</td></tr>
   </table>
-  <p class="sub" style="text-align:left;margin-top:10px">Mac 에서는 Ctrl 대신 Command(⌘) 키를 씁니다.</p>
+  <p class="sub" style="text-align:left;margin-top:10px">Mac에서는 Ctrl 대신 Command(⌘) 키를 씁니다.</p>
 </section>
 
 <section>
   <h2>버전 이력</h2>
   <table>
-    <tr><td>3.0.7 · 2026.12.22</td><td>파일 찾기 강화: 뒤에서 만든 색인으로 글자를 치는 대로 바로 찾기 · 초성(ㅌㅅㅂㄱㅅ)·한영 오타(xntla) 인식 · 띄어 쓴 여러 단어 · 네트워크 드라이브·Google Drive 포함(로컬과 따로, 하루 한 번 다시 훑기) · 숨김·~$ 임시 파일 제외 · 맨 위 메뉴에 검색(Q) · 폴더 트리에서 고른 폴더에서 찾기 · 트리의 창 단추 하나로(누를 때마다 다음 창)</td></tr>
+    <tr><td>3.0.7 · 2026.12.22</td><td>빠른 검색: 뒤에서 만든 색인으로 글자를 치는 대로 바로 찾기 · 초성(ㅌㅅㅂㄱㅅ)·한영 오타(xntla) 인식 · 띄어 쓴 여러 단어 · 네트워크 드라이브·Google Drive 포함(로컬과 따로, 하루 한 번 다시 훑기) · 숨김·~$ 임시 파일 제외 · 맨 위 메뉴에 검색(Q) · 폴더 트리에서 고른 폴더에서 찾기 · 트리의 창 단추 하나로(누를 때마다 다음 창)</td></tr>
     <tr><td>3.0.6 · 2026.12.21</td><td>밖에서 파일을 끌어와 N-dir 위에 머무는 동안, 놓일 창에 녹색 테두리를 그리고 폴더 줄 위에서는 그 줄을 강조</td></tr>
-    <tr><td>3.0.5 · 2026.12.21</td><td>메뉴를 키보드로 다루기 정리: ↑↓ 로 항목 이동, Enter 로 실행, → 로 하위 메뉴 열기·← 로 돌아가기, ←→ 로 옆 메뉴로 이동</td></tr>
-    <tr><td>3.0.4 · 2026.12.21</td><td>밖에서 끌어다 놓은 파일을 놓은 자리의 창·폴더로 받음(그 창이 활성 창이 됨) · 파일을 끄는 중 목록 가장자리에서 자동 스크롤, 놓일 폴더 표시 · 끄는 동안 복사·이동 표시를 실제 동작과 같게(Ctrl 복사, Shift 이동) · 폴더 바로가기를 그 창에서 열기 · 바탕화면·문서·다운로드를 실제 위치로(OneDrive 포함) · 탭을 끌어 순서 바꾸기 · 즐겨찾기 순서 바꾸기 · 바탕 화면에 현재 상태 바로가기 만들기 · 마우스 옆 단추로 뒤로·앞으로 · 폴더 트리를 처음부터 켠 채로 시작 · Mac 에서 속성(정보 가져오기) 창</td></tr>
+    <tr><td>3.0.5 · 2026.12.21</td><td>메뉴를 키보드로 다루기 정리: ↑↓로 항목 이동, Enter로 실행, →로 하위 메뉴 열기·←로 돌아가기, ←→로 옆 메뉴로 이동</td></tr>
+    <tr><td>3.0.4 · 2026.12.21</td><td>밖에서 끌어다 놓은 파일을 놓은 자리의 창·폴더로 받음(그 창이 활성 창이 됨) · 파일을 끄는 중 목록 가장자리에서 자동 스크롤, 놓일 폴더 표시 · 끄는 동안 복사·이동 표시를 실제 동작과 같게(Ctrl 복사, Shift 이동) · 폴더 바로가기를 그 창에서 열기 · 바탕화면·문서·다운로드를 실제 위치로(OneDrive 포함) · 탭을 끌어 순서 바꾸기 · 즐겨찾기 순서 바꾸기 · 바탕 화면에 현재 상태 바로가기 만들기 · 마우스 옆 단추로 뒤로·앞으로 · 폴더 트리를 처음부터 켠 채로 시작 · Mac에서 속성(정보 가져오기) 창</td></tr>
     <tr><td>3.0.3 · 2026.12.20</td><td>메일의 첨부파일을 끌어다 놓아 저장 · Outlook 메일을 끌어다 놓으면 msg 파일로 저장 · 이름 바꾸기(F2) 때 이름이 선택된 채로 시작 · 탭을 바꿀 때도 목록 새로 고침 · 인터넷에서 받은 그림을 경고 없이 열기 · 네트워크 드라이브에서 화면이 멈추던 문제 개선 · 다른 프로그램이 열려 있을 때 설치가 실패하던 문제 수정</td></tr>
     <tr><td>3.0.2 · 2026.12.18</td><td>파일·폴더를 우클릭하면 Windows 기본 메뉴가 바로 열림(N-dir 기능은 메뉴 맨 위) · 빈 곳 우클릭 메뉴에서 확장자별 글자색 켜고 끄기</td></tr>
-    <tr><td>3.0.1 · 2026.12.18</td><td>폴더 내용이 바뀌면 자동으로 새로 고침 · 우클릭 메뉴에서 Windows 기본 메뉴 열기 · 주소창 클릭 시 전체 선택 · 폴더 여는 속도 개선 · "설치된 앱" 에서 제거 · 복사·이동 시 Windows 진행 창</td></tr>
+    <tr><td>3.0.1 · 2026.12.18</td><td>폴더 내용이 바뀌면 자동으로 새로 고침 · 우클릭 메뉴에서 Windows 기본 메뉴 열기 · 주소창 클릭 시 전체 선택 · 폴더 여는 속도 개선 · "설치된 앱"에서 제거 · 복사·이동 시 Windows 진행 창</td></tr>
     <tr><td>3.0 · 2026.12.18</td><td>프로그램을 새로 만들어 실행 파일 하나로 가벼워짐(설치 파일 약 10MB) · 켜지는 속도 개선 · 맞닿은 구분선 함께 조절 · 미리보기 · ZIP 안 보기 · 큰 아이콘 보기 · 확장자별 글자색 고르기 · 이름 일괄 바꾸기 · 창 추가 단축키(Ctrl + B)</td></tr>
     <tr><td>2.5 · 2026.12.16</td><td>탭이 많아지면 탭 폭을 줄여 한 줄에 모두 표시 · Mac 설치 안내문 수정</td></tr>
     <tr><td>2.4 · 2026.12.16</td><td>화면 끝으로 끌어 긴 창으로 옮기기 · 동작 속도 개선과 오류 수정 · 설치 파일(Setup.exe) 제공 · Mac용 추가 · 오픈소스 라이선스 고지</td></tr>
-    <tr><td>2.3 · 2026.12.15</td><td>Ctrl + Enter 로 기본 탐색기 창 열기 · 단축키 추가 · 설치할 때 바로가기 위치 선택</td></tr>
+    <tr><td>2.3 · 2026.12.15</td><td>Ctrl + Enter로 기본 탐색기 창 열기 · 단축키 추가 · 설치할 때 바로가기 위치 선택</td></tr>
     <tr><td>2.2 · 2026.12.15</td><td>창을 끌어서 옮기기와 자리 바꾸기 · Ctrl + Z 되돌리기 · 탭 단축키(Ctrl + T / W / Tab) · 탭 닫기 버튼 축소</td></tr>
     <tr><td>2.1 · 2026.12.15</td><td>수정한 날짜 정렬 방식 4단계 전환 · 열 순서 변경(이름, 수정한 날짜, 종류, 크기) · 오류 보고 / 개선 제안 메뉴</td></tr>
   </table>
@@ -158,8 +156,8 @@
 
 <section>
   <h2>문의 · 오픈소스</h2>
-  <p>오류 보고와 개선 제안: <a href="mailto:ndir.supply@gmail.com">ndir.supply@gmail.com</a> (프로그램의 <b>정보 → 오류 보고 / 개선 제안</b> 으로도 보낼 수 있습니다)</p>
-  <p>N-dir 3.0 은 egui / eframe 등 MIT · Apache-2.0 라이선스의 오픈소스 소프트웨어를 사용합니다. 전체 목록과 라이선스 전문은 프로그램의 <b>정보 → 오픈소스 라이선스</b> 와 <a id="lic" href="#">licenses 폴더</a>에서 볼 수 있습니다. 이전 2.x 버전의 라이선스 문서도 같은 폴더에 있습니다.</p>
+  <p>오류 보고와 개선 제안: <a href="mailto:ndir.supply@gmail.com">ndir.supply@gmail.com</a> (프로그램의 <b>정보 → 오류 보고 / 개선 제안</b>으로도 보낼 수 있습니다)</p>
+  <p>N-dir 3.0은 egui, eframe 등 MIT·Apache-2.0 라이선스의 오픈소스 소프트웨어를 씁니다. 전체 목록과 라이선스 전문은 프로그램의 <b>정보 → 오픈소스 라이선스</b>와 <a id="lic" href="#">licenses 폴더</a>에서 볼 수 있습니다. 이전 2.x 버전의 라이선스 문서도 같은 폴더에 있습니다.</p>
 </section>
 
 <footer>© <span id="year">2026</span> N-dir · <a id="repo" href="#">GitHub</a></footer>
@@ -192,8 +190,8 @@
       var intel = has('N-dir_mac_intel.dmg') ? 'N-dir_mac_intel.dmg' : has('N-dir_mac_intel.zip') ? 'N-dir_mac_intel.zip' : '';
       if (has('N-dir_mac.dmg')) $('dl-mac').href = latest + 'N-dir_mac.dmg';
       else {
-        if (has('N-dir_mac.zip')) { $('dl-mac').href = latest + 'N-dir_mac.zip'; $('dl-mac-sub').textContent = '압축 파일 (.zip) · Apple Silicon (M1 이후)'; }
-        else if (intel) { $('dl-mac').href = latest + intel; $('dl-mac-sub').textContent = 'Intel Mac용 · Apple Silicon 은 Rosetta 로 실행'; intel = ''; }
+        if (has('N-dir_mac.zip')) { $('dl-mac').href = latest + 'N-dir_mac.zip'; $('dl-mac-sub').textContent = '압축 파일(.zip) · Apple Silicon(M1 이후)'; }
+        else if (intel) { $('dl-mac').href = latest + intel; $('dl-mac-sub').textContent = 'Intel Mac용 · Apple Silicon은 Rosetta로 실행'; intel = ''; }
         else off('dl-mac', 'dl-mac-sub', '준비 중입니다');
       }
       if (intel) { $('dl-intel').href = latest + intel; $('dl-intel-wrap').style.display = ''; }
