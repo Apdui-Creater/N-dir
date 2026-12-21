@@ -263,6 +263,23 @@ pub fn properties(path: &Path) {
 // ---------------------------------------------------------------- 파일을 탐색기 등 다른 프로그램으로 끌어 내보내기
 /// 고른 파일들을 Windows 의 끌어다 놓기로 넘김. 놓을 때까지 기다렸다가 결과를 돌려줌: Ok(0 = 놓지 않음, 1 = 복사, 2 = 이동, 4 = 바로가기), Err(오류 번호)
 pub fn drag_out(paths: &[PathBuf]) -> Result<u32, i32> {
+    use std::sync::atomic::Ordering;
+    // 우리가 내보낸 끌기가 우리 창으로 돌아와 놓이면, 받는 쪽(droptarget)이 '내 것'임을 알고 놓은 자리만 적어 둔다 → 호출한 쪽이 한 군데에서만 처리
+    if let Ok(mut d) = OWN_DROP.lock() {
+        *d = None;
+    }
+    OWN_DRAG.store(true, Ordering::Relaxed);
+    let r = drag_out_now(paths);
+    OWN_DRAG.store(false, Ordering::Relaxed);
+    r
+}
+/// 우리가 내보낸 끌기가 우리 창에 놓였으면 그 자리(창 안 화소 좌표)와 놓는 순간의 (Ctrl, Shift). 한 번 가져가면 비워짐
+pub fn take_own_drop() -> Option<((f32, f32), bool, bool)> {
+    OWN_DROP.lock().ok().and_then(|mut d| d.take())
+}
+static OWN_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OWN_DROP: std::sync::Mutex<Option<((f32, f32), bool, bool)>> = std::sync::Mutex::new(None);
+fn drag_out_now(paths: &[PathBuf]) -> Result<u32, i32> {
     use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
@@ -631,7 +648,7 @@ pub fn take_drops() -> Vec<DropIn> {
 mod droptarget {
     //! 끌어 넣기를 직접 받음. 기본 처리(winit)는 탐색기처럼 '디스크에 있는 파일의 경로'(CF_HDROP)만 받는데,
     //! 메일 첨부·웹 브라우저의 파일은 아직 디스크에 없어서 '이름 목록(FileGroupDescriptorW) + 내용(FileContents)'으로 온다.
-    use super::{DRAG_SRC, DROP_HWND, DROP_WAKE, DROP_ZONES, DROPS, DropIn, drive_of};
+    use super::{DRAG_SRC, DROP_HWND, DROP_WAKE, DROP_ZONES, DROPS, DropIn, OWN_DRAG, OWN_DROP, drive_of};
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use windows::Win32::Foundation::{HWND, POINTL};
@@ -987,23 +1004,26 @@ mod droptarget {
             }
             let can = |e: DROPEFFECT| allowed.0 & e.0 != 0; // 보낸 쪽이 허용한 것만 답한다
             let (ctrl, shift) = (keys.0 & 0x8 != 0, keys.0 & 0x4 != 0);
+            // 놓일 자리의 폴더. 놓기 영역이 아닌 곳(폴더 트리·메뉴 줄·상태 표시줄 등)은 '놓을 수 없음'
+            let h = DROP_HWND.load(std::sync::atomic::Ordering::Relaxed);
+            let mut p = windows::Win32::Foundation::POINT { x: pt.x, y: pt.y };
+            let inside = h != 0
+                && unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(HWND(h as *mut core::ffi::c_void), &mut p) }.as_bool();
+            let (x, y) = (p.x as f32, p.y as f32);
+            let dir = DROP_ZONES.lock().ok().and_then(|z| {
+                z.iter()
+                    .rev()
+                    .find(|(r, _)| x >= r[0] && y >= r[1] && x < r[2] && y < r[3])
+                    .map(|z| z.1.clone())
+            });
+            if inside && dir.as_ref().map_or(true, |d| d.as_os_str().is_empty()) {
+                return DROPEFFECT_NONE;
+            }
             let mv = if !files || ctrl {
                 false
             } else if shift {
                 true
             } else {
-                let h = DROP_HWND.load(std::sync::atomic::Ordering::Relaxed);
-                let mut p = windows::Win32::Foundation::POINT { x: pt.x, y: pt.y };
-                let inside = h != 0
-                    && unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(HWND(h as *mut core::ffi::c_void), &mut p) }
-                        .as_bool();
-                let (x, y) = (p.x as f32, p.y as f32);
-                let dir = DROP_ZONES.lock().ok().and_then(|z| {
-                    z.iter()
-                        .rev()
-                        .find(|(r, _)| inside && x >= r[0] && y >= r[1] && x < r[2] && y < r[3])
-                        .map(|z| z.1.clone())
-                });
                 match (dir.as_deref().and_then(drive_of), src) {
                     (Some(a), Some(b)) => a == b,
                     _ => false,
@@ -1072,6 +1092,13 @@ mod droptarget {
                 ok.then_some((p.x as f32, p.y as f32))
             };
             let (ctrl, shift) = (keys.0 & 0x8 != 0, keys.0 & 0x4 != 0); // MK_CONTROL, MK_SHIFT
+            // 우리가 내보낸 끌기가 돌아와 놓인 것: 받은 것으로 쌓지 않고 자리만 적어 둔다 (내보낸 쪽이 처리 — 두 군데서 처리되지 않게)
+            if OWN_DRAG.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(mut o) = OWN_DROP.lock() {
+                    *o = Some((at.unwrap_or((-1.0, -1.0)), ctrl, shift));
+                }
+                return Ok(());
+            }
             let paths = unsafe { Self::paths(d) };
             let item = if !paths.is_empty() {
                 DropIn {

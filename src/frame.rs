@@ -614,7 +614,10 @@ impl eframe::App for App {
         if self.preview {
             self.preview_ui(ui, Rect::from_min_max(Pos2::new(outer.max.x - pv_w, outer.min.y), outer.max));
         }
+        // 놓을 수 없는 자리(폴더 트리): 밖에서 끌어온 파일을 여기 놓아도 받지 않는다
+        let mut no_drop: Vec<Rect> = vec![];
         if self.show_tree {
+            no_drop.push(Rect::from_min_size(outer.min, vec2(tree_w + 4.0, outer.height())));
             self.tree_ui(
                 ui,
                 Rect::from_min_size(outer.min, vec2(tree_w, outer.height())),
@@ -848,6 +851,7 @@ impl eframe::App for App {
             let tr = pane.tree_rect;
             self.panes.insert(pid, pane);
             if let Some(r) = tr {
+                no_drop.push(r);
                 self.tree_ui(ui, r, &mut acts, Some(pid));
             }
         }
@@ -873,7 +877,15 @@ impl eframe::App for App {
                         .as_ref()
                         .map_or(false, |t| files.first().map_or(false, |f| root(f) != root(t))));
             // Windows: 끄는 채로 마우스가 우리 창 밖으로 나가면 운영체제의 끌어다 놓기로 넘긴다 (탐색기·다른 프로그램에 놓을 수 있게)
-            let left = cfg!(windows) && down && pos.map_or(true, |p| !ctx.content_rect().contains(p));
+            // 마우스 좌표가 잠깐 들어오지 않을 때는 운영체제에 직접 물어, 실제로 창을 벗어났을 때만 넘긴다
+            #[cfg(windows)]
+            let left = down
+                && match pos {
+                    Some(p) => !ctx.content_rect().contains(p),
+                    None => win::cursor_in_window().is_none(),
+                };
+            #[cfg(not(windows))]
+            let left = false;
             if left {
                 self.file_drag = None;
                 acts.push(Act::DragOut(files));
@@ -958,6 +970,7 @@ impl eframe::App for App {
             .filter_map(|(r, pid)| Some((*r, self.cur_dir(*pid)?)))
             .collect();
         all.extend(zones);
+        all.extend(no_drop.into_iter().map(|r| (r, PathBuf::new()))); // 빈 경로 = 놓을 수 없는 자리 (맨 뒤 = 가장 먼저 걸림)
         self.zones = all;
         // Windows: 끄는 동안의 커서(복사·이동)를 정하려면 끌어 넣기 수신부가 놓기 영역을 알아야 한다 (화소 단위로 넘김)
         #[cfg(windows)]
@@ -1255,12 +1268,21 @@ impl App {
         let at = g.at;
         #[cfg(windows)]
         let at = at.or_else(|| win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point()));
+        // 놓은 자리의 폴더: 폴더 줄 위면 그 폴더, 아니면 그 창의 폴더
+        let spot = at.and_then(|p| self.zones.iter().rev().find(|(r, _)| r.contains(p)).map(|z| z.1.clone()));
+        // 자리를 아는데 놓기 영역이 아니면(폴더 트리·메뉴 줄·상태 표시줄 등) 받지 않는다. 활성 창으로 대신 받으면 파일이 엉뚱한 폴더로 옮겨진다
+        if at.is_some() && spot.as_ref().map_or(true, |d| d.as_os_str().is_empty()) {
+            self.notice = Some(Notice {
+                text: "여기에는 놓을 수 없습니다 (파일 목록이 있는 창 위에 놓아 주세요)".into(),
+                bad: true,
+                retry: None,
+            });
+            return;
+        }
         let pane = at.and_then(|p| self.pane_at.iter().find(|(r, _)| r.contains(p)).map(|x| x.1));
         if let Some(pid) = pane {
             self.active = pid;
         }
-        // 놓은 자리의 폴더: 폴더 줄 위면 그 폴더, 아니면 그 창의 폴더
-        let spot = at.and_then(|p| self.zones.iter().rev().find(|(r, _)| r.contains(p)).map(|z| z.1.clone()));
         let no_place = Notice {
             text: "놓을 폴더를 찾지 못했습니다 (ZIP 안·내 PC 에는 놓을 수 없습니다)".into(),
             bad: true,
@@ -1290,10 +1312,6 @@ impl App {
             self.load_layout_file(&to);
         }
         if dropped.is_empty() {
-            return;
-        }
-        if self.skip_drop.map_or(false, |t| t.elapsed().as_secs_f32() < 2.0) {
-            self.skip_drop = None; // 우리가 직접 처리한 끌어다 놓기를 운영체제가 다시 알려 준 것
             return;
         }
         let target = spot

@@ -674,7 +674,10 @@ impl App {
                 #[cfg(windows)]
                 {
                     let res = win::drag_out(&files);
-                    let here = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
+                    // 우리 창으로 돌아와 놓였으면 그 자리와 놓는 순간의 키 (받는 쪽이 적어 둔 것). 다른 프로그램에 놓았거나 취소했으면 None
+                    let own = win::take_own_drop();
+                    let here = own.map(|((x, y), _, _)| Pos2::new(x, y) / ctx.pixels_per_point());
+                    let (key_ctrl, key_shift) = own.map_or((false, false), |o| (o.1, o.2));
                     let dirs: Vec<PathBuf> = files
                         .iter()
                         .filter_map(|f| f.parent().map(Path::to_path_buf))
@@ -691,8 +694,7 @@ impl App {
                         }
                         (Ok(0), None) => {} // 놓지 않고 취소
                         (Ok(_), Some(pos)) => {
-                            // 우리 창 위에 놓음: 그 자리의 창 폴더로 직접 옮김
-                            self.skip_drop = Some(std::time::Instant::now());
+                            // 우리 창 위에 놓음: 그 자리의 폴더로 직접 옮김
                             match self
                                 .zones
                                 .iter()
@@ -709,8 +711,7 @@ impl App {
                                         .cloned()
                                         .collect();
                                     // Ctrl = 복사, Shift = 이동, 아무것도 안 누르면 같은 드라이브는 이동·다른 드라이브는 복사
-                                    let copy = win::ctrl_down()
-                                        || (!win::shift_down() && list.first().map_or(true, |f| root(f) != root(&t)));
+                                    let copy = key_ctrl || (!key_shift && list.first().map_or(true, |f| root(f) != root(&t)));
                                     if list.is_empty() {
                                         self.notice = Some(Notice {
                                             text: "같은 폴더에 놓아 옮길 것이 없습니다".into(),
