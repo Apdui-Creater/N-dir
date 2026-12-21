@@ -918,6 +918,9 @@ impl eframe::App for App {
         // Windows: 끌어 넣기를 직접 받음(win::droptarget) — 탐색기 파일은 경로로, 메일 첨부 등은 임시 폴더에 받아 쓴 파일로 들어옴
         #[cfg(windows)]
         let mut temp_in: Vec<PathBuf> = vec![];
+        // 밖에서 끌어다 놓은 자리 (화면 점 단위). Windows 가 놓는 순간 알려 준 좌표
+        #[allow(unused_mut)]
+        let mut drop_at: Option<Pos2> = None;
         #[cfg(windows)]
         let dropped = {
             if !self.drop_ready {
@@ -926,6 +929,9 @@ impl eframe::App for App {
             }
             let mut d = dropped;
             for it in win::take_drops() {
+                if let Some((x, y)) = it.at {
+                    drop_at = Some(Pos2::new(x, y) / ctx.pixels_per_point());
+                }
                 if let Some(n) = it.note {
                     self.notice = Some(Notice {
                         text: n,
@@ -941,11 +947,24 @@ impl eframe::App for App {
             }
             d
         };
+        // 놓은 자리의 창: 그 창을 활성 창으로 만들고(놓은 곳이 곧 작업하는 곳), 그 창의 폴더로 받는다.
+        // 자리를 알 수 없을 때만(다른 운영체제 등) 마우스 위치, 그것도 없으면 활성 창으로 받는다
+        #[cfg(windows)]
+        let drop_at = drop_at.or_else(|| win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point()));
+        let drop_pane = drop_at.and_then(|p| self.pane_at.iter().find(|(r, _)| r.contains(p)).map(|x| x.1));
+        #[cfg(windows)]
+        let got_any = !temp_in.is_empty() || !dropped.is_empty();
+        #[cfg(not(windows))]
+        let got_any = !dropped.is_empty();
+        if got_any {
+            if let Some(pid) = drop_pane {
+                self.active = pid;
+            }
+        }
         #[cfg(windows)]
         if !temp_in.is_empty() {
-            let at = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
-            let target = at
-                .and_then(|p| self.zones.iter().find(|(r, _)| r.contains(p)).map(|z| z.1.clone()))
+            let target = drop_pane
+                .and_then(|pid| self.cur_dir(pid))
                 .or_else(|| self.cur_dir(self.active))
                 .filter(|d| d != Path::new(fsx::PC) && d.is_dir());
             match target {
@@ -974,13 +993,9 @@ impl eframe::App for App {
         if self.skip_drop.map_or(false, |t| t.elapsed().as_secs_f32() < 2.0) && !dropped.is_empty() {
             self.skip_drop = None;
         } else if !dropped.is_empty() {
-            // 어느 창에 놓았는지: Windows 는 끄는 동안 마우스 위치가 전달되지 않아 직접 물어봄
-            #[cfg(windows)]
-            let at = win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
-            #[cfg(not(windows))]
-            let at: Option<Pos2> = None;
-            let target = at
-                .and_then(|p| self.zones.iter().find(|(r, _)| r.contains(p)).map(|z| z.1.clone()))
+            // 어느 창에 놓았는지: 놓은 자리의 창 (위에서 구함)
+            let target = drop_pane
+                .and_then(|pid| self.cur_dir(pid))
                 .or_else(|| drop_to.clone())
                 .or_else(|| self.cur_dir(self.active))
                 .filter(|d| d != Path::new(fsx::PC));

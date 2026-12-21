@@ -600,7 +600,11 @@ pub struct DropIn {
     pub paths: Vec<PathBuf>,
     pub temp: bool,
     pub note: Option<String>,
+    /// 놓은 자리 (우리 창 안의 좌표, 화소). Windows 가 놓는 순간 알려 준 것 — 어느 프로그램이 활성인지와 상관없고, 그 뒤 마우스가 움직여도 변하지 않는다
+    pub at: Option<(f32, f32)>,
 }
+/// 끌어 넣기를 받도록 등록한 우리 창
+static DROP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static DROPS: std::sync::Mutex<Vec<DropIn>> = std::sync::Mutex::new(Vec::new());
 static DROP_WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 /// 그동안 놓인 것들을 가져감
@@ -611,7 +615,7 @@ pub fn take_drops() -> Vec<DropIn> {
 mod droptarget {
     //! 끌어 넣기를 직접 받음. 기본 처리(winit)는 탐색기처럼 '디스크에 있는 파일의 경로'(CF_HDROP)만 받는데,
     //! 메일 첨부·웹 브라우저의 파일은 아직 디스크에 없어서 '이름 목록(FileGroupDescriptorW) + 내용(FileContents)'으로 온다.
-    use super::{DROP_WAKE, DROPS, DropIn};
+    use super::{DROP_HWND, DROP_WAKE, DROPS, DropIn};
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use windows::Win32::Foundation::{HWND, POINTL};
@@ -983,17 +987,27 @@ mod droptarget {
             &self,
             data: Ref<IDataObject>,
             _keys: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
             unsafe { *effect = DROPEFFECT_COPY };
             let Some(d) = data.as_ref() else { return Ok(()) };
+            // 놓은 자리: 화면 좌표로 오므로 우리 창 안의 좌표로 바꿔 둔다
+            let at = {
+                let h = DROP_HWND.load(std::sync::atomic::Ordering::Relaxed);
+                let mut p = windows::Win32::Foundation::POINT { x: pt.x, y: pt.y };
+                let ok = h != 0
+                    && unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(HWND(h as *mut core::ffi::c_void), &mut p) }
+                        .as_bool();
+                ok.then_some((p.x as f32, p.y as f32))
+            };
             let paths = unsafe { Self::paths(d) };
             let item = if !paths.is_empty() {
                 DropIn {
                     paths,
                     temp: false,
                     note: None,
+                    at,
                 }
             } else {
                 let (v, bad) = unsafe { Self::virtual_files(d) };
@@ -1013,6 +1027,7 @@ mod droptarget {
                     paths: v,
                     temp: true,
                     note,
+                    at,
                 }
             };
             if let Ok(mut q) = DROPS.lock() {
@@ -1043,6 +1058,7 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
         return false;
     }
     let _ = DROP_WAKE.set(Box::new(wake));
+    DROP_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
     droptarget::install(hwnd)
 }
 
