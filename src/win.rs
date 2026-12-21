@@ -1090,7 +1090,8 @@ fn unblock_image(p: &Path) {
 }
 
 /// 바로가기(.lnk)가 가리키는 곳. 읽지 못하면 None. 대상을 찾아다니지 않고(Resolve 안 함) 적혀 있는 경로만 읽으므로 창이 뜨거나 오래 걸리지 않는다
-pub fn link_target(p: &Path) -> Option<PathBuf> {
+/// 함께 돌려주는 값: 바로가기 파일 안에 적혀 있는 '대상이 폴더인지' (적혀 있지 않으면 None). 대상에 직접 묻지 않고 알 수 있다
+pub fn link_target(p: &Path) -> Option<(PathBuf, Option<bool>)> {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Com::{
@@ -1107,6 +1108,15 @@ pub fn link_target(p: &Path) -> Option<PathBuf> {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
             let pf: IPersistFile = link.cast().ok()?;
             pf.Load(PCWSTR(file.as_ptr()), STGM(0)).ok()?;
+            // 바로가기 파일에 적힌 대상의 속성 (경로가 260자를 넘어 GetPath 가 실패해도 여기까지는 채워질 수 있어 따로 먼저 읽는다)
+            let mut fd: windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW = zeroed();
+            let mut short = [0u16; 300];
+            let got = link.GetPath(&mut short, &mut fd, 0).is_ok();
+            let stored_dir = if got && (fd.dwFileAttributes != 0 || short[0] != 0) {
+                Some(fd.dwFileAttributes & 0x10 != 0) // 0x10 = 폴더
+            } else {
+                None
+            };
             // 먼저 위치 정보(IDLIST)로 읽는다 — GetPath 는 260자까지만 돌려주므로 긴 경로의 대상을 놓친다
             if let Ok(pidl) = link.GetIDList() {
                 if !pidl.is_null() {
@@ -1117,7 +1127,7 @@ pub fn link_target(p: &Path) -> Option<PathBuf> {
                         let path = PathBuf::from(std::ffi::OsString::from_wide(name.as_wide()));
                         CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
                         if !path.as_os_str().is_empty() {
-                            return Some(path);
+                            return Some((path, stored_dir));
                         }
                     }
                 }
@@ -1129,18 +1139,21 @@ pub fn link_target(p: &Path) -> Option<PathBuf> {
             if n == 0 {
                 return None;
             }
-            Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+            Some((PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])), stored_dir))
         })();
         if co.is_ok() {
             CoUninitialize();
         }
         // 상대 경로로 적힌 바로가기는 바로가기 파일이 있는 폴더를 기준으로
-        target.map(|t| {
-            if t.is_relative() {
-                p.parent().map_or(t.clone(), |d| d.join(&t))
-            } else {
-                t
-            }
+        target.map(|(t, d)| {
+            (
+                if t.is_relative() {
+                    p.parent().map_or(t.clone(), |q| q.join(&t))
+                } else {
+                    t
+                },
+                d,
+            )
         })
     }
 }

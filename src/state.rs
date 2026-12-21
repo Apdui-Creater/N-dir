@@ -59,6 +59,7 @@ impl App {
             drop_ready: false,
             skip_drop: None,
             zones: vec![],
+            pane_at: vec![],
             preview: false,
             pv_ready: None,
             pv: None,
@@ -120,12 +121,16 @@ impl App {
                 a.load_layout_file(&arg);
                 a.undo.clear();
             } else if arg.is_dir() {
+                // 지금 창(지금 탭)을 그 폴더로 (2.5 와 같게)
                 a.next_tab += 1;
                 let id = a.next_tab;
                 let act = a.active;
                 if let Some(pp) = a.panes.get_mut(&act) {
-                    pp.tabs.push(Tab::new(id, arg, Sort::default()));
-                    pp.cur = pp.tabs.len() - 1;
+                    let k = pp.cur.min(pp.tabs.len().saturating_sub(1));
+                    if let Some(t) = pp.tabs.get_mut(k) {
+                        let sort = t.sort;
+                        *t = Tab::new(id, arg, sort);
+                    }
                 }
             }
         }
@@ -315,17 +320,16 @@ impl App {
         self.layouts = v;
     }
     /// 지금 배치와 열린 탭을 상태 파일(*.ndir)로 저장하고 그 파일을 돌려줌. 같은 이름이 있으면 덮어쓰지 않고 번호를 붙임
-    pub(crate) fn write_layout(&self, name: &str) -> Option<PathBuf> {
+    pub(crate) fn write_layout(&self, d: &Path, name: &str) -> Option<PathBuf> {
         let mut s = self.snapshot();
         s.favorites.clear();
         s.ext_colors = None;
         s.zoom = None;
         s.use_colors = None;
-        let d = layout_dir();
-        std::fs::create_dir_all(&d).ok()?;
+        std::fs::create_dir_all(d).ok()?;
         let f = d.join(format!("{name}.ndir"));
         let f = if f.exists() {
-            ops::free_name(&d, &format!("{name}.ndir"), "")
+            ops::free_name(d, &format!("{name}.ndir"), "")
         } else {
             f
         };

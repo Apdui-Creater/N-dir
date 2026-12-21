@@ -507,6 +507,7 @@ struct App {
     drop_ready: bool,                                                // Windows: 끌어 넣기를 직접 받도록 창에 등록했는가
     skip_drop: Option<std::time::Instant>, // 우리가 직접 처리한 끌어다 놓기: 곧이어 운영체제가 알려 주는 같은 파일 목록은 무시
     zones: Vec<(Rect, PathBuf)>,           // 지난 화면에서 각 창의 목록 자리와 폴더 (밖에서 끌어다 놓을 때 어느 창인지 알기 위해)
+    pane_at: Vec<(Rect, PaneId)>,          // 지난 화면에서 각 창이 차지한 자리 (마우스 옆 단추가 마우스 아래 창에 적용되게)
     v_down: bool,                          // Ctrl+V 가 지난 화면에서 눌려 있었는지 (Windows)
     help: bool,
     fullscreen: bool,
@@ -711,20 +712,15 @@ fn link_dir(p: &Path) -> Option<PathBuf> {
     }
     #[cfg(windows)]
     {
-        let t = win::link_target(p)?;
-        if !win::is_remote(&t) {
-            return Some(t).filter(|t| t.is_dir());
-        }
-        // 네트워크 위치는 꺼져 있으면 확인에 수십 초가 걸려 화면이 멈춘다. 뒤쪽에서 잠깐만 확인하고, 답이 없으면 폴더가 아닌 것으로 보고 Windows 에 넘긴다
-        let (tx, rx) = std::sync::mpsc::channel();
-        let probe = t.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(probe.is_dir());
-        });
-        return match rx.recv_timeout(std::time::Duration::from_millis(1500)) {
-            Ok(true) => Some(t),
-            _ => None,
+        let (t, stored_dir) = win::link_target(p)?;
+        // 네트워크 위치는 직접 확인하지 않는다(꺼져 있으면 수십 초 멈춤). 바로가기 파일 안에 적혀 있는 "대상이 폴더인지" 기록으로 판단하고,
+        // 들어가 보는 일은 평소처럼 뒤쪽 작업이 하므로 서버가 느리거나 꺼져 있어도 화면은 멈추지 않는다
+        let dir = if win::is_remote(&t) {
+            stored_dir == Some(true)
+        } else {
+            t.is_dir()
         };
+        return Some(t).filter(|_| dir);
     }
     #[cfg(not(windows))]
     None
@@ -781,6 +777,7 @@ fn out_dir() -> PathBuf {
 /// 즐겨찾기 구성 창에서 고치는 중인 목록 (확인을 눌러야 반영)
 struct FavEdit {
     list: Vec<PathBuf>,
+    orig: Vec<PathBuf>, // 창을 열 때의 목록: 그 뒤에 따로 추가된 즐겨찾기를 [확인] 때 잃지 않기 위해
     sel: Option<usize>,
 }
 

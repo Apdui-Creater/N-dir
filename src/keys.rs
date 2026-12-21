@@ -12,6 +12,7 @@ impl App {
             self.v_down = down;
         }
         let a = self.active;
+        let pane_at = self.pane_at.clone();
         for (shift, ctrl) in std::mem::take(&mut self.tabs_in) {
             let d = if shift { -1 } else { 1 };
             if ctrl {
@@ -69,12 +70,17 @@ impl App {
             if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
                 acts.push(Act::Back(a));
             }
-            // 마우스 옆 단추: 뒤로·앞으로
+            // 마우스 옆 단추: 뒤로·앞으로. 마우스가 올라가 있는 창에 적용 (창 밖이면 활성 창)
+            let under = i
+                .pointer
+                .latest_pos()
+                .and_then(|q| pane_at.iter().find(|(r, _)| r.contains(q)).map(|x| x.1))
+                .unwrap_or(a);
             if i.pointer.button_pressed(egui::PointerButton::Extra1) {
-                acts.push(Act::Back(a));
+                acts.push(Act::Back(under));
             }
             if i.pointer.button_pressed(egui::PointerButton::Extra2) {
-                acts.push(Act::Fwd(a));
+                acts.push(Act::Fwd(under));
             }
             if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
                 acts.push(Act::Fwd(a));

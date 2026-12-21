@@ -815,7 +815,9 @@ impl eframe::App for App {
         let drives: Vec<(String, PathBuf)> = self.tree_kids.get(Path::new(fsx::PC)).cloned().unwrap_or_default();
         self.tree_load(&ctx, PathBuf::from(fsx::PC));
         let mut zones: Vec<(Rect, PathBuf)> = vec![];
+        self.pane_at.clear();
         for (pid, r) in rects {
+            self.pane_at.push((to_rect(r), pid));
             let Some(mut pane) = self.panes.remove(&pid) else { continue };
             if !pane.tab().loaded && pane.tab().pending.is_none() {
                 let p = pane.tab().path.clone();

@@ -845,19 +845,31 @@ impl App {
                     // Mac: Finder 의 "정보 가져오기" 창
                     #[cfg(target_os = "macos")]
                     {
-                        let esc = _p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-                        let _ = std::process::Command::new("osascript")
+                        // 경로는 명령문에 끼워 넣지 않고 인자로 넘긴다 (이름에 따옴표·줄바꿈이 있어도 안전)
+                        let run = std::process::Command::new("osascript")
                             .args([
+                                "-e",
+                                "on run argv",
                                 "-e",
                                 "tell application \"Finder\"",
                                 "-e",
-                                &format!("open information window of (POSIX file \"{esc}\" as alias)"),
+                                "open information window of (POSIX file (item 1 of argv) as alias)",
                                 "-e",
                                 "activate",
                                 "-e",
                                 "end tell",
+                                "-e",
+                                "end run",
                             ])
+                            .arg(&_p)
                             .spawn();
+                        if run.is_err() {
+                            self.notice = Some(Notice {
+                                text: "정보 창을 열지 못했습니다".into(),
+                                bad: true,
+                                retry: None,
+                            });
+                        }
                     }
                     #[cfg(not(any(windows, target_os = "macos")))]
                     {
@@ -945,10 +957,19 @@ impl App {
             Act::FavOrganize => {
                 self.fav_edit = Some(FavEdit {
                     list: self.favorites.clone(),
+                    orig: self.favorites.clone(),
                     sel: None,
                 });
             }
-            Act::FavSet(list) => {
+            Act::FavSet(mut list) => {
+                // 구성 창이 열려 있는 동안 따로 추가된 즐겨찾기(Ctrl+D 등)는 잃지 않고 끝에 붙임
+                if let Some(fe) = &self.fav_edit {
+                    for f in &self.favorites {
+                        if !fe.orig.contains(f) && !list.contains(f) {
+                            list.push(f.clone());
+                        }
+                    }
+                }
                 self.favorites = list;
                 self.fav_edit = None;
             }
@@ -970,8 +991,8 @@ impl App {
             Act::ShortcutMake(name) => {
                 let name: String = name.trim().chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
                 if !name.is_empty() {
-                    let made = self.write_layout(&name);
-                    self.scan_layouts();
+                    // 배치 메뉴의 "저장한 배치" 와 섞이지 않게 따로 둔다 (2.5 와 같게): 거기서 지워 바로가기가 말없이 망가지는 일이 없도록
+                    let made = self.write_layout(&data_dir().join("상태"), &name);
                     let text = match made {
                         None => Err("상태를 저장하지 못했습니다".to_string()),
                         Some(_f) => {
