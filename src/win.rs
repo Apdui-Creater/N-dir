@@ -1384,6 +1384,30 @@ pub fn known_folder(n: u8) -> Option<PathBuf> {
     }
 }
 
+/// 드라이브의 이름(볼륨 레이블). 알 수 없으면 빈 글자
+pub fn volume_label(root: &Path) -> String {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let w = wide(root.as_os_str());
+    let mut name = [0u16; 261];
+    unsafe {
+        if GetVolumeInformationW(
+            w.as_ptr(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            0,
+        ) == 0
+        {
+            return String::new();
+        }
+    }
+    let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..n])
+}
+
 /// 네트워크 위치인가: \\서버\공유 꼴이거나, 네트워크 드라이브로 연결된 문자
 pub fn is_remote(p: &Path) -> bool {
     use std::path::{Component, Prefix};

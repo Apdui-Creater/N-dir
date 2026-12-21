@@ -535,8 +535,12 @@ impl App {
                                 egui::RichText::new(if f.here {
                                     format!("찾는 곳: {}", f.root.display())
                                 } else {
-                                    "찾는 곳: 디스크 전체 (로컬 드라이브 모두. Windows 폴더·휴지통 같은 시스템 폴더는 건너뜀)"
-                                        .to_string()
+                                    if f.scope.is_empty() {
+                                        "찾는 곳: 디스크 전체 (네트워크 드라이브·Google Drive 제외. Windows 폴더·휴지통 같은 시스템 폴더는 건너뜀)"
+                                            .to_string()
+                                    } else {
+                                        format!("찾는 곳: {}  (네트워크 드라이브·Google Drive 제외, 시스템 폴더는 건너뜀)", f.scope)
+                                    }
                                 })
                                 .size(11.0)
                                 .color(Color32::GRAY),
@@ -701,13 +705,23 @@ impl App {
                     .into_iter()
                     .map(|e| e.path)
                     .filter(|_p| {
+                        // 네트워크 드라이브(꺼져 있으면 오래 멈춤)와 Google Drive(파일이 클라우드에 있어 훑기가 느림)는 뺀다
                         #[cfg(windows)]
-                        if win::is_remote(_p) {
+                        if win::is_remote(_p) || win::volume_label(_p).to_lowercase().contains("google drive") {
                             return false;
                         }
                         true
                     })
                     .collect()
+            };
+            f.scope = if f.here {
+                String::new()
+            } else {
+                roots
+                    .iter()
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
             };
             let (whole, q, cancel, c2) = (!f.here, f.query.clone(), f.cancel.clone(), ctx.clone());
             std::thread::spawn(move || extra::find(roots, q, cancel, whole, tx, move || c2.request_repaint()));

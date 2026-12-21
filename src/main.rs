@@ -340,6 +340,7 @@ enum Act {
     FavDel(usize),
     FavOrganize,
     TreeRefresh,
+    FindIn(PathBuf),
     FavSet(Vec<PathBuf>),
     MoveTab(PaneId, usize, usize),
     ShortcutAsk,
@@ -795,6 +796,7 @@ struct Find {
     query: String,
     root: PathBuf,
     here: bool,                   // 참 = 지금 폴더(root) 아래에서만, 거짓 = 디스크 전체
+    scope: String,                // 디스크 전체를 찾을 때 실제로 찾는 드라이브들 (화면 표시용)
     results: Vec<(PathBuf, i64)>, // 찾은 파일과 수정 시각. 최신순, 많으면 최신 limit_n 개만 남김
     skipped: Vec<PathBuf>,
     running: bool,
@@ -899,6 +901,7 @@ enum Ic {
     Refresh,
     Rename,
     Find,
+    FindIn,
     Grip,
     SplitR,
     SplitD,

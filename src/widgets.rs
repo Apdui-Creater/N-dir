@@ -474,6 +474,20 @@ pub(crate) fn icon(ui: &mut egui::Ui, kind: Ic, tip: &str, sense: Sense) -> egui
             p.circle_stroke(c + vec2(-1.5, -1.5), 4.3, s);
             p.line_segment([c + vec2(1.7, 1.7), c + vec2(5.5, 5.5)], Stroke::new(2.0, ink));
         }
+        Ic::FindIn => {
+            // 폴더 + 돋보기: 고른 폴더 안에서 찾기
+            let f = Rect::from_min_size(c + vec2(-7.5, -4.0), vec2(11.0, 8.5));
+            p.rect_filled(
+                Rect::from_min_size(f.min + vec2(0.0, -2.0), vec2(5.0, 3.0)),
+                1.0,
+                Color32::from_rgb(232, 176, 60),
+            );
+            p.rect_filled(f, 1.5, Color32::from_rgb(245, 196, 81));
+            let s = Stroke::new(1.5, ink);
+            p.circle_filled(c + vec2(2.5, 1.5), 3.4, Color32::WHITE);
+            p.circle_stroke(c + vec2(2.5, 1.5), 3.4, s);
+            p.line_segment([c + vec2(5.0, 4.0), c + vec2(8.0, 7.0)], Stroke::new(1.9, ink));
+        }
         Ic::Close => {
             let s = Stroke::new(1.4, ink);
             p.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], s);

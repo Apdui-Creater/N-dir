@@ -94,12 +94,27 @@ impl App {
             if icon(&mut hu, Ic::Find, "파일 찾기 (F3) — 디스크 전체에서", Sense::click()).clicked() {
                 acts.push(Act::FindOpen);
             }
+            // 트리에서 고른 폴더(없으면 활성 창의 폴더) 아래에서만 찾기
+            let spot = self
+                .tree_sel
+                .clone()
+                .or_else(|| cur.clone())
+                .filter(|d| d.as_path() != Path::new(fsx::PC));
+            let tip = match &spot {
+                Some(d) => format!("고른 폴더에서 파일 찾기\n{}", d.display()),
+                None => "고른 폴더에서 파일 찾기 (먼저 트리에서 폴더를 고르세요)".to_string(),
+            };
+            if icon(&mut hu, Ic::FindIn, &tip, Sense::click()).clicked() {
+                if let Some(d) = spot {
+                    acts.push(Act::FindIn(d));
+                }
+            }
             if icon(&mut hu, Ic::Refresh, "폴더 트리 새로 고침", Sense::click()).clicked() {
                 acts.push(Act::TreeRefresh);
             }
             // 창 번호 단추: 왼쪽 클릭 = 트리를 그 창의 폴더 위치로, 오른쪽 클릭 = 트리에서 고른 폴더를 그 창에서 열기
             let panes: Vec<PaneId> = self.pane_at.iter().map(|x| x.1).collect();
-            let room = ((hu.available_width() - 34.0) / 18.0).floor().max(0.0) as usize;
+            let room = ((hu.available_width() - 4.0) / 18.0).floor().max(0.0) as usize;
             for (k, pid) in panes.iter().enumerate().take(room).collect::<Vec<_>>().into_iter().rev() {
                 let (r, resp) = hu.allocate_exact_size(vec2(17.0, 17.0), Sense::click());
                 let resp = resp.on_hover_text(format!(
@@ -144,9 +159,12 @@ impl App {
                 }
             }
         }
-        hu.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.label(egui::RichText::new("폴더").size(12.0));
-        });
+        // 단추가 많아 자리가 없으면 "폴더" 글자는 생략
+        if hu.available_width() > 30.0 {
+            hu.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(egui::RichText::new("폴더").size(12.0));
+            });
+        }
         // 트리에서 고른 폴더(없으면 활성 창의 폴더)를 강조. 보여 주려는 폴더가 목록에 나타났으면 그 줄이 보이게 스크롤
         let marked = self.tree_sel.clone().or_else(|| cur.clone());
         let mut jump: Option<f32> = None;

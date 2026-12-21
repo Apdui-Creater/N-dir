@@ -1146,14 +1146,19 @@ impl App {
                 };
                 ctx.set_zoom_factor(self.zoom);
             }
-            Act::FindOpen => {
-                let root = self.cur_dir(self.active).unwrap_or_else(home);
+            // 찾기 창 열기. FindOpen = 디스크 전체에서, FindIn(폴더) = 그 폴더 아래에서만
+            Act::FindOpen | Act::FindIn(_) => {
+                let (root, here) = match a {
+                    Act::FindIn(p) => (p, true),
+                    _ => (self.cur_dir(self.active).unwrap_or_else(home), false),
+                };
                 match &mut self.find {
                     Some(f) => {
                         f.open = true;
                         f.focus = true;
                         if !f.running {
                             f.root = root;
+                            f.here = here;
                         }
                     }
                     None => {
@@ -1162,7 +1167,8 @@ impl App {
                             again: false,
                             query: String::new(),
                             root,
-                            here: false,
+                            here,
+                            scope: String::new(),
                             results: vec![],
                             skipped: vec![],
                             running: false,
