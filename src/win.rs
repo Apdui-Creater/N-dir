@@ -602,6 +602,9 @@ pub struct DropIn {
     pub note: Option<String>,
     /// 놓은 자리 (우리 창 안의 좌표, 화소). Windows 가 놓는 순간 알려 준 것 — 어느 프로그램이 활성인지와 상관없고, 그 뒤 마우스가 움직여도 변하지 않는다
     pub at: Option<(f32, f32)>,
+    /// 놓는 순간 Ctrl·Shift 가 눌려 있었는지 (다른 프로그램에서 끌어올 때는 우리 창이 키 입력을 받지 못하므로 Windows 가 알려 준 값을 쓴다)
+    pub ctrl: bool,
+    pub shift: bool,
 }
 /// 끌어 넣기를 받도록 등록한 우리 창
 static DROP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -986,7 +989,7 @@ mod droptarget {
         fn Drop(
             &self,
             data: Ref<IDataObject>,
-            _keys: MODIFIERKEYS_FLAGS,
+            keys: MODIFIERKEYS_FLAGS,
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
@@ -1001,6 +1004,7 @@ mod droptarget {
                         .as_bool();
                 ok.then_some((p.x as f32, p.y as f32))
             };
+            let (ctrl, shift) = (keys.0 & 0x8 != 0, keys.0 & 0x4 != 0); // MK_CONTROL, MK_SHIFT
             let paths = unsafe { Self::paths(d) };
             let item = if !paths.is_empty() {
                 DropIn {
@@ -1008,6 +1012,8 @@ mod droptarget {
                     temp: false,
                     note: None,
                     at,
+                    ctrl,
+                    shift,
                 }
             } else {
                 let (v, bad) = unsafe { Self::virtual_files(d) };
@@ -1028,6 +1034,8 @@ mod droptarget {
                     temp: true,
                     note,
                     at,
+                    ctrl,
+                    shift,
                 }
             };
             if let Ok(mut q) = DROPS.lock() {

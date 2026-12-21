@@ -906,7 +906,7 @@ impl eframe::App for App {
                 self.file_drag = None;
             }
         }
-        // 탐색기에서 끌어다 놓은 파일: 마우스가 있는 창(없으면 활성 창)의 폴더로 복사
+        // 밖에서 끌어다 놓은 파일: 놓을 때마다 한 묶음으로 따로 받는다 (묶음마다 놓은 자리와 눌린 키가 다를 수 있다)
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -915,23 +915,21 @@ impl eframe::App for App {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
+        #[allow(unused_mut)]
+        let mut groups: Vec<DropGroup> = vec![DropGroup {
+            at: None,
+            temp: false,
+            paths: dropped,
+            keys: None,
+        }];
         // Windows: 끌어 넣기를 직접 받음(win::droptarget) — 탐색기 파일은 경로로, 메일 첨부 등은 임시 폴더에 받아 쓴 파일로 들어옴
         #[cfg(windows)]
-        let mut temp_in: Vec<PathBuf> = vec![];
-        // 밖에서 끌어다 놓은 자리 (화면 점 단위). Windows 가 놓는 순간 알려 준 좌표
-        #[allow(unused_mut)]
-        let mut drop_at: Option<Pos2> = None;
-        #[cfg(windows)]
-        let dropped = {
+        {
             if !self.drop_ready {
                 let c = ctx.clone();
                 self.drop_ready = win::install_drop_target(move || c.request_repaint());
             }
-            let mut d = dropped;
             for it in win::take_drops() {
-                if let Some((x, y)) = it.at {
-                    drop_at = Some(Pos2::new(x, y) / ctx.pixels_per_point());
-                }
                 if let Some(n) = it.note {
                     self.notice = Some(Notice {
                         text: n,
@@ -939,79 +937,16 @@ impl eframe::App for App {
                         retry: None,
                     });
                 }
-                if it.temp {
-                    temp_in.extend(it.paths)
-                } else {
-                    d.extend(it.paths)
-                }
-            }
-            d
-        };
-        // 놓은 자리의 창: 그 창을 활성 창으로 만들고(놓은 곳이 곧 작업하는 곳), 그 창의 폴더로 받는다.
-        // 자리를 알 수 없을 때만(다른 운영체제 등) 마우스 위치, 그것도 없으면 활성 창으로 받는다
-        #[cfg(windows)]
-        let drop_at = drop_at.or_else(|| win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point()));
-        let drop_pane = drop_at.and_then(|p| self.pane_at.iter().find(|(r, _)| r.contains(p)).map(|x| x.1));
-        #[cfg(windows)]
-        let got_any = !temp_in.is_empty() || !dropped.is_empty();
-        #[cfg(not(windows))]
-        let got_any = !dropped.is_empty();
-        if got_any {
-            if let Some(pid) = drop_pane {
-                self.active = pid;
+                groups.push(DropGroup {
+                    at: it.at.map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point()),
+                    temp: it.temp,
+                    paths: it.paths,
+                    keys: Some((it.ctrl, it.shift)),
+                });
             }
         }
-        #[cfg(windows)]
-        if !temp_in.is_empty() {
-            let target = drop_pane
-                .and_then(|pid| self.cur_dir(pid))
-                .or_else(|| self.cur_dir(self.active))
-                .filter(|d| d != Path::new(fsx::PC) && d.is_dir());
-            match target {
-                // 임시 폴더에 받아 둔 것이므로 '이동'. 클립보드와는 상관없는 작업이라는 표시로 u64::MAX
-                Some(t) => self.run_transfer(&ctx, temp_in, t, true, Some(u64::MAX)),
-                None => {
-                    self.notice = Some(Notice {
-                        text: "놓을 폴더를 찾지 못했습니다 (ZIP 안·내 PC 에는 놓을 수 없습니다)".into(),
-                        bad: true,
-                        retry: None,
-                    })
-                }
-            }
-        }
-        let (lay, dropped): (Vec<PathBuf>, Vec<PathBuf>) = dropped
-            .into_iter()
-            .partition(|p| p.extension().map_or(false, |x| x == "ndir"));
-        if let Some(f) = lay.first() {
-            let d = layout_dir();
-            let _ = std::fs::create_dir_all(&d);
-            let to = ops::free_name(&d, &f.file_name().unwrap_or_default().to_string_lossy(), "");
-            let _ = std::fs::copy(f, &to);
-            self.scan_layouts();
-            self.load_layout_file(&to);
-        }
-        if self.skip_drop.map_or(false, |t| t.elapsed().as_secs_f32() < 2.0) && !dropped.is_empty() {
-            self.skip_drop = None;
-        } else if !dropped.is_empty() {
-            // 어느 창에 놓았는지: 놓은 자리의 창 (위에서 구함)
-            let target = drop_pane
-                .and_then(|pid| self.cur_dir(pid))
-                .or_else(|| drop_to.clone())
-                .or_else(|| self.cur_dir(self.active))
-                .filter(|d| d != Path::new(fsx::PC));
-            if let Some(t) = target {
-                let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
-                let files: Vec<PathBuf> = dropped
-                    .into_iter()
-                    .filter(|f| f.parent() != Some(t.as_path()) && !t.starts_with(f))
-                    .collect();
-                // 탐색기와 같은 규칙: 같은 드라이브면 이동, 다른 드라이브면 복사 (Ctrl 을 누르고 있으면 복사, Shift 면 이동)
-                let (ctrl, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
-                let copy = ctrl || (!shift && files.first().map_or(true, |f| root(f) != root(&t)));
-                if !files.is_empty() {
-                    self.run_transfer(&ctx, files, t, !copy, None);
-                }
-            }
+        for g in groups {
+            self.take_in(&ctx, g, &drop_to);
         }
         self.zones = zones;
         self.windows_ui(&ctx, &mut acts);
@@ -1273,6 +1208,88 @@ impl eframe::App for App {
                     )),
                     self.notice.as_ref().map_or("", |n| n.text.as_str())
                 );
+            }
+        }
+    }
+}
+
+/// 밖에서 끌어다 놓은 한 묶음
+struct DropGroup {
+    at: Option<Pos2>, // 놓은 자리 (모르면 None)
+    temp: bool,       // 임시 폴더에 받아 둔 것(메일 첨부 등)인가
+    paths: Vec<PathBuf>,
+    keys: Option<(bool, bool)>, // 놓는 순간의 (Ctrl, Shift). 모르면 None
+}
+
+impl App {
+    /// 밖에서 끌어다 놓은 한 묶음을 받는다: 놓은 자리의 창을 활성 창으로 만들고(놓은 곳이 곧 작업하는 곳) 그 창의 폴더로 받는다.
+    /// 자리를 알 수 없을 때만 마우스 위치, 그것도 없으면 활성 창으로 받는다
+    fn take_in(&mut self, ctx: &egui::Context, g: DropGroup, drop_to: &Option<PathBuf>) {
+        if g.paths.is_empty() {
+            return;
+        }
+        let at = g.at;
+        #[cfg(windows)]
+        let at = at.or_else(|| win::cursor_in_window().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point()));
+        let pane = at.and_then(|p| self.pane_at.iter().find(|(r, _)| r.contains(p)).map(|x| x.1));
+        if let Some(pid) = pane {
+            self.active = pid;
+        }
+        if g.temp {
+            let target = pane
+                .and_then(|pid| self.cur_dir(pid))
+                .or_else(|| self.cur_dir(self.active))
+                .filter(|d| d != Path::new(fsx::PC) && d.is_dir());
+            match target {
+                // 임시 폴더에 받아 둔 것이므로 '이동'. 클립보드와는 상관없는 작업이라는 표시로 u64::MAX
+                Some(t) => self.run_transfer(ctx, g.paths, t, true, Some(u64::MAX)),
+                None => {
+                    self.notice = Some(Notice {
+                        text: "놓을 폴더를 찾지 못했습니다 (ZIP 안·내 PC 에는 놓을 수 없습니다)".into(),
+                        bad: true,
+                        retry: None,
+                    })
+                }
+            }
+            return;
+        }
+        let (lay, dropped): (Vec<PathBuf>, Vec<PathBuf>) = g
+            .paths
+            .into_iter()
+            .partition(|p| p.extension().map_or(false, |x| x == "ndir"));
+        if let Some(f) = lay.first() {
+            let d = layout_dir();
+            let _ = std::fs::create_dir_all(&d);
+            let to = ops::free_name(&d, &f.file_name().unwrap_or_default().to_string_lossy(), "");
+            let _ = std::fs::copy(f, &to);
+            self.scan_layouts();
+            self.load_layout_file(&to);
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        if self.skip_drop.map_or(false, |t| t.elapsed().as_secs_f32() < 2.0) {
+            self.skip_drop = None; // 우리가 직접 처리한 끌어다 놓기를 운영체제가 다시 알려 준 것
+            return;
+        }
+        let target = pane
+            .and_then(|pid| self.cur_dir(pid))
+            .or_else(|| drop_to.clone())
+            .or_else(|| self.cur_dir(self.active))
+            .filter(|d| d != Path::new(fsx::PC));
+        if let Some(t) = target {
+            let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
+            let files: Vec<PathBuf> = dropped
+                .into_iter()
+                .filter(|f| f.parent() != Some(t.as_path()) && !t.starts_with(f))
+                .collect();
+            // 탐색기와 같은 규칙: 같은 드라이브면 이동, 다른 드라이브면 복사 (Ctrl 을 누르고 있으면 복사, Shift 면 이동)
+            let (ctrl, shift) = g
+                .keys
+                .unwrap_or_else(|| ctx.input(|i| (i.modifiers.command, i.modifiers.shift)));
+            let copy = ctrl || (!shift && files.first().map_or(true, |f| root(f) != root(&t)));
+            if !files.is_empty() {
+                self.run_transfer(ctx, files, t, !copy, None);
             }
         }
     }
