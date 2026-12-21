@@ -321,6 +321,10 @@ impl Index {
         out.kids = Default::default();
         *self = out;
     }
+    /// 방금 훑을 때 맨 위(드라이브) 폴더를 하나라도 아예 열지 못했는가
+    pub fn root_failed(&self) -> bool {
+        self.incomplete.iter().any(|&(id, whole)| whole && self.dirs[id as usize].parent == NONE)
+    }
     fn push_dir(&mut self, parent: u32, name: &str) -> Option<u32> {
         if self.dirs.len() as u64 + 1 >= u32::MAX as u64 || self.arena.len() as u64 + name.len() as u64 > u32::MAX as u64 {
             return None;
@@ -934,8 +938,14 @@ pub fn spawn_build(
                     publish(&cache, &tx, |cur| {
                         // 열지 못한 폴더·일부 항목을 못 읽은 폴더는 전에 훑어 둔 것에서 채운다
                         // (드라이브가 통째로 끊겼으면 그 드라이브 전체를 그대로 둔다)
-                        if let Some(t) = cur.and_then(|c| c.tail_index()) {
-                            s.fill_from(&t);
+                        let old_tail = cur.and_then(|c| c.tail_index());
+                        // 드라이브 맨 위를 아예 못 열었으면(VPN 이 꺼져 있는 등) 훑은 시각을 새로 매기지 않는다.
+                        // 새로 매기면 다시 연결한 뒤에도 하루를 기다려야 다시 훑기 때문이다
+                        if s.root_failed() {
+                            s.built = old_tail.as_ref().map_or(0, |t| t.built);
+                        }
+                        if let Some(t) = &old_tail {
+                            s.fill_from(t);
                         }
                         let head = match cur {
                             Some(c) => c.head_index(),
@@ -1530,6 +1540,7 @@ mod tests {
         let es = empty.to_string_lossy().into_owned();
         old_e.dirs[0].len = es.len() as u16;
         old_e.arena.extend_from_slice(es.as_bytes());
+        assert!(gone.root_failed() && !new.root_failed());
         gone.fill_from(&old_e);
         assert_eq!(plain_names(&gone, "투심", None).len(), 5);
         // 저장했다 읽어도 읽지 못한 항목 수가 남는다

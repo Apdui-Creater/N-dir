@@ -569,7 +569,13 @@ impl App {
                                     let age = ago(ix.built);
                                     let slow = ix
                                         .tail_built()
-                                        .map(|t| format!(" (네트워크·Google Drive는 {} 기준)", ago(t)))
+                                        .map(|t| {
+                                            if t == 0 {
+                                                " (네트워크·Google Drive는 연결되지 않아 아직 훑지 못함)".to_string()
+                                            } else {
+                                                format!(" (네트워크·Google Drive는 {} 기준)", ago(t))
+                                            }
+                                        })
                                         .unwrap_or_default();
                                     let mut failed = String::new();
                                     if ix.failed > 0 {
