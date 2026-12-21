@@ -10,6 +10,8 @@ pub enum FindMsg {
     Skip(PathBuf),
     /// 맞는 파일의 전체 수 (색인에서 찾았을 때)
     Total(usize),
+    /// 색인에는 있었지만 지금은 없는 파일 (색인을 만든 뒤에 지워짐): 결과에서 뺀다
+    Gone(Vec<PathBuf>),
     Done,
 }
 

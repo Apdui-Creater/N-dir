@@ -326,14 +326,16 @@ impl App {
         }
     }
 
-    /// 파일 색인을 뒤에서 만든다. fresh_only 면 저장해 둔 것은 건너뛰고 새로 훑기만 한다. 이미 만드는 중이면 아무 일도 하지 않음
-    pub(crate) fn index_start(&mut self, fresh_only: bool, wake: impl Fn() + Send + 'static) {
+    /// 파일 색인을 뒤에서 만든다. force 면 네트워크·Google Drive 도 바로 다시 훑는다(아니면 30분에 한 번). 이미 만드는 중이면 아무 일도 하지 않음
+    pub(crate) fn index_start(&mut self, force: bool, wake: impl Fn() + Send + 'static) {
         index::spawn_build(
-            local_drives,
+            search_drives,
             data_dir().join("index.bin"),
-            fresh_only,
+            self.index.clone(),
+            force,
             self.index_count.clone(),
             self.index_busy.clone(),
+            self.index_stage.clone(),
             self.index_tx.clone(),
             wake,
         );
@@ -418,8 +420,18 @@ impl App {
                 }
             });
         }
+        let mut got_ix = false;
         while let Ok(ix) = self.index_rx.try_recv() {
             self.index = Some(ix);
+            got_ix = true;
+        }
+        // 색인이 새로 오면, 찾기 창에 쳐 둔 검색어로 다시 찾는다 (색인을 만드는 동안 친 검색어도 끝나면 바로 찾아짐)
+        if got_ix {
+            if let Some(f) = &mut self.find {
+                if f.open && !f.query.trim().is_empty() {
+                    f.typed = Some(std::time::Instant::now());
+                }
+            }
         }
         if let Some(f) = &mut self.find {
             if let Some(rx) = &f.rx {
@@ -439,6 +451,12 @@ impl App {
                             f.total = n;
                             f.limit = n > f.limit_n;
                         }
+                        extra::FindMsg::Gone(v) => {
+                            let gone: std::collections::HashSet<PathBuf> = v.into_iter().collect();
+                            let n0 = f.results.len();
+                            f.results.retain(|(p, _)| !gone.contains(p));
+                            f.total = f.total.saturating_sub(n0 - f.results.len());
+                        }
                         extra::FindMsg::Done => f.running = false,
                     }
                 }
@@ -455,19 +473,29 @@ impl App {
     }
 }
 
-/// 찾기·색인의 대상이 되는 드라이브: 이 PC 에 달린 로컬 드라이브. 네트워크 드라이브(꺼져 있으면 오래 멈춤)와
-/// Google Drive(파일이 클라우드에 있어 훑기가 느림)는 뺀다
-pub(crate) fn local_drives() -> Vec<PathBuf> {
-    fsx::scan(Path::new(fsx::PC))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| e.path)
-        .filter(|_p| {
-            #[cfg(windows)]
-            if win::is_remote(_p) || win::volume_label(_p).to_lowercase().contains("google drive") {
-                return false;
-            }
-            true
-        })
-        .collect()
+/// 찾기·색인 대상 드라이브: (빠른 것, 느린 것). 느린 것 = 네트워크 드라이브와 Google Drive(파일이 클라우드에 있어 훑기가 느림).
+/// 색인은 빠른 것을 먼저 훑어 쓰게 하고, 느린 것은 그 뒤에 훑어 붙인다
+pub(crate) fn search_drives() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut fast, mut slow) = (vec![], vec![]);
+    for p in fsx::scan(Path::new(fsx::PC)).unwrap_or_default().into_iter().map(|e| e.path) {
+        #[cfg(windows)]
+        if win::is_remote(&p) || win::volume_label(&p).to_lowercase().contains("google drive") {
+            slow.push(p);
+            continue;
+        }
+        fast.push(p);
+    }
+    // 시험용: 느린 드라이브 흉내 (스크립트로 돌릴 때만)
+    if std::env::var_os("NDIR_SCRIPT").is_some() {
+        if let Some(p) = std::env::var_os("NDIR_SLOW") {
+            slow.push(PathBuf::from(p));
+        }
+    }
+    (fast, slow)
+}
+/// 디스크 전체를 직접 훑을 때의 대상: 빠른 드라이브 먼저, 느린 드라이브는 뒤에
+pub(crate) fn all_drives() -> Vec<PathBuf> {
+    let (mut fast, slow) = search_drives();
+    fast.extend(slow);
+    fast
 }

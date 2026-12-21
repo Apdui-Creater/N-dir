@@ -50,6 +50,7 @@ impl App {
             index_rx,
             index_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             index_busy: Arc::new(AtomicBool::new(false)),
+            index_stage: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             size_tx,
             size_rx,
             size_cancel: Arc::new(AtomicBool::new(false)),

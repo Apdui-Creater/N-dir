@@ -21,13 +21,29 @@ struct FileRec {
 }
 const NONE: u32 = u32::MAX;
 
+/// 색인의 뒷부분(느린 드라이브: 네트워크·Google Drive)이 시작되는 자리와 그 부분을 훑은 시각
+#[derive(Clone, Copy)]
+struct Tail {
+    dirs: u32,
+    files: u32,
+    arena: u32,
+    roots: u32,
+    built: i64,
+    failed: u32,
+}
+
+#[derive(Clone)]
 pub struct Index {
     dirs: Vec<DirRec>,
     files: Vec<FileRec>,
     arena: Vec<u8>, // 이름들을 이어 붙인 것 (UTF-8)
     pub roots: Vec<PathBuf>,
-    /// 만든 시각 (1970년부터의 초)
+    /// 만든 시각 (1970년부터의 초). 느린 드라이브 부분이 붙어 있으면 앞부분(로컬)을 훑은 시각
     pub built: i64,
+    /// 느린 드라이브 부분. 로컬은 자주, 느린 드라이브는 가끔 다시 훑으려고 따로 표시해 둔다
+    tail: Option<Tail>,
+    /// 열지 못한 폴더 수 (권한이 없는 다른 사용자 폴더 등). 그 안의 파일은 색인에 없다
+    pub failed: u32,
 }
 
 /// 색인에 넣지 않는 폴더인가. depth = 드라이브 맨 위에서 몇 단계 아래의 폴더 안인지 (0 = 드라이브 바로 아래)
@@ -62,14 +78,91 @@ impl Index {
         }
         p
     }
-    /// 이 경로가 색인에 들어 있는 드라이브 아래인가
-    pub fn covers(&self, p: &Path) -> bool {
+    /// 느린 드라이브 부분을 훑은 시각 (그런 부분이 없으면 None)
+    pub fn tail_built(&self) -> Option<i64> {
+        self.tail.map(|t| t.built)
+    }
+    /// 다른 색인을 뒤에 이어 붙인다(붙인 쪽이 "느린 드라이브 부분"이 된다). 크기가 한도를 넘으면 붙이지 않고 그대로 돌려준다
+    pub fn append(mut self, o: Index) -> Index {
+        let (d0, f0, a0) = (self.dirs.len() as u64, self.files.len() as u64, self.arena.len() as u64);
+        let max = u32::MAX as u64 - 1;
+        if self.tail.is_some()
+            || d0 + o.dirs.len() as u64 > max
+            || f0 + o.files.len() as u64 > max
+            || a0 + o.arena.len() as u64 > max
+        {
+            return self;
+        }
+        let (d0, a0) = (d0 as u32, a0 as u32);
+        self.tail = Some(Tail {
+            dirs: d0,
+            files: f0 as u32,
+            arena: a0,
+            roots: self.roots.len() as u32,
+            built: o.built,
+            failed: o.failed,
+        });
+        self.failed = self.failed.saturating_add(o.failed);
+        self.dirs.extend(o.dirs.iter().map(|d| DirRec {
+            parent: if d.parent == NONE { NONE } else { d.parent + d0 },
+            off: d.off + a0,
+            len: d.len,
+        }));
+        self.files.extend(o.files.iter().map(|f| FileRec {
+            dir: f.dir + d0,
+            off: f.off + a0,
+            ..*f
+        }));
+        self.arena.extend_from_slice(&o.arena);
+        self.roots.extend(o.roots);
+        self
+    }
+    /// 느린 드라이브 부분만 떼어 낸 색인 (새로 훑은 로컬 색인 뒤에 다시 붙여 쓰려고)
+    pub fn tail_index(&self) -> Option<Index> {
+        let t = self.tail?;
+        Some(Index {
+            dirs: self.dirs[t.dirs as usize..]
+                .iter()
+                .map(|d| DirRec {
+                    parent: if d.parent == NONE { NONE } else { d.parent - t.dirs },
+                    off: d.off - t.arena,
+                    len: d.len,
+                })
+                .collect(),
+            files: self.files[t.files as usize..]
+                .iter()
+                .map(|f| FileRec {
+                    dir: f.dir - t.dirs,
+                    off: f.off - t.arena,
+                    ..*f
+                })
+                .collect(),
+            arena: self.arena[t.arena as usize..].to_vec(),
+            roots: self.roots[t.roots as usize..].to_vec(),
+            built: t.built,
+            tail: None,
+            failed: t.failed,
+        })
+    }
+    /// 이 폴더가 색인에 들어 있는가 (색인을 만든 뒤에 생긴 폴더나 건너뛴 폴더면 false)
+    pub fn has_dir(&self, p: &Path) -> bool {
+        self.dir_id(p).is_some()
+    }
+    /// 이 경로가 들어 있는 색인의 맨 위(드라이브) 경로. 없으면 경로 그대로
+    pub fn root_of(&self, p: &Path) -> PathBuf {
         let s = p.to_string_lossy().to_lowercase();
-        self.roots.iter().any(|r| s.starts_with(&r.to_string_lossy().to_lowercase()))
+        self.roots
+            .iter()
+            .filter(|r| s.starts_with(&r.to_string_lossy().to_lowercase()))
+            .max_by_key(|r| r.as_os_str().len())
+            .cloned()
+            .unwrap_or_else(|| p.to_path_buf())
     }
     /// 경로에 해당하는 폴더 번호 (색인에 없으면 None)
     fn dir_id(&self, p: &Path) -> Option<u32> {
         let s = p.to_string_lossy();
+        #[cfg(target_os = "macos")]
+        let s = nfc_hangul(&s).into_owned();
         let (ri, root) = self
             .dirs
             .iter()
@@ -122,6 +215,7 @@ impl Index {
             q0.todo.push((id, 0, r.clone()));
         }
         let q = (Mutex::new(q0), Condvar::new());
+        let failed = AtomicUsize::new(0);
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
         let locals: Vec<Local> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..workers)
@@ -152,12 +246,19 @@ impl Index {
                             };
                             let mut subs: Vec<String> = vec![];
                             let before = me.files.len();
-                            if let Ok(rd) = std::fs::read_dir(&dir) {
+                            let rd = std::fs::read_dir(&dir);
+                            if rd.is_err() {
+                                failed.fetch_add(1, Ordering::Relaxed);
+                            }
+                            if let Ok(rd) = rd {
                                 for e in rd.flatten() {
                                     let Ok(ft) = e.file_type() else { continue };
                                     let name = e.file_name();
                                     let name = name.to_string_lossy();
-                                    if name.len() > u16::MAX as usize {
+                                    // Mac 은 한글 이름을 자모가 나뉜 꼴로 주기도 한다 → 한 글자로 모아 둔다 (검색어와 맞도록)
+                                    #[cfg(target_os = "macos")]
+                                    let name = std::borrow::Cow::<str>::Owned(nfc_hangul(&name).into_owned());
+                                    if name.len() > u16::MAX as usize || hidden(&e, &name, ft.is_dir()) {
                                         continue;
                                     }
                                     if ft.is_dir() {
@@ -226,6 +327,8 @@ impl Index {
             arena,
             roots,
             built: now(),
+            tail: None,
+            failed: failed.load(Ordering::Relaxed).min(u32::MAX as usize) as u32,
         })
     }
 
@@ -314,7 +417,7 @@ impl Index {
     }
 
     // ---- 파일로 저장하고 읽기 (다음 실행 때 다시 훑지 않고 바로 쓰기 위해). 형식: 표식 + 개수들 + 내용
-    const MAGIC: &'static [u8; 8] = b"NDIRIX01";
+    const MAGIC: &'static [u8; 8] = b"NDIRIX02";
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         use std::io::Write;
@@ -323,6 +426,19 @@ impl Index {
             let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
             w.write_all(Self::MAGIC)?;
             w.write_all(&self.built.to_le_bytes())?;
+            // 느린 드라이브 부분의 시작 자리 (없으면 전부 NONE)
+            let t = self.tail.unwrap_or(Tail {
+                dirs: NONE,
+                files: NONE,
+                arena: NONE,
+                roots: NONE,
+                built: 0,
+                failed: 0,
+            });
+            for v in [t.dirs, t.files, t.arena, t.roots, t.failed, self.failed] {
+                w.write_all(&v.to_le_bytes())?;
+            }
+            w.write_all(&t.built.to_le_bytes())?;
             w.write_all(&(self.roots.len() as u32).to_le_bytes())?;
             for r in &self.roots {
                 let s = r.to_string_lossy();
@@ -346,7 +462,7 @@ impl Index {
             w.write_all(&self.arena)?;
             w.flush()?;
         }
-        let _ = std::fs::remove_file(path);
+        // 이전 색인을 먼저 지우지 않고 한 번에 바꿔치기한다 (바꾸다 실패해도 이전 색인은 남는다)
         std::fs::rename(&tmp, path)
     }
 
@@ -364,6 +480,24 @@ impl Index {
         }
         let u32_of = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
         let built = i64::from_le_bytes(take(8)?.try_into().ok()?);
+        let t = [
+            u32_of(take(4)?),
+            u32_of(take(4)?),
+            u32_of(take(4)?),
+            u32_of(take(4)?),
+            u32_of(take(4)?),
+            u32_of(take(4)?),
+        ];
+        let t_built = i64::from_le_bytes(take(8)?.try_into().ok()?);
+        let tail = (t[0] != NONE).then_some(Tail {
+            dirs: t[0],
+            files: t[1],
+            arena: t[2],
+            roots: t[3],
+            built: t_built,
+            failed: t[4],
+        });
+        let failed = t[5];
         let nroots = u32_of(take(4)?) as usize;
         let mut roots = vec![];
         for _ in 0..nroots.min(64) {
@@ -404,14 +538,80 @@ impl Index {
             .enumerate()
             .all(|(i, d)| ok_name(d.off, d.len) && (d.parent == NONE || (d.parent as usize) < i));
         let files_ok = files.iter().all(|f| ok_name(f.off, f.len) && (f.dir as usize) < dirs.len());
-        (dirs_ok && files_ok).then_some(Index {
+        // 느린 드라이브 부분의 경계: 범위 안이고, 그 부분의 폴더·파일·이름이 경계를 넘나들지 않는지
+        let tail_ok = tail.is_none_or(|t| {
+            let (td, tf, ta) = (t.dirs as usize, t.files as usize, t.arena);
+            td <= dirs.len()
+                && tf <= files.len()
+                && ta as usize <= arena.len()
+                && t.roots as usize <= roots.len()
+                && dirs[td..]
+                    .iter()
+                    .all(|d| d.off >= ta && (d.parent == NONE || d.parent >= t.dirs))
+                && dirs[..td].iter().all(|d| d.off < ta || d.len == 0)
+                && files[tf..].iter().all(|f| f.off >= ta && f.dir >= t.dirs)
+                && files[..tf].iter().all(|f| f.dir < t.dirs)
+        });
+        (dirs_ok && files_ok && tail_ok).then_some(Index {
             dirs,
             files,
             arena,
             roots,
             built,
+            tail,
+            failed,
         })
     }
+}
+
+/// 색인에서 빼는 항목: 숨김 파일·폴더, 시스템 파일(desktop.ini, Thumbs.db 등), Office 가 문서를 열어 둘 때 만드는 ~$ 임시 파일.
+/// 폴더는 시스템 속성만으로는 빼지 않는다 (아이콘을 바꾼 일반 폴더에도 붙는 일이 있어서)
+fn hidden(e: &std::fs::DirEntry, name: &str, is_dir: bool) -> bool {
+    if !is_dir && name.starts_with("~$") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let a = e.metadata().map_or(0, |m| m.file_attributes());
+        const HIDDEN: u32 = 0x2;
+        const SYSTEM: u32 = 0x4;
+        if is_dir { a & HIDDEN != 0 } else { a & (HIDDEN | SYSTEM) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (e, is_dir);
+        name.starts_with('.')
+    }
+}
+
+/// 자모가 나뉜 한글(ᄐ+ᅮ → 투)을 한 글자로 모은다. 한글 자모가 없으면 그대로
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn nfc_hangul(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.chars().any(|c| ('\u{1100}'..='\u{11FF}').contains(&c)) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let v: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < v.len() {
+        let c = v[i];
+        let l = c as u32;
+        if (0x1100..=0x1112).contains(&l) && i + 1 < v.len() && (0x1161..=0x1175).contains(&(v[i + 1] as u32)) {
+            let vi = v[i + 1] as u32 - 0x1161;
+            let mut ti = 0;
+            i += 2;
+            if i < v.len() && (0x11A8..=0x11C2).contains(&(v[i] as u32)) {
+                ti = v[i] as u32 - 0x11A7;
+                i += 1;
+            }
+            out.push(char::from_u32(0xAC00 + ((l - 0x1100) * 21 + vi) * 28 + ti).unwrap_or(c));
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 pub fn now() -> i64 {
@@ -420,14 +620,23 @@ pub fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// 느린 드라이브(네트워크·Google Drive)는 이 시간(초)이 지나야 다시 훑는다. 로컬은 찾기 창을 열 때마다(5분 넘게 묵었으면) 다시 훑는다
+pub const SLOW_AGE: i64 = 1800;
+
 /// 뒤에서 색인을 만들어 보내 준다: 저장해 둔 것이 있으면 먼저 그것을(바로 쓸 수 있게), 이어서 새로 훑은 것을.
-/// fresh_only 면 저장해 둔 것은 건너뛴다(이미 쓰고 있을 때)
+/// roots 는 (빠른 드라이브, 느린 드라이브). 로컬을 먼저 훑어 보내고, 느린 드라이브는 그 뒤에 훑어 붙인다
+/// (느린 드라이브 때문에 로컬 검색까지 기다리지 않게).
+/// prev = 지금 쓰고 있는 색인(있으면 저장해 둔 것은 읽지 않는다). force 면 느린 드라이브도 무조건 다시 훑는다.
+/// stage: 0 = 쉬는 중, 1 = 로컬 훑는 중, 2 = 느린 드라이브 훑는 중
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_build(
-    roots: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+    roots: impl FnOnce() -> (Vec<PathBuf>, Vec<PathBuf>) + Send + 'static,
     cache: PathBuf,
-    fresh_only: bool,
+    prev: Option<Arc<Index>>,
+    force: bool,
     count: Arc<AtomicUsize>,
     busy: Arc<AtomicBool>,
+    stage: Arc<AtomicUsize>,
     tx: std::sync::mpsc::Sender<Arc<Index>>,
     wake: impl Fn() + Send + 'static,
 ) {
@@ -435,23 +644,56 @@ pub fn spawn_build(
         return; // 이미 만드는 중
     }
     std::thread::spawn(move || {
-        let roots = roots(); // 드라이브 목록을 묻는 일도 뒤에서 (드라이브가 잠들어 있으면 시간이 걸릴 수 있다)
-        if !fresh_only {
+        let (fast, slow) = roots(); // 드라이브 목록을 묻는 일도 뒤에서 (드라이브가 잠들어 있으면 시간이 걸릴 수 있다)
+        let all: Vec<PathBuf> = fast.iter().chain(&slow).cloned().collect();
+        let mut old = prev;
+        if old.is_none() {
             // 저장해 둔 색인이 지금의 드라이브 구성과 같을 때만 쓴다
-            if let Some(ix) = Index::load(&cache).filter(|ix| ix.roots == roots) {
-                let _ = tx.send(Arc::new(ix));
+            if let Some(ix) = Index::load(&cache).filter(|ix| ix.roots == all) {
+                let ix = Arc::new(ix);
+                let _ = tx.send(ix.clone());
                 wake();
+                old = Some(ix);
             }
         }
-        count.store(0, Ordering::Relaxed);
+        // 전에 훑어 둔 느린 드라이브 부분 (드라이브 구성이 그대로일 때만 쓸 수 있다)
+        let old_tail = old.and_then(|o| o.tail_index()).filter(|t| t.roots == slow);
         let never = AtomicBool::new(false);
-        if let Some(ix) = Index::build(roots, &never, &count) {
+        let done = |ix: Index| {
             if let Some(d) = cache.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
             let _ = ix.save(&cache);
             let _ = tx.send(Arc::new(ix));
+        };
+        stage.store(1, Ordering::Relaxed);
+        count.store(0, Ordering::Relaxed);
+        if let Some(a) = Index::build(fast, &never, &count) {
+            let reuse = !force && old_tail.as_ref().is_some_and(|t| now() - t.built < SLOW_AGE);
+            if slow.is_empty() {
+                done(a);
+            } else if let (true, Some(t)) = (reuse, &old_tail) {
+                done(a.append(t.clone()));
+            } else {
+                // 느린 드라이브를 훑는 동안 쓸 것을 먼저 보낸다: 새 로컬 + (있으면) 전에 훑어 둔 느린 드라이브 부분
+                let _ = tx.send(Arc::new(match &old_tail {
+                    Some(t) => a.clone().append(t.clone()),
+                    None => a.clone(),
+                }));
+                wake();
+                stage.store(2, Ordering::Relaxed);
+                count.store(0, Ordering::Relaxed);
+                if let Some(s) = Index::build(slow, &never, &count) {
+                    // 하나도 못 읽었으면(연결이 끊긴 경우 등) 전에 훑어 둔 것을 지우지 않고 그대로 둔다
+                    let s = match old_tail {
+                        Some(t) if s.files() == 0 && t.files() > 0 => t,
+                        _ => s,
+                    };
+                    done(a.append(s));
+                }
+            }
         }
+        stage.store(0, Ordering::Relaxed);
         busy.store(false, Ordering::SeqCst);
         wake();
     });
@@ -818,6 +1060,8 @@ mod tests {
         assert_eq!(han_to_eng("값"), "rkqt");
         assert_eq!(cho_of('투'), Some('ㅌ'));
         assert_eq!(cho_of('a'), None);
+        assert_eq!(nfc_hangul("\u{1110}\u{116E}\u{1109}\u{1175}\u{11B7}.docx"), "투심.docx");
+        assert_eq!(nfc_hangul("abc 투심"), "abc 투심");
     }
 
     #[test]
@@ -866,6 +1110,8 @@ mod tests {
             "딜/메모.txt",
             "기타/투심 요약.pdf",
             "report.PDF",
+            "딜/투심/~$심보고서_v2.docx",
+            "딜/.숨김 투심.txt",
         ] {
             std::fs::write(d.join(p), "x").unwrap();
         }
@@ -900,7 +1146,29 @@ mod tests {
         assert!(names(&ix, "투심", Some(&d.join("없는 폴더"))).is_empty());
         assert_eq!(ix.search("투심", None, 2, &never).0.len(), 2, "한도까지만");
         assert_eq!(ix.search("투심", None, 2, &never).1, 3, "맞는 전체 수는 따로 알려 줌");
-        assert!(ix.covers(&d.join("딜")) && !ix.covers(Path::new("/없는/곳")));
+        assert!(
+            ix.has_dir(&d.join("딜/투심")) && !ix.has_dir(&d.join("딜/새 폴더")),
+            "색인에 없는 폴더는 따로 알 수 있다"
+        );
+        assert_eq!(ix.root_of(&d.join("딜/메모.txt")), d);
+        // 느린 드라이브 부분을 붙이고 떼어도 같다. 붙인 부분에서도 찾고, 범위 지정도 맞다
+        let slow = d.join("기타");
+        let local = Index::build(vec![d.join("딜")], &never, &count).unwrap();
+        let tail = Index::build(vec![slow.clone()], &never, &count).unwrap();
+        let joined = local.clone().append(tail);
+        assert_eq!(joined.files(), 4);
+        assert_eq!(names(&joined, "투심", None).len(), 3);
+        assert_eq!(names(&joined, "투심", Some(&slow)), vec!["투심 요약.pdf"]);
+        assert_eq!(names(&joined, "ㅔㅇㄹ", None), vec!["투심 요약.pdf"]);
+        let back = joined.tail_index().unwrap();
+        assert_eq!((back.files(), back.roots.clone()), (1, vec![slow.clone()]));
+        assert_eq!(names(&back, "투심", None), vec!["투심 요약.pdf"]);
+        let f2 = d.join("ix2.bin");
+        joined.save(&f2).unwrap();
+        let re = Index::load(&f2).unwrap();
+        assert!(re.tail_built().is_some());
+        assert_eq!(names(&re, "투심", Some(&slow)), vec!["투심 요약.pdf"]);
+        assert_eq!(re.tail_index().unwrap().files(), 1);
         // 저장했다 읽어도 같다. 잘린 파일은 받지 않는다
         let f = d.join("ix.bin");
         ix.save(&f).unwrap();

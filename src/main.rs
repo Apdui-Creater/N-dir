@@ -484,6 +484,7 @@ struct App {
     index_rx: Receiver<Arc<index::Index>>,
     index_count: Arc<std::sync::atomic::AtomicUsize>, // 색인을 만드는 동안 지금까지 찾은 파일 수
     index_busy: Arc<AtomicBool>,                      // 색인을 만드는 중
+    index_stage: Arc<std::sync::atomic::AtomicUsize>, // 1 = 로컬 훑는 중, 2 = 네트워크·Google Drive 훑는 중
     size_tx: Sender<(u64, PathBuf, u64, usize)>,
     size_rx: Receiver<(u64, PathBuf, u64, usize)>,
     size_cancel: Arc<AtomicBool>,

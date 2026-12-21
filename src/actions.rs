@@ -1159,7 +1159,7 @@ impl App {
                 // 색인이 없거나 5분 넘게 묵었으면 뒤에서 다시 만든다 (쓰던 색인은 새것이 올 때까지 그대로 씀)
                 if self.index.as_ref().is_none_or(|ix| index::now() - ix.built > 300) {
                     let c = ctx.clone();
-                    self.index_start(self.index.is_some(), move || c.request_repaint());
+                    self.index_start(false, move || c.request_repaint());
                 }
                 match &mut self.find {
                     Some(f) => {

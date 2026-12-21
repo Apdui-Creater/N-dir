@@ -1075,6 +1075,15 @@ impl eframe::App for App {
                         }
                     }
                     // findall <이름>: 디스크 전체에서 찾기 (찾기 창의 [찾기]를 누른 것과 같게)
+                    // findin 폴더::검색어 — 그 폴더 안에서만 찾기
+                    "findin" => {
+                        if let Some((d, q)) = arg.split_once("::") {
+                            self.apply(&ctx, Act::FindIn(PathBuf::from(d)));
+                            if let Some(f) = &mut self.find {
+                                f.query = q.to_string();
+                            }
+                        }
+                    }
                     "findall" => {
                         self.apply(&ctx, Act::FindOpen);
                         if let Some(f) = &mut self.find {

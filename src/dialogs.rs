@@ -486,6 +486,7 @@ impl App {
         let ix = self.index.clone();
         let ix_busy = self.index_busy.load(Ordering::Relaxed);
         let ix_count = self.index_count.load(Ordering::Relaxed);
+        let ix_slow = self.index_stage.load(Ordering::Relaxed) == 2;
         let Some(f) = &mut self.find else { return };
         if !f.open {
             return;
@@ -540,10 +541,10 @@ impl App {
                                     format!("찾는 곳: {}", f.root.display())
                                 } else {
                                     if f.scope.is_empty() {
-                                        "찾는 곳: 디스크 전체 (네트워크 드라이브·Google Drive 제외. Windows 폴더·휴지통 같은 시스템 폴더는 건너뜀)"
+                                        "찾는 곳: 디스크 전체 (네트워크 드라이브·Google Drive 포함. Windows 폴더·휴지통 같은 시스템 폴더는 건너뜀)"
                                             .to_string()
                                     } else {
-                                        format!("찾는 곳: {}  (네트워크 드라이브·Google Drive 제외, 시스템 폴더는 건너뜀)", f.scope)
+                                        format!("찾는 곳: {}  (시스템 폴더는 건너뜀)", f.scope)
                                     }
                                 })
                                 .size(11.0)
@@ -554,21 +555,39 @@ impl App {
                         ui.horizontal(|ui| {
                             let (text, tip) = match &ix {
                                 Some(ix) => {
-                                    let age = (index::now() - ix.built).max(0);
-                                    let age = if age < 90 {
-                                        "방금".to_string()
-                                    } else if age < 5400 {
-                                        format!("{}분 전", age / 60)
+                                    let ago = |t: i64| {
+                                        let age = (index::now() - t).max(0);
+                                        if age < 90 {
+                                            "방금".to_string()
+                                        } else if age < 5400 {
+                                            format!("{}분 전", age / 60)
+                                        } else {
+                                            format!("{}시간 전", age / 3600)
+                                        }
+                                    };
+                                    let age = ago(ix.built);
+                                    let slow = ix
+                                        .tail_built()
+                                        .map(|t| format!(" (네트워크·Google Drive는 {} 기준)", ago(t)))
+                                        .unwrap_or_default();
+                                    let failed = if ix.failed > 0 {
+                                        format!(" · 열지 못한 폴더 {}개", ix.failed)
                                     } else {
-                                        format!("{}시간 전", age / 3600)
+                                        String::new()
                                     };
                                     (
                                         format!(
-                                            "색인: 파일 {}개 · {age} 기준{}",
+                                            "색인: 파일 {}개 · {age} 기준{slow}{failed}{}",
                                             ix.files(),
-                                            if ix_busy { format!(" · 새로 만드는 중… {ix_count}개") } else { String::new() }
+                                            if ix_busy && ix_slow {
+                                                format!(" · 네트워크·Google Drive 훑는 중… {ix_count}개 (끝나면 결과에 더해집니다)")
+                                            } else if ix_busy {
+                                                format!(" · 새로 만드는 중… {ix_count}개")
+                                            } else {
+                                                String::new()
+                                            }
                                         ),
-                                        "색인이 준비되어 있어 글자를 치는 대로 바로 찾습니다.\n초성(ㅌㅅㅂㄱㅅ)과 한영 오타(xntla)도 알아봅니다.",
+                                        "색인이 준비되어 있어 글자를 치는 대로 바로 찾습니다.\n초성(ㅌㅅㅂㄱㅅ)과 한영 오타(xntla)도 알아봅니다.\n숨김·시스템 파일과 문서를 열 때 생기는 ~$ 임시 파일은 넣지 않습니다.\n열지 못한 폴더(권한이 없는 다른 사용자 폴더 등) 안의 파일은 찾지 못합니다.\n색인에 없는 폴더(색인 뒤에 새로 만든 폴더, AppData 등)에서 찾으면 그 폴더를 직접 훑습니다.",
                                     )
                                 }
                                 None if ix_busy => (
@@ -582,7 +601,7 @@ impl App {
                             if !ix_busy
                                 && ui
                                     .small_button("색인 새로 만들기")
-                                    .on_hover_text("디스크를 다시 훑어 색인을 새로 만듭니다 (새로 생기거나 지워진 파일 반영)")
+                                    .on_hover_text("디스크를 다시 훑어 색인을 새로 만듭니다 (새로 생기거나 지워진 파일 반영).\n네트워크 드라이브와 Google Drive 는 느려서 평소에는 30분에 한 번만 다시 훑는데, 이 단추를 누르면 바로 다시 훑습니다.")
                                     .clicked()
                             {
                                 acts.push(Act::IndexRebuild);
@@ -733,22 +752,27 @@ impl App {
         if std::mem::take(&mut f.again) {
             start = true;
         }
-        // 색인을 쓸 수 있는가: 디스크 전체를 찾거나, 찾는 폴더가 색인에 든 드라이브 안일 때
-        let usable = ix.filter(|ix| !f.here || ix.covers(&f.root));
         // 검색어(또는 찾는 곳)가 바뀌면 잠깐 기다렸다가 색인에서 찾는다 — [찾기]를 누르지 않아도 됨
         let key = (f.query.clone(), f.here, f.root.clone());
         if key != f.last_key {
             f.last_key = key;
             f.typed = Some(std::time::Instant::now());
         }
+        // 색인을 쓸 수 있는가: 디스크 전체를 찾거나, 찾는 폴더가 색인에 실제로 들어 있을 때.
+        // (색인을 만든 뒤에 생긴 폴더나 색인이 건너뛰는 폴더(AppData 등)는 색인에 없다 → 디스크를 직접 훑는다)
+        // 폴더를 색인에서 찾아보는 일은 조금 걸리므로 찾을 때만 따진다
+        let due = f.typed.is_some_and(|t| t.elapsed().as_secs_f32() >= 0.09);
+        let usable = if start || due {
+            ix.filter(|ix| !f.here || ix.has_dir(&f.root))
+        } else {
+            None
+        };
         let mut auto = false;
-        if let Some(t) = f.typed {
+        if f.typed.is_some() {
             const WAIT: f32 = 0.09;
-            if usable.is_none() {
+            if due {
                 f.typed = None;
-            } else if t.elapsed().as_secs_f32() >= WAIT {
-                f.typed = None;
-                auto = true;
+                auto = usable.is_some();
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f32(WAIT));
             }
@@ -787,8 +811,27 @@ impl App {
                     std::thread::spawn(move || {
                         let (hits, total) = ix.search(&q, scope.as_deref(), lim, &cancel);
                         if !cancel.load(Ordering::Relaxed) {
+                            let paths: Vec<PathBuf> = hits.iter().map(|h| h.0.clone()).collect();
                             let _ = tx.send(extra::FindMsg::Hits(hits));
                             let _ = tx.send(extra::FindMsg::Total(total));
+                            c2.request_repaint();
+                            // 결과를 먼저 보여 주고, 그사이 지워진 파일이 있는지 확인해서 뺀다
+                            // (드라이브가 연결되어 있지 않으면 그 드라이브의 결과는 확인하지 않고 둔다 — 확인이 오래 걸리므로)
+                            let mut alive: std::collections::HashMap<PathBuf, bool> = Default::default();
+                            let mut gone = vec![];
+                            for p in paths {
+                                if cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let root = ix.root_of(&p);
+                                let up = *alive.entry(root.clone()).or_insert_with(|| root.exists());
+                                if up && std::fs::symlink_metadata(&p).is_err() {
+                                    gone.push(p);
+                                }
+                            }
+                            if !gone.is_empty() && !cancel.load(Ordering::Relaxed) {
+                                let _ = tx.send(extra::FindMsg::Gone(gone));
+                            }
                         }
                         let _ = tx.send(extra::FindMsg::Done);
                         c2.request_repaint();
@@ -799,7 +842,7 @@ impl App {
                     let roots: Vec<PathBuf> = if f.here {
                         vec![f.root.clone()]
                     } else {
-                        crate::tasks::local_drives()
+                        crate::tasks::all_drives()
                     };
                     f.scope = if f.here {
                         String::new()
