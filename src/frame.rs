@@ -1137,6 +1137,12 @@ impl eframe::App for App {
                     }
                     "batchgo" => self.apply(&ctx, Act::BatchApply),
                     "view" => self.apply(&ctx, Act::ViewMode(a, arg.parse().unwrap_or(1))),
+                    // alt 1 / alt 0: Alt 를 누른 채인 것처럼 (끌어서 상자 선택 시험)
+                    "alt" => self.inject.push(egui::Event::ModifiersChanged(if arg == "1" {
+                        Modifiers::ALT
+                    } else {
+                        Modifiers::NONE
+                    })),
                     "panetree" => self.apply(&ctx, Act::PaneTree(a)),
                     "open" => self.apply(&ctx, Act::Open(home().join(arg))),
                     "colors" => self.apply(&ctx, Act::ColorsOpen),

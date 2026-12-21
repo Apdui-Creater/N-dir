@@ -608,15 +608,23 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                 let resp = if tile { resp.on_hover_text(&e.name) } else { resp };
                 let selected = t.sel.contains(&e.path);
                 if resp.drag_started() && rename.is_none() {
-                    // 탐색기처럼: 이름 글자·아이콘 위에서 끌면 파일을 끌고, 그 줄의 빈 부분(이름 오른쪽, 날짜·종류·크기 칸)에서 끌면 선택 상자
-                    let blank = !tile
-                        && ui.input(|i| i.pointer.press_origin()).is_some_and(|q| {
-                            let tw = ui
-                                .painter()
-                                .layout_no_wrap(e.name.clone(), FontId::proportional(FONT), Color32::BLACK)
-                                .size()
-                                .x;
-                            q.x > rr.min.x + (23.0 + tw + 6.0).min(name_w - 4.0)
+                    // 탐색기처럼: 이름 글자·아이콘 위에서 끌면 파일을 끌고, 그 바깥(자세히 보기: 이름 오른쪽·날짜·종류·크기 칸,
+                    // 큰 아이콘 보기: 아이콘과 이름 글자 바깥의 여백)에서 끌면 선택 상자. Alt 를 누른 채 끌면 어디서든 선택 상자
+                    let name_px = ui
+                        .painter()
+                        .layout_no_wrap(e.name.clone(), FontId::proportional(FONT), Color32::BLACK)
+                        .size()
+                        .x;
+                    let blank = mods.alt
+                        || ui.input(|i| i.pointer.press_origin()).is_some_and(|q| {
+                            if tile {
+                                let pic = Rect::from_min_max(r.min + vec2(4.0, 3.0), Pos2::new(r.max.x - 4.0, r.max.y - 20.0));
+                                let on_icon = Rect::from_center_size(pic.center(), vec2(52.0, 52.0)).contains(q);
+                                let on_name = q.y >= r.max.y - 20.0 && (q.x - r.center().x).abs() <= name_px.min(tw) / 2.0 + 4.0;
+                                !(on_icon || on_name)
+                            } else {
+                                q.x > rr.min.x + (23.0 + name_px + 6.0).min(name_w - 4.0)
+                            }
                         });
                     if blank {
                         start_marquee = true;
