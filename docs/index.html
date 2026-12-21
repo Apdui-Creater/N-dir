@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>N-dir 파일 탐색기</title>
-<meta name="description" content="N-dir: 탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 무료 파일 탐색기. Windows·Mac용.">
+<meta name="description" content="N-dir: 탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 무료 파일 탐색기. 글자를 치는 대로 바로 찾는 빠른 검색(초성·한영 오타 인식). Windows·Mac용.">
 <link rel="icon" href="favicon.png">
 <style>
   :root { --bg:#0f1c2e; --panel:#17283f; --line:#2a3f5c; --ink:#eaf1f8; --mute:#9fb2c8; --accent:#3ecfb2; --accent-ink:#06261f; --warn:#f2b84b; }
@@ -38,6 +38,10 @@
   table { width:100%; border-collapse:collapse; font-size:.95rem; }
   td { padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   td:first-child { white-space:nowrap; color:var(--accent); width:1%; padding-right:18px; }
+  .hero { background:linear-gradient(135deg,#17344a,#17283f); border:1px solid var(--accent); border-radius:14px; padding:22px 24px; }
+  .hero h2 { color:var(--accent); margin-bottom:6px; }
+  .hero .lead { margin:0 0 14px; font-size:1.05rem; }
+  .hero .grid .card { background:rgba(15,28,46,.55); }
   footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--mute); font-size:.88rem; text-align:center; }
 </style>
 </head>
@@ -47,7 +51,7 @@
 <header>
   <img src="ndir.png" alt="N-dir 로고" width="128" height="128">
   <h1>N-dir</h1>
-  <p class="tag">탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 파일 탐색기</p>
+  <p class="tag">탐색창을 원하는 만큼, 원하는 모양으로 이어 붙여 쓰는 파일 탐색기<br>파일 이름은 글자를 치는 대로 바로 찾습니다</p>
   <span class="ver" id="ver">최신 버전 확인 중…</span>
 
   <div class="dl">
@@ -59,13 +63,28 @@
 </header>
 
 <section>
+  <div class="hero">
+    <h2>치는 대로 바로 찾는 빠른 검색</h2>
+    <p class="lead">N-dir 는 켜져 있는 동안 뒤에서 디스크의 파일 목록(색인)을 만들어 둡니다. 그래서 검색 창에 글자를 치는 순간 결과가 나옵니다. [찾기] 단추를 누르거나 폴더를 하나씩 훑기를 기다리지 않아도 됩니다.</p>
+    <div class="grid">
+      <div class="card"><h3>초성으로 찾기</h3><p><kbd>ㅌㅅㅂㄱㅅ</kbd> 만 쳐도 "투심보고서" 가 나옵니다. "ㅌㅅ보고" 처럼 섞어 써도 됩니다.</p></div>
+      <div class="card"><h3>한영 오타도 알아서</h3><p>한글 자판으로 바꾸지 않고 친 <kbd>xntla</kbd> 는 "투심" 으로, 반대로 친 <kbd>ㅔㅇㄹ</kbd> 는 "pdf" 로 알아봅니다.</p></div>
+      <div class="card"><h3>여러 단어·최신순</h3><p>"투심 보고서" 처럼 띄어 치면 두 단어가 모두 들어간 파일을 찾습니다. 결과는 최근에 고친 파일부터 보여 줍니다.</p></div>
+      <div class="card"><h3>네트워크·Google Drive 까지</h3><p>로컬 드라이브는 물론 네트워크 드라이브와 Google Drive 도 함께 찾습니다. 느린 드라이브는 따로 훑어서 로컬 검색을 늦추지 않습니다.</p></div>
+      <div class="card"><h3>찾고 싶은 곳만</h3><p>폴더 트리에서 고른 폴더나 지금 보는 폴더 아래에서만 찾을 수 있습니다. 맨 위 <b>검색</b> 메뉴(<kbd>Alt</kbd>+<kbd>Q</kbd>)나 <kbd>F3</kbd> 으로 엽니다.</p></div>
+      <div class="card"><h3>깔끔한 결과</h3><p>문서를 열어 둘 때 생기는 <b>~$</b> 임시 파일과 숨김·시스템 파일은 빼고, 그사이 지워진 파일도 결과에서 뺍니다.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
   <h2>주요 기능</h2>
   <div class="grid">
     <div class="card"><h3>자유로운 창 분할</h3><p>2창·4창으로 정해져 있지 않습니다. 어느 창에서든 위·아래·왼쪽·오른쪽으로 원하는 만큼 계속 붙일 수 있습니다.</p></div>
     <div class="card"><h3>끌어서 재배치</h3><p>창 왼쪽 위의 손잡이를 잡고 끌면 됩니다. 다른 창 옆에 놓으면 그 자리로 옮겨지고, 가운데에 놓으면 서로 자리를 바꾸며, 화면 맨 끝에 놓으면 길게 붙습니다. <kbd>Ctrl</kbd>+<kbd>Z</kbd> 로 되돌립니다.</p></div>
     <div class="card"><h3>고정 정렬</h3><p>"오늘 / 어제 / 지난주" 같은 묶음이 끼어들지 않습니다. 고른 순서 그대로 보이고, 폴더를 옮겨도 정렬이 바뀌지 않습니다.</p></div>
     <div class="card"><h3>배치 저장·복원</h3><p>창 배치, 각 창의 폴더와 탭, 정렬이 다음 실행 때 그대로 돌아옵니다. 자주 쓰는 배치는 이름을 붙여 저장해 둘 수 있습니다.</p></div>
-    <div class="card"><h3>탭·찾기·필터</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> 으로 다룹니다. 하위 폴더까지 이름으로 찾고, 폴더별 용량도 한 번에 계산합니다.</p></div>
+    <div class="card"><h3>탭·필터·폴더 용량</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> 으로 다룹니다. 지금 폴더를 이름으로 바로 거르고, 폴더별 용량도 한 번에 계산합니다.</p></div>
     <div class="card"><h3>가벼운 구성</h3><p>광고와 계정 가입이 없고 인터넷 연결 없이 씁니다. 설정은 내 컴퓨터에만 저장됩니다.</p></div>
   </div>
 </section>
@@ -109,7 +128,8 @@
     <tr><td>Ctrl + B</td><td>창 추가 (방향키로 붙일 자리 선택)</td></tr>
     <tr><td>손잡이 끌기</td><td>창을 다른 자리로 옮기기 · 자리 바꾸기 · 화면 끝에 길게 붙이기</td></tr>
     <tr><td>Ctrl + Z</td><td>창 옮기기·창 닫기 되돌리기</td></tr>
-    <tr><td>F3 / Ctrl + F</td><td>찾기 / 지금 폴더에서 필터</td></tr>
+    <tr><td>F3 / Alt + Q</td><td>빠른 검색 창 / 검색 메뉴</td></tr>
+    <tr><td>Ctrl + F</td><td>지금 폴더에서 필터</td></tr>
     <tr><td>Alt + P / F9</td><td>미리보기 / 폴더 트리</td></tr>
     <tr><td>Ctrl + Enter</td><td>고른 폴더를 기본 탐색기(Finder) 창으로 열기</td></tr>
     <tr><td>F1</td><td>프로그램 안에서 전체 단축키 보기</td></tr>
