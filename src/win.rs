@@ -612,8 +612,8 @@ static DROPS: std::sync::Mutex<Vec<DropIn>> = std::sync::Mutex::new(Vec::new());
 static DROP_WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 /// 놓기 영역(우리 창 안의 화소 좌표 [왼쪽, 위, 오른쪽, 아래] 와 그 자리의 폴더). 뒤에 있을수록 구체적(폴더 줄)이라 뒤에서부터 찾는다
 static DROP_ZONES: std::sync::Mutex<Vec<([f32; 4], PathBuf)>> = std::sync::Mutex::new(Vec::new());
-/// 지금 끌려 들어오는 것: (디스크에 있는 파일인가, 그 파일들이 있는 드라이브)
-static DRAG_SRC: std::sync::Mutex<(bool, Option<std::ffi::OsString>)> = std::sync::Mutex::new((false, None));
+/// 지금 끌려 들어오는 것: (받을 수 있는 종류인가, 디스크에 있는 파일인가, 그 파일들이 있는 드라이브). 끌기가 끝나면(놓음·나감) 비운다
+static DRAG_SRC: std::sync::Mutex<(bool, bool, Option<std::ffi::OsString>)> = std::sync::Mutex::new((false, false, None));
 /// 화면을 그릴 때마다 놓기 영역을 알려 둠 (끄는 동안의 커서를 정하는 데 씀)
 pub fn set_drop_zones(v: Vec<([f32; 4], PathBuf)>) {
     if let Ok(mut z) = DROP_ZONES.lock() {
@@ -980,7 +980,12 @@ mod droptarget {
         /// Ctrl = 복사, Shift = 이동, 아무것도 안 누르면 같은 드라이브는 이동·다른 드라이브는 복사. 메일 첨부처럼 디스크에 없는 것은 늘 복사.
         /// 표시일 뿐이다 — 놓을 때 보낸 쪽에 돌려주는 값은 늘 '복사'라서, 보낸 프로그램이 원본을 스스로 지우는 일은 없다(옮기는 일은 N-dir 이 직접 한다)
         fn cursor_effect(keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DROPEFFECT) -> DROPEFFECT {
-            let (files, src) = DRAG_SRC.lock().map(|s| s.clone()).unwrap_or((false, None));
+            let (ok, files, src) = DRAG_SRC.lock().map(|s| s.clone()).unwrap_or((false, false, None));
+            // 받을 수 없는 종류면 끄는 내내 '놓을 수 없음' (들어올 때 한 번만 그렇게 답하면, 움직이는 동안 '복사'로 바뀌어 보인다)
+            if !ok {
+                return DROPEFFECT_NONE;
+            }
+            let can = |e: DROPEFFECT| allowed.0 & e.0 != 0; // 보낸 쪽이 허용한 것만 답한다
             let (ctrl, shift) = (keys.0 & 0x8 != 0, keys.0 & 0x4 != 0);
             let mv = if !files || ctrl {
                 false
@@ -1004,10 +1009,12 @@ mod droptarget {
                     _ => false,
                 }
             };
-            if mv && allowed.0 & DROPEFFECT_MOVE.0 != 0 {
+            if mv && can(DROPEFFECT_MOVE) {
                 DROPEFFECT_MOVE
-            } else {
+            } else if can(DROPEFFECT_COPY) {
                 DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE // 복사를 허용하지 않는 것은 받지 않는다 ('이동'으로 답하면 보낸 쪽이 원본을 지울 수 있어서)
             }
         }
     }
@@ -1023,15 +1030,9 @@ mod droptarget {
             // 끌려 들어오는 것이 디스크의 파일이면 어느 드라이브 것인지 기억해 둔다 (끄는 동안의 커서를 정하는 데 씀)
             let first = data.as_ref().and_then(|d| unsafe { Self::paths(d) }.into_iter().next());
             if let Ok(mut s) = DRAG_SRC.lock() {
-                *s = (first.is_some(), first.as_deref().and_then(drive_of));
+                *s = (ok, first.is_some(), first.as_deref().and_then(drive_of));
             }
-            unsafe {
-                *effect = if ok {
-                    Target::cursor_effect(keys, pt, *effect)
-                } else {
-                    DROPEFFECT_NONE
-                }
-            };
+            unsafe { *effect = Target::cursor_effect(keys, pt, *effect) };
             Ok(())
         }
         fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
@@ -1039,6 +1040,9 @@ mod droptarget {
             Ok(())
         }
         fn DragLeave(&self) -> windows::core::Result<()> {
+            if let Ok(mut s) = DRAG_SRC.lock() {
+                *s = (false, false, None);
+            }
             Ok(())
         }
         fn Drop(
@@ -1048,6 +1052,14 @@ mod droptarget {
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
+            if let Ok(mut s) = DRAG_SRC.lock() {
+                *s = (false, false, None);
+            }
+            // 보낸 쪽에는 늘 '복사'로 답한다(옮기는 일은 N-dir 이 직접 하므로 보낸 쪽이 원본을 지우면 안 된다). 복사를 허용하지 않는 것은 받지 않는다
+            if unsafe { (*effect).0 } & DROPEFFECT_COPY.0 == 0 {
+                unsafe { *effect = DROPEFFECT_NONE };
+                return Ok(());
+            }
             unsafe { *effect = DROPEFFECT_COPY };
             let Some(d) = data.as_ref() else { return Ok(()) };
             // 놓은 자리: 화면 좌표로 오므로 우리 창 안의 좌표로 바꿔 둔다
