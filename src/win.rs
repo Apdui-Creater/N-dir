@@ -692,6 +692,27 @@ static DROP_WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::
 static DROP_ZONES: std::sync::Mutex<Vec<([f32; 4], PathBuf)>> = std::sync::Mutex::new(Vec::new());
 /// 지금 끌려 들어오는 것: (받을 수 있는 종류인가, 디스크에 있는 파일인가, 그 파일들이 있는 드라이브). 끌기가 끝나면(놓음·나감) 비운다
 static DRAG_SRC: std::sync::Mutex<(bool, bool, Option<std::ffi::OsString>)> = std::sync::Mutex::new((false, false, None));
+/// 밖에서 끌려 들어온 것이 지금 우리 창 위 어디에 있는지 (창 안 화소 좌표). 놓일 자리를 화면에 표시하는 데 씀. 창을 벗어나거나 놓으면 None
+static DRAG_HOVER: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::new(None);
+pub fn drag_hover() -> Option<(f32, f32)> {
+    DRAG_HOVER.lock().ok().and_then(|h| *h)
+}
+/// 끌려 들어온 것의 위치를 적어 두고, 바뀌었으면 화면을 다시 그리게 깨운다
+fn set_drag_hover(v: Option<(f32, f32)>) {
+    let changed = DRAG_HOVER
+        .lock()
+        .map(|mut h| {
+            let c = *h != v;
+            *h = v;
+            c
+        })
+        .unwrap_or(false);
+    if changed {
+        if let Some(wake) = DROP_WAKE.get() {
+            wake();
+        }
+    }
+}
 /// 화면을 그릴 때마다 놓기 영역을 알려 둠 (끄는 동안의 커서를 정하는 데 씀)
 pub fn set_drop_zones(v: Vec<([f32; 4], PathBuf)>) {
     if let Ok(mut z) = DROP_ZONES.lock() {
@@ -709,7 +730,7 @@ pub fn take_drops() -> Vec<DropIn> {
 mod droptarget {
     //! 끌어 넣기를 직접 받음. 기본 처리(winit)는 탐색기처럼 '디스크에 있는 파일의 경로'(CF_HDROP)만 받는데,
     //! 메일 첨부·웹 브라우저의 파일은 아직 디스크에 없어서 '이름 목록(FileGroupDescriptorW) + 내용(FileContents)'으로 온다.
-    use super::{DRAG_SRC, DROP_HWND, DROP_WAKE, DROP_ZONES, DROPS, DropIn, OWN_DRAG, OWN_DROP, drive_of};
+    use super::{DRAG_SRC, DROP_HWND, DROP_WAKE, DROP_ZONES, DROPS, DropIn, OWN_DRAG, OWN_DROP, drive_of, set_drag_hover};
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use windows::Win32::Foundation::{HWND, POINTL};
@@ -1061,6 +1082,7 @@ mod droptarget {
             let (ok, files, src) = DRAG_SRC.lock().map(|s| s.clone()).unwrap_or((false, false, None));
             // 받을 수 없는 종류면 끄는 내내 '놓을 수 없음' (들어올 때 한 번만 그렇게 답하면, 움직이는 동안 '복사'로 바뀌어 보인다)
             if !ok {
+                set_drag_hover(None);
                 return DROPEFFECT_NONE;
             }
             let can = |e: DROPEFFECT| allowed.0 & e.0 != 0; // 보낸 쪽이 허용한 것만 답한다
@@ -1071,6 +1093,8 @@ mod droptarget {
             let inside = h != 0
                 && unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(HWND(h as *mut core::ffi::c_void), &mut p) }.as_bool();
             let (x, y) = (p.x as f32, p.y as f32);
+            // 놓일 자리를 화면에 표시할 수 있게 위치를 알려 둔다 (우리가 내보낸 끌기일 때는 화면이 멈춰 있어 소용없으므로 뺌)
+            set_drag_hover((inside && !OWN_DRAG.load(std::sync::atomic::Ordering::Relaxed)).then_some((x, y)));
             let dir = DROP_ZONES.lock().ok().and_then(|z| {
                 z.iter()
                     .rev()
@@ -1124,6 +1148,7 @@ mod droptarget {
             if let Ok(mut s) = DRAG_SRC.lock() {
                 *s = (false, false, None);
             }
+            set_drag_hover(None);
             Ok(())
         }
         fn Drop(
@@ -1136,6 +1161,7 @@ mod droptarget {
             if let Ok(mut s) = DRAG_SRC.lock() {
                 *s = (false, false, None);
             }
+            set_drag_hover(None);
             // 보낸 쪽에는 늘 '복사'로 답한다(옮기는 일은 N-dir 이 직접 하므로 보낸 쪽이 원본을 지우면 안 된다). 복사를 허용하지 않는 것은 받지 않는다
             if unsafe { (*effect).0 } & DROPEFFECT_COPY.0 == 0 {
                 unsafe { *effect = DROPEFFECT_NONE };

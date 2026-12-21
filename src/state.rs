@@ -93,6 +93,7 @@ impl App {
             notice: None,
             rename: None,
             inject: vec![],
+            fake_hover: None,
             script: vec![],
             t0: std::time::Instant::now(),
         };

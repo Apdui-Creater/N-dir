@@ -525,6 +525,7 @@ struct App {
     notice: Option<Notice>,
     rename: Option<Rename>,
     inject: Vec<egui::Event>,   // 시험용: 가짜 마우스 입력
+    fake_hover: Option<Pos2>,   // 시험용: 밖에서 끌어온 것이 머무는 자리 흉내
     script: Vec<(f32, String)>, // 시험용: 정해진 시각에 실행할 명령
     t0: std::time::Instant,
 }

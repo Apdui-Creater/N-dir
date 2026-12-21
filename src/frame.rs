@@ -967,6 +967,25 @@ impl eframe::App for App {
                     .collect(),
             );
         }
+        // 밖에서 끌어온 것이 우리 창 위에 머무는 동안: 놓일 창에 녹색 테두리, 폴더 줄 위면 그 줄을 강조 (놓으면 어디로 들어가는지 미리 보이게)
+        #[cfg(windows)]
+        let hover = win::drag_hover().map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
+        #[cfg(not(windows))]
+        let hover: Option<Pos2> = None;
+        if let Some(p) = hover.or(self.fake_hover) {
+            let spot = self.zones.iter().rev().find(|(r, _)| r.contains(p)).cloned();
+            let pane = self.pane_at.iter().find(|(r, _)| r.contains(p)).copied();
+            if let (Some((zr, dir)), Some((pr, pid))) = (spot, pane) {
+                if !dir.as_os_str().is_empty() && dir != Path::new(fsx::PC) {
+                    let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drophint")));
+                    lp.rect_stroke(pr.shrink(1.0), 0.0, Stroke::new(3.0, GREEN), StrokeKind::Inside);
+                    if self.cur_dir(pid).as_deref() != Some(dir.as_path()) {
+                        lp.rect_filled(zr, 0.0, GREEN.gamma_multiply(0.32)); // 폴더 줄
+                        lp.rect_stroke(zr, 0.0, Stroke::new(1.5, GREEN), StrokeKind::Inside);
+                    }
+                }
+            }
+        }
         for g in groups {
             self.take_in(&ctx, g, &drop_to);
         }
@@ -1098,6 +1117,11 @@ impl eframe::App for App {
                         repeat: false,
                         modifiers: Modifiers::NONE,
                     }),
+                    // hover <x> <y>: 밖에서 끌어온 것이 그 자리에 머무는 것처럼 (놓일 자리 표시 시험). hover 만 쓰면 해제
+                    "hover" => {
+                        let w: Vec<f32> = arg.split(' ').filter_map(|x| x.parse().ok()).collect();
+                        self.fake_hover = (w.len() == 2).then(|| Pos2::new(w[0], w[1]));
+                    }
                     // key <이름>: 아무 키나 한 번 누름 (예: key ArrowRight, key Enter)
                     "key" => {
                         if let Some(k) = Key::from_name(arg) {
