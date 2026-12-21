@@ -30,3 +30,11 @@ jobs:
           if-no-files-found: error
       - name: Test
         run: cargo test
+      - name: Test on a case-sensitive APFS volume (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil create -size 64m -fs "Case-sensitive APFS" -volname NDIRCS -type SPARSE "$RUNNER_TEMP/cs.sparseimage"
+          hdiutil attach "$RUNNER_TEMP/cs.sparseimage" -mountpoint /Volumes/NDIRCS
+          mkdir -p /Volumes/NDIRCS/tmp
+          NDIR_EXPECT_CASE_SENSITIVE=1 TMPDIR=/Volumes/NDIRCS/tmp cargo test case_sensitive_folders -- --nocapture
+          hdiutil detach /Volumes/NDIRCS

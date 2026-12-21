@@ -486,7 +486,7 @@ struct App {
     index_count: Arc<std::sync::atomic::AtomicUsize>, // 색인을 만드는 동안 지금까지 찾은 파일 수
     index_busy: Arc<AtomicBool>,                      // 색인을 만드는 중
     index_slow_count: Arc<std::sync::atomic::AtomicUsize>, // 네트워크·Google Drive 를 훑는 동안 찾은 파일 수
-    index_slow_busy: Arc<AtomicBool>,                    // 네트워크·Google Drive 를 훑는 중 (로컬과 따로 돈다)
+    index_slow_busy: Arc<AtomicBool>,                 // 네트워크·Google Drive 를 훑는 중 (로컬과 따로 돈다)
     size_tx: Sender<(u64, PathBuf, u64, usize)>,
     size_rx: Receiver<(u64, PathBuf, u64, usize)>,
     size_cancel: Arc<AtomicBool>,
@@ -812,6 +812,7 @@ struct Find {
     total: usize,                      // 맞는 파일의 전체 수 (색인에서 찾았을 때만 앎, 모르면 0)
     results: Vec<(PathBuf, i64)>,      // 찾은 파일과 수정 시각. 최신순, 많으면 최신 limit_n 개만 남김
     skipped: Vec<PathBuf>,
+    missed: usize, // 폴더는 열었지만 읽지 못한 항목 수
     running: bool,
     limit: bool,
     cancel: Arc<AtomicBool>,

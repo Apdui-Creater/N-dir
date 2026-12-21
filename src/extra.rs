@@ -8,6 +8,8 @@ pub enum FindMsg {
     /// 찾은 파일과 수정 시각(1970년부터의 초)
     Hits(Vec<(PathBuf, i64)>),
     Skip(PathBuf),
+    /// 폴더는 열었지만 읽지 못한 항목 수 (항목을 읽다 오류가 났거나 종류를 알 수 없었던 것)
+    Missed(usize),
     /// 맞는 파일의 전체 수 (색인에서 찾았을 때)
     Total(usize),
     /// 색인에는 있었지만 지금은 없는 파일 (색인을 만든 뒤에 지워짐): 결과에서 뺀다
@@ -64,8 +66,17 @@ pub fn find(
                             let _ = tx.send(FindMsg::Skip(dir));
                         }
                         Ok(rd) => {
-                            for e in rd.flatten() {
-                                let Ok(ft) = e.file_type() else { continue };
+                            let mut missed = 0;
+                            for (k, e) in rd.enumerate() {
+                                // 항목이 아주 많은 폴더(네트워크 등)에서도 [중지]가 바로 먹도록 가끔 확인
+                                if k % 256 == 255 && cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                // 항목을 읽다 오류가 나거나 종류를 알 수 없으면 조용히 버리지 않고 센다
+                                let Some((e, ft)) = e.ok().and_then(|e| crate::index::file_type(&e).map(|t| (e, t))) else {
+                                    missed += 1;
+                                    continue;
+                                };
                                 let name = e.file_name();
                                 let name = name.to_string_lossy();
                                 // 색인과 같은 기준: 숨김·시스템 파일, 문서를 열 때 생기는 ~$ 임시 파일, 숨김 폴더는 뺀다
@@ -85,6 +96,9 @@ pub fn find(
                                         .map_or(0, |d| d.as_secs() as i64);
                                     hits.push((e.path(), when));
                                 }
+                            }
+                            if missed > 0 {
+                                let _ = tx.send(FindMsg::Missed(missed));
                             }
                         }
                     }

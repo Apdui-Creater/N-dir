@@ -571,11 +571,13 @@ impl App {
                                         .tail_built()
                                         .map(|t| format!(" (네트워크·Google Drive는 {} 기준)", ago(t)))
                                         .unwrap_or_default();
-                                    let failed = if ix.failed > 0 {
-                                        format!(" · 열지 못한 폴더 {}개", ix.failed)
-                                    } else {
-                                        String::new()
-                                    };
+                                    let mut failed = String::new();
+                                    if ix.failed > 0 {
+                                        failed += &format!(" · 열지 못한 폴더 {}개", ix.failed);
+                                    }
+                                    if ix.skipped > 0 {
+                                        failed += &format!(" · 읽지 못한 항목 {}개", ix.skipped);
+                                    }
                                     (
                                         format!(
                                             "색인: 파일 {}개 · {age} 기준{slow}{failed}{}",
@@ -591,7 +593,7 @@ impl App {
                                                 b
                                             }
                                         ),
-                                        "색인이 준비되어 있어 글자를 치는 대로 바로 찾습니다.\n초성(ㅌㅅㅂㄱㅅ)과 한영 오타(xntla)도 알아봅니다.\n숨김·시스템 파일과 문서를 열 때 생기는 ~$ 임시 파일은 넣지 않습니다.\n열지 못한 폴더(권한이 없는 다른 사용자 폴더 등) 안의 파일은 찾지 못합니다.\n색인에 없는 폴더(색인 뒤에 새로 만든 폴더, AppData 등)에서 찾으면 그 폴더를 직접 훑습니다.",
+                                        "색인이 준비되어 있어 글자를 치는 대로 바로 찾습니다.\n초성(ㅌㅅㅂㄱㅅ)과 한영 오타(xntla)도 알아봅니다.\n숨김·시스템 파일과 문서를 열 때 생기는 ~$ 임시 파일은 넣지 않습니다.\n열지 못한 폴더(권한이 없는 다른 사용자 폴더 등) 안의 파일과 읽지 못한 항목은 검색에 나오지 않을 수 있습니다.\n네트워크·Google Drive 에서 이번에 못 읽은 폴더는 전에 훑어 둔 내용을 그대로 씁니다.\n색인에 없는 폴더(색인 뒤에 새로 만든 폴더, AppData 등)에서 찾으면 그 폴더를 직접 훑습니다.",
                                     )
                                 }
                                 None if ix_busy => (
@@ -635,6 +637,10 @@ impl App {
                                     .clicked()
                             {
                                 acts.push(Act::FindMore);
+                            }
+                            if f.missed > 0 {
+                                ui.colored_label(Color32::from_rgb(170, 50, 0), format!("읽지 못한 항목 {}개", f.missed))
+                                    .on_hover_text("폴더는 열었지만 그 안의 일부 항목을 읽지 못했습니다 (네트워크 오류·권한 등).\n이 항목들은 결과에 나오지 않을 수 있습니다.");
                             }
                             if !f.skipped.is_empty() {
                                 // 디스크 전체를 찾을 때는 권한이 없는 시스템 폴더가 늘 섞여 있으므로 눈에 덜 띄게
@@ -787,6 +793,7 @@ impl App {
                     f.cancel.store(true, Ordering::Relaxed);
                     f.results.clear();
                     f.skipped.clear();
+                    f.missed = 0;
                     (f.limit, f.total, f.running) = (false, 0, false);
                     f.need_enter = true;
                 }
@@ -805,12 +812,14 @@ impl App {
             f.cancel.store(true, Ordering::Relaxed);
             f.results.clear();
             f.skipped.clear();
+            f.missed = 0;
             (f.limit, f.total, f.running) = (false, 0, false);
         } else if (start || auto) && usable.is_some() || start {
             f.cancel.store(true, Ordering::Relaxed);
             f.cancel = Arc::new(AtomicBool::new(false));
             f.results.clear();
             f.skipped.clear();
+            f.missed = 0;
             (f.limit, f.total, f.running) = (false, 0, true);
             let (tx, rx) = channel();
             f.rx = Some(rx);

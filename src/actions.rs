@@ -1183,6 +1183,7 @@ impl App {
                             total: 0,
                             results: vec![],
                             skipped: vec![],
+                            missed: 0,
                             running: false,
                             limit: false,
                             cancel: Arc::new(AtomicBool::new(false)),

@@ -146,7 +146,11 @@ impl App {
                     Align2::CENTER_CENTER,
                     (k + 1).to_string(),
                     FontId::proportional(10.5),
-                    if on && !resp.hovered() { Color32::WHITE } else { Color32::from_rgb(40, 40, 40) },
+                    if on && !resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(40, 40, 40)
+                    },
                 );
                 if resp.clicked() {
                     // 처음 누르면 활성 창부터, 그다음부터는 다음 창으로

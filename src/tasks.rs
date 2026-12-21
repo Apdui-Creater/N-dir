@@ -448,6 +448,7 @@ impl App {
                                 f.skipped.push(p)
                             }
                         }
+                        extra::FindMsg::Missed(n) => f.missed += n,
                         extra::FindMsg::Total(n) => {
                             f.total = n;
                             f.limit = n > f.limit_n;

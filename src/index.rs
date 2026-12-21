@@ -30,9 +30,10 @@ struct Tail {
     roots: u32,
     built: i64,
     failed: u32,
+    skipped: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Index {
     dirs: Vec<DirRec>,
     files: Vec<FileRec>,
@@ -44,6 +45,11 @@ pub struct Index {
     tail: Option<Tail>,
     /// 열지 못한 폴더 수 (권한이 없는 다른 사용자 폴더 등). 그 안의 파일은 색인에 없다
     pub failed: u32,
+    /// 폴더는 열었지만 그 안에서 읽지 못한 항목 수 (항목을 읽다 오류가 났거나 종류를 알 수 없었던 것). 이 항목들은 색인에 없다
+    pub skipped: u32,
+    /// 방금 훑으면서 다 읽지 못한 폴더 (폴더 번호, 참 = 아예 열지 못함 / 거짓 = 일부 항목만 못 읽음).
+    /// 이전 색인에서 그 부분을 이어 붙일 때(fill_from) 쓰고, 저장하지는 않는다
+    incomplete: Vec<(u32, bool)>,
     /// 폴더마다 하위 폴더 목록 (경로로 폴더를 찾을 때 씀). 처음 필요할 때 한 번 만든다
     kids: std::sync::OnceLock<Kids>,
 }
@@ -111,8 +117,10 @@ impl Index {
             roots: self.roots.len() as u32,
             built: o.built,
             failed: o.failed,
+            skipped: o.skipped,
         });
         self.failed = self.failed.saturating_add(o.failed);
+        self.skipped = self.skipped.saturating_add(o.skipped);
         self.dirs.extend(o.dirs.iter().map(|d| DirRec {
             parent: if d.parent == NONE { NONE } else { d.parent + d0 },
             off: d.off + a0,
@@ -139,6 +147,8 @@ impl Index {
             built: self.built,
             tail: None,
             failed: self.failed.saturating_sub(t.failed),
+            skipped: self.skipped.saturating_sub(t.skipped),
+            incomplete: vec![],
             kids: Default::default(),
         }
     }
@@ -198,6 +208,8 @@ impl Index {
             built: t.built,
             tail: None,
             failed: t.failed,
+            skipped: t.skipped,
+            incomplete: vec![],
             kids: Default::default(),
         })
     }
@@ -207,35 +219,131 @@ impl Index {
     }
     /// 이 경로가 들어 있는 색인의 맨 위(드라이브) 경로. 없으면 경로 그대로
     pub fn root_of(&self, p: &Path) -> PathBuf {
-        let s = p.to_string_lossy().to_lowercase();
-        self.roots
-            .iter()
-            .filter(|r| s.starts_with(&r.to_string_lossy().to_lowercase()))
-            .max_by_key(|r| r.as_os_str().len())
-            .cloned()
-            .unwrap_or_else(|| p.to_path_buf())
+        let s = p.to_string_lossy();
+        let roots: Vec<String> = self.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+        match best_prefix(&s, roots.iter().map(|r| r.as_str())) {
+            Some(i) => self.roots[i].clone(),
+            None => p.to_path_buf(),
+        }
     }
-    /// 경로에 해당하는 폴더 번호 (색인에 없으면 None)
+    /// 경로에 해당하는 폴더 번호 (색인에 없으면 None).
+    /// 이름은 대소문자까지 똑같은 것을 먼저 찾고, 없을 때만 대소문자를 무시하고 찾는다
+    /// (Mac·리눅스의 대소문자를 구분하는 볼륨에 Report 와 report 가 함께 있어도 맞는 쪽을 고른다. Windows 는 어차피 한쪽만 있다)
     fn dir_id(&self, p: &Path) -> Option<u32> {
         let s = p.to_string_lossy();
         #[cfg(target_os = "macos")]
         let s = nfc_hangul(&s).into_owned();
         let k = self.kids();
-        let (ri, root) = k
-            .tops
-            .iter()
-            .map(|&i| (i, self.name(self.dirs[i as usize].off, self.dirs[i as usize].len)))
-            .filter(|(_, r)| s.len() >= r.len() && s.is_char_boundary(r.len()) && s[..r.len()].eq_ignore_ascii_case(r))
-            .max_by_key(|(_, r)| r.len())?;
-        let mut cur = ri;
-        for part in s[root.len()..].split(['\\', '/']).filter(|x| !x.is_empty()) {
-            let (a, b) = (k.start[cur as usize] as usize, k.start[cur as usize + 1] as usize);
-            cur = *k.ids[a..b].iter().find(|&&c| {
-                let d = self.dirs[c as usize];
-                self.name(d.off, d.len).eq_ignore_ascii_case(part)
-            })?;
+        let name_of = |i: u32| {
+            let d = self.dirs[i as usize];
+            self.name(d.off, d.len)
+        };
+        let ti = best_prefix(&s, k.tops.iter().map(|&i| name_of(i)))?;
+        let mut cur = k.tops[ti];
+        for part in s[name_of(cur).len()..].split(['\\', '/']).filter(|x| !x.is_empty()) {
+            let kids = &k.ids[k.start[cur as usize] as usize..k.start[cur as usize + 1] as usize];
+            cur = *kids
+                .iter()
+                .find(|&&c| name_of(c) == part)
+                .or_else(|| kids.iter().find(|&&c| name_of(c).eq_ignore_ascii_case(part)))?;
         }
         Some(cur)
+    }
+
+    /// 방금 훑으면서 다 읽지 못한 폴더(incomplete)를 이전 색인(old)에서 채운다:
+    /// 아예 열지 못한 폴더는 이전 색인의 그 폴더 아래 전체를, 일부 항목만 못 읽은 폴더는 이번에 보이지 않은 파일·하위 폴더를 이어 붙인다.
+    /// (네트워크가 잠깐 끊기거나 권한 오류가 나도 전에 훑어 둔 파일이 검색에서 사라지지 않게)
+    pub fn fill_from(&mut self, old: &Index) {
+        let todo = std::mem::take(&mut self.incomplete);
+        if todo.is_empty() || old.dirs.is_empty() {
+            return;
+        }
+        // 이전 색인의 폴더별 파일 목록
+        let mut start = vec![0u32; old.dirs.len() + 1];
+        for f in &old.files {
+            start[f.dir as usize + 1] += 1;
+        }
+        for i in 0..old.dirs.len() {
+            start[i + 1] += start[i];
+        }
+        let mut at = start.clone();
+        let mut fid = vec![0u32; old.files.len()];
+        for (i, f) in old.files.iter().enumerate() {
+            fid[at[f.dir as usize] as usize] = i as u32;
+            at[f.dir as usize] += 1;
+        }
+        let ok = old.kids();
+        let files_in = |d: u32| &fid[start[d as usize] as usize..start[d as usize + 1] as usize];
+        let kids_in = |d: u32| &ok.ids[ok.start[d as usize] as usize..ok.start[d as usize + 1] as usize];
+        let mut out = std::mem::take(self);
+        // 일부만 못 읽은 폴더에서 이번에 이미 읽은 파일·하위 폴더 이름 (같은 것을 두 번 넣지 않게). 한 번만 훑어 모아 둔다
+        type Names = std::collections::HashMap<u32, std::collections::HashSet<String>>;
+        let partial: std::collections::HashSet<u32> = todo.iter().filter(|t| !t.1).map(|t| t.0).collect();
+        let (mut seen_f, mut seen_d): (Names, Names) = Default::default();
+        if !partial.is_empty() {
+            for f in out.files.iter().filter(|f| partial.contains(&f.dir)) {
+                seen_f.entry(f.dir).or_default().insert(out.name(f.off, f.len).to_string());
+            }
+            for d in out.dirs.iter().filter(|d| partial.contains(&d.parent)) {
+                seen_d.entry(d.parent).or_default().insert(out.name(d.off, d.len).to_string());
+            }
+        }
+        let none = std::collections::HashSet::new();
+        for (id, whole) in todo {
+            let Some(oid) = old.dir_id(&out.dir_path(id)) else { continue };
+            let have_f = if whole { &none } else { seen_f.get(&id).unwrap_or(&none) };
+            let have_d = if whole { &none } else { seen_d.get(&id).unwrap_or(&none) };
+            for &fi in files_in(oid) {
+                let f = old.files[fi as usize];
+                let n = old.name(f.off, f.len);
+                if !have_f.contains(n) {
+                    out.push_file(id, n, f.when);
+                }
+            }
+            // 하위 폴더는 그 아래 전체를 옮긴다
+            let mut stack: Vec<(u32, u32)> = kids_in(oid)
+                .iter()
+                .filter(|&&c| !have_d.contains(old.name(old.dirs[c as usize].off, old.dirs[c as usize].len)))
+                .map(|&c| (c, id))
+                .collect();
+            while let Some((oc, parent)) = stack.pop() {
+                let d = old.dirs[oc as usize];
+                let Some(nc) = out.push_dir(parent, old.name(d.off, d.len)) else {
+                    break;
+                };
+                for &fi in files_in(oc) {
+                    let f = old.files[fi as usize];
+                    out.push_file(nc, old.name(f.off, f.len), f.when);
+                }
+                stack.extend(kids_in(oc).iter().map(|&c| (c, nc)));
+            }
+        }
+        out.kids = Default::default();
+        *self = out;
+    }
+    fn push_dir(&mut self, parent: u32, name: &str) -> Option<u32> {
+        if self.dirs.len() as u64 + 1 >= u32::MAX as u64 || self.arena.len() as u64 + name.len() as u64 > u32::MAX as u64 {
+            return None;
+        }
+        self.dirs.push(DirRec {
+            parent,
+            off: self.arena.len() as u32,
+            len: name.len() as u16,
+        });
+        self.arena.extend_from_slice(name.as_bytes());
+        Some(self.dirs.len() as u32 - 1)
+    }
+    fn push_file(&mut self, dir: u32, name: &str, when: u32) {
+        if self.files.len() as u64 + 1 >= u32::MAX as u64 || self.arena.len() as u64 + name.len() as u64 > u32::MAX as u64 {
+            return;
+        }
+        self.files.push(FileRec {
+            dir,
+            off: self.arena.len() as u32,
+            len: name.len() as u16,
+            when,
+        });
+        self.arena.extend_from_slice(name.as_bytes());
     }
 
     /// roots 아래를 여러 스레드로 훑어 색인을 만든다. count 에는 지금까지 찾은 파일 수를 계속 적어 준다(진행 표시용). 취소되면 None
@@ -250,6 +358,7 @@ impl Index {
         struct Local {
             files: Vec<FileRec>,
             arena: Vec<u8>,
+            incomplete: Vec<(u32, bool)>,
         }
         let mut q0 = Queue {
             todo: vec![],
@@ -270,6 +379,7 @@ impl Index {
         }
         let q = (Mutex::new(q0), Condvar::new());
         let failed = AtomicUsize::new(0);
+        let skipped = AtomicUsize::new(0);
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
         let locals: Vec<Local> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..workers)
@@ -278,6 +388,7 @@ impl Index {
                         let mut me = Local {
                             files: vec![],
                             arena: vec![],
+                            incomplete: vec![],
                         };
                         loop {
                             let (id, depth, dir) = {
@@ -303,10 +414,26 @@ impl Index {
                             let rd = std::fs::read_dir(&dir);
                             if rd.is_err() {
                                 failed.fetch_add(1, Ordering::Relaxed);
+                                me.incomplete.push((id, true));
                             }
                             if let Ok(rd) = rd {
-                                for e in rd.flatten() {
-                                    let Ok(ft) = e.file_type() else { continue };
+                                let mut partial = false;
+                                for (k, e) in rd.enumerate() {
+                                    // 항목이 아주 많은 폴더(네트워크 등)에서도 [중지]가 바로 먹도록 가끔 확인
+                                    if k % 256 == 255 && cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    // 항목을 읽다 오류가 나거나 종류를 알 수 없으면 조용히 버리지 않고 센다 (색인 상태 줄에 보여 줌)
+                                    let Ok(e) = e else {
+                                        skipped.fetch_add(1, Ordering::Relaxed);
+                                        partial = true;
+                                        continue;
+                                    };
+                                    let Some(ft) = file_type(&e) else {
+                                        skipped.fetch_add(1, Ordering::Relaxed);
+                                        partial = true;
+                                        continue;
+                                    };
                                     let name = e.file_name();
                                     let name = name.to_string_lossy();
                                     // Mac 은 한글 이름을 자모가 나뉜 꼴로 주기도 한다 → 한 글자로 모아 둔다 (검색어와 맞도록)
@@ -336,6 +463,9 @@ impl Index {
                                         me.arena.extend_from_slice(name.as_bytes());
                                     }
                                 }
+                                if partial {
+                                    me.incomplete.push((id, false));
+                                }
                             }
                             count.fetch_add(me.files.len() - before, Ordering::Relaxed);
                             let mut g = q.0.lock().unwrap();
@@ -364,7 +494,9 @@ impl Index {
         let q = q.0.into_inner().ok()?;
         let (mut arena, dirs) = (q.arena, q.dirs);
         let mut files = Vec::with_capacity(locals.iter().map(|l| l.files.len()).sum());
+        let mut incomplete = vec![];
         for l in locals {
+            incomplete.extend(l.incomplete);
             let shift = arena.len() as u64;
             if shift + l.arena.len() as u64 > u32::MAX as u64 {
                 break; // 이름만 4GB 를 넘는 경우(사실상 없음): 넘는 부분은 버림
@@ -383,6 +515,8 @@ impl Index {
             built: now(),
             tail: None,
             failed: failed.load(Ordering::Relaxed).min(u32::MAX as usize) as u32,
+            skipped: skipped.load(Ordering::Relaxed).min(u32::MAX as usize) as u32,
+            incomplete,
             kids: Default::default(),
         })
     }
@@ -472,7 +606,7 @@ impl Index {
     }
 
     // ---- 파일로 저장하고 읽기 (다음 실행 때 다시 훑지 않고 바로 쓰기 위해). 형식: 표식 + 개수들 + 내용
-    const MAGIC: &'static [u8; 8] = b"NDIRIX02";
+    const MAGIC: &'static [u8; 8] = b"NDIRIX03";
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         use std::io::Write;
@@ -489,8 +623,18 @@ impl Index {
                 roots: NONE,
                 built: 0,
                 failed: 0,
+                skipped: 0,
             });
-            for v in [t.dirs, t.files, t.arena, t.roots, t.failed, self.failed] {
+            for v in [
+                t.dirs,
+                t.files,
+                t.arena,
+                t.roots,
+                t.failed,
+                self.failed,
+                t.skipped,
+                self.skipped,
+            ] {
                 w.write_all(&v.to_le_bytes())?;
             }
             w.write_all(&t.built.to_le_bytes())?;
@@ -542,6 +686,8 @@ impl Index {
             u32_of(take(4)?),
             u32_of(take(4)?),
             u32_of(take(4)?),
+            u32_of(take(4)?),
+            u32_of(take(4)?),
         ];
         let t_built = i64::from_le_bytes(take(8)?.try_into().ok()?);
         let tail = (t[0] != NONE).then_some(Tail {
@@ -551,8 +697,10 @@ impl Index {
             roots: t[3],
             built: t_built,
             failed: t[4],
+            skipped: t[6],
         });
         let failed = t[5];
+        let skipped = t[7];
         let nroots = u32_of(take(4)?) as usize;
         let mut roots = vec![];
         for _ in 0..nroots.min(64) {
@@ -615,6 +763,8 @@ impl Index {
             built,
             tail,
             failed,
+            skipped,
+            incomplete: vec![],
             kids: Default::default(),
         })
     }
@@ -668,6 +818,40 @@ pub(crate) fn nfc_hangul(s: &str) -> std::borrow::Cow<'_, str> {
         i += 1;
     }
     std::borrow::Cow::Owned(out)
+}
+
+/// 경로 s 가 어느 맨 위 경로(cands) 아래에 있는지: 가장 긴 것을 고르되, 대소문자까지 같은 것을 먼저 본다.
+/// 경로의 경계도 맞아야 한다 ("/tmp/slow" 는 "/tmp/slowd" 의 맨 위가 아니다)
+fn best_prefix<'a>(s: &str, cands: impl Iterator<Item = &'a str>) -> Option<usize> {
+    let cands: Vec<&str> = cands.collect();
+    let fits = |r: &str, exact: bool| {
+        s.len() >= r.len()
+            && s.is_char_boundary(r.len())
+            && (if exact {
+                &s[..r.len()] == r
+            } else {
+                s[..r.len()].eq_ignore_ascii_case(r)
+            })
+            && (s.len() == r.len() || r.ends_with(['\\', '/']) || s[r.len()..].starts_with(['\\', '/']))
+    };
+    for exact in [true, false] {
+        if let Some((i, _)) = cands
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| fits(r, exact))
+            .max_by_key(|(_, r)| r.len())
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// 항목의 종류. 알아내지 못하면 그 경로의 속성을 한 번 더 읽어 본다 (네트워크에서 잠깐 난 오류로 빠지지 않게). 그래도 안 되면 None
+pub(crate) fn file_type(e: &std::fs::DirEntry) -> Option<std::fs::FileType> {
+    e.file_type()
+        .ok()
+        .or_else(|| std::fs::symlink_metadata(e.path()).ok().map(|m| m.file_type()))
 }
 
 pub fn now() -> i64 {
@@ -736,22 +920,22 @@ pub fn spawn_build(
                     *g = Some(ix);
                 }
             }
-            g.as_ref().and_then(|ix| ix.tail.map(|t| (ix.roots[t.roots as usize..].to_vec(), t.built)))
+            g.as_ref()
+                .and_then(|ix| ix.tail.map(|t| (ix.roots[t.roots as usize..].to_vec(), t.built)))
         };
         // 느린 드라이브를 다시 훑을 때: 눌러서 새로 만들 때, 훑어 둔 것이 없거나 드라이브 구성이 바뀌었을 때, 하루가 지났을 때
-        let slow_due = !slow.is_empty()
-            && (force || tail_state.is_none_or(|(r, built)| r != slow || now() - built >= SLOW_AGE));
+        let slow_due = !slow.is_empty() && (force || tail_state.is_none_or(|(r, built)| r != slow || now() - built >= SLOW_AGE));
         if slow_due && !slow_busy.swap(true, Ordering::SeqCst) {
             let (cache, tx, wake, slow_busy) = (cache.clone(), tx.clone(), wake.clone(), slow_busy.clone());
             std::thread::spawn(move || {
                 let never = AtomicBool::new(false);
                 slow_count.store(0, Ordering::Relaxed);
-                if let Some(s) = Index::build(slow, &never, &slow_count) {
+                if let Some(mut s) = Index::build(slow, &never, &slow_count) {
                     publish(&cache, &tx, |cur| {
-                        let old_tail = cur.and_then(|c| c.tail_index());
-                        // 하나도 못 읽었으면(연결이 끊긴 경우 등) 전에 훑어 둔 것을 지우지 않고 그대로 둔다
-                        if s.files() == 0 && old_tail.as_ref().is_some_and(|t| t.files() > 0) {
-                            return None;
+                        // 열지 못한 폴더·일부 항목을 못 읽은 폴더는 전에 훑어 둔 것에서 채운다
+                        // (드라이브가 통째로 끊겼으면 그 드라이브 전체를 그대로 둔다)
+                        if let Some(t) = cur.and_then(|c| c.tail_index()) {
+                            s.fill_from(&t);
                         }
                         let head = match cur {
                             Some(c) => c.head_index(),
@@ -1264,7 +1448,10 @@ mod tests {
         assert_eq!(re.tail_index().unwrap().files(), 1);
         // 앞부분(로컬)만 떼어 내기: 로컬 드라이브 구성 비교와 느린 드라이브 부분 바꿔 끼우기에 쓴다
         let head = re.head_index();
-        assert_eq!((head.files(), head.roots.clone(), head.tail_built()), (3, vec![d.join("딜")], None));
+        assert_eq!(
+            (head.files(), head.roots.clone(), head.tail_built()),
+            (3, vec![d.join("딜")], None)
+        );
         assert_eq!(re.head_roots(), &[d.join("딜")][..]);
         assert!(re.has_dir(&slow) && re.has_dir(&d.join("딜/투심")) && !re.has_dir(&d.join("딜/없는 폴더")));
         let swapped = head.append(Index::build(vec![slow.clone()], &never, &count).unwrap());
@@ -1283,6 +1470,120 @@ mod tests {
         assert!(Index::load(&f).is_none());
         assert!(skip_dir("Windows", 0) && skip_dir("$Recycle.Bin", 0) && skip_dir("AppData", 2));
         assert!(!skip_dir("Windows", 1) && !skip_dir("AppData", 3) && !skip_dir("Users", 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 이름만 모아 정렬 (지운 파일을 이전 색인에서 이어 붙인 경우도 보므로 실제로 있는지는 따지지 않는다)
+    fn plain_names(ix: &Index, q: &str, scope: Option<&Path>) -> Vec<String> {
+        let never = AtomicBool::new(false);
+        let mut n: Vec<String> = ix
+            .search(q, scope, 100, &never)
+            .0
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn fill_from_old_index() {
+        let d = std::env::temp_dir().join(format!("ndir_fill_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for p in ["나스/끊김/하위", "나스/일부", "나스/정상"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        for p in ["나스/끊김/투심_a.pdf", "나스/끊김/하위/투심_b.pdf", "나스/일부/투심_c.pdf", "나스/일부/투심_d.pdf", "나스/정상/투심_e.pdf"] {
+            std::fs::write(d.join(p), "x").unwrap();
+        }
+        let (never, count) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let root = d.join("나스");
+        let old = Index::build(vec![root.clone()], &never, &count).unwrap();
+        assert_eq!(plain_names(&old, "투심", None).len(), 5);
+        // 다시 훑을 때 "끊김" 폴더는 아예 못 열고, "일부" 폴더는 투심_d 를 못 읽었다고 치자
+        std::fs::remove_dir_all(d.join("나스/끊김/하위")).unwrap();
+        std::fs::remove_file(d.join("나스/끊김/투심_a.pdf")).unwrap();
+        std::fs::remove_file(d.join("나스/일부/투심_d.pdf")).unwrap();
+        std::fs::write(d.join("나스/정상/투심_f.pdf"), "x").unwrap();
+        let mut new = Index::build(vec![root.clone()], &never, &count).unwrap();
+        assert!(new.incomplete.is_empty());
+        assert_eq!(plain_names(&new, "투심", None).len(), 3);
+        new.incomplete = vec![
+            (new.dir_id(&d.join("나스/끊김")).unwrap(), true),
+            (new.dir_id(&d.join("나스/일부")).unwrap(), false),
+        ];
+        new.fill_from(&old);
+        assert_eq!(
+            plain_names(&new, "투심", None),
+            vec!["투심_a.pdf", "투심_b.pdf", "투심_c.pdf", "투심_d.pdf", "투심_e.pdf", "투심_f.pdf"],
+            "못 읽은 부분은 이전 것으로 채우고, 이번에 읽은 것은 두 번 넣지 않는다"
+        );
+        assert_eq!(plain_names(&new, "투심", Some(&d.join("나스/끊김/하위"))), vec!["투심_b.pdf"]);
+        // 드라이브(맨 위)를 통째로 못 열었으면 그 아래 전체를 그대로 둔다
+        let empty = d.join("빈곳");
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut gone = Index::build(vec![empty.clone()], &never, &count).unwrap();
+        gone.incomplete = vec![(0, true)];
+        let mut old_e = old.clone();
+        old_e.roots = vec![empty.clone()];
+        old_e.dirs[0].off = old_e.arena.len() as u32;
+        let es = empty.to_string_lossy().into_owned();
+        old_e.dirs[0].len = es.len() as u16;
+        old_e.arena.extend_from_slice(es.as_bytes());
+        gone.fill_from(&old_e);
+        assert_eq!(plain_names(&gone, "투심", None).len(), 5);
+        // 저장했다 읽어도 읽지 못한 항목 수가 남는다
+        gone.skipped = 7;
+        let f = d.join("ix.bin");
+        gone.save(&f).unwrap();
+        let back = Index::load(&f).unwrap();
+        assert_eq!((back.skipped, back.files()), (7, 5));
+        // 실제로 열 수 없는 폴더 (관리자 권한이면 열리므로 그때는 건너뜀)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let lock = d.join("나스/잠김");
+            std::fs::create_dir_all(&lock).unwrap();
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read_dir(&lock).is_err() {
+                let ix = Index::build(vec![root.clone()], &never, &count).unwrap();
+                let id = ix.dir_id(&lock).unwrap();
+                assert!(ix.incomplete.contains(&(id, true)) && ix.failed == 1);
+            }
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn case_sensitive_folders() {
+        let d = std::env::temp_dir().join(format!("ndir_case_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Report")).unwrap();
+        std::fs::write(d.join("Report/큰 투심.pdf"), "x").unwrap();
+        let _ = std::fs::create_dir_all(d.join("report"));
+        let _ = std::fs::write(d.join("report/작은 투심.pdf"), "x");
+        let (never, count) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let ix = Index::build(vec![d.clone()], &never, &count).unwrap();
+        // 대소문자를 구분하는 볼륨(리눅스, 대소문자 구분 APFS)에서만 두 폴더가 따로 생긴다
+        let both = std::fs::read_dir(&d).unwrap().count() == 2;
+        // 시험 환경에서 대소문자 구분 볼륨을 일부러 붙여 돌릴 때는 반드시 두 폴더가 따로 있어야 한다
+        if std::env::var_os("NDIR_EXPECT_CASE_SENSITIVE").is_some() {
+            assert!(both, "대소문자를 구분하는 볼륨이어야 한다");
+        }
+        if both {
+            assert_eq!(plain_names(&ix, "투심", Some(&d.join("Report"))), vec!["큰 투심.pdf"]);
+            assert_eq!(plain_names(&ix, "투심", Some(&d.join("report"))), vec!["작은 투심.pdf"]);
+            assert_ne!(ix.dir_id(&d.join("Report")), ix.dir_id(&d.join("report")));
+        } else {
+            // 대소문자를 구분하지 않는 볼륨: 대소문자가 달라도 같은 폴더로 찾는다
+            assert_eq!(ix.dir_id(&d.join("Report")), ix.dir_id(&d.join("REPORT")));
+            assert_eq!(plain_names(&ix, "투심", Some(&d.join("REPORT"))).len(), 2);
+        }
+        // 맨 위 경로는 경로의 경계까지 맞아야 한다
+        assert_eq!(best_prefix("/tmp/slowd/a", ["/tmp/slow", "/tmp"].into_iter()), Some(1));
+        assert_eq!(best_prefix("/Data/x", ["/data", "/Data"].into_iter()), Some(1));
+        assert_eq!(best_prefix("C:\\Users", ["c:\\"].into_iter()), Some(0));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
