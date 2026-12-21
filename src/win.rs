@@ -301,6 +301,9 @@ fn drag_out_now(paths: &[PathBuf]) -> Result<u32, i32> {
         let res = (|| -> windows::core::Result<u32> {
             let arr: IShellItemArray = SHCreateShellItemArrayFromIDLists(&consts)?;
             let data: IDataObject = arr.BindToHandler(None, &BHID_DataObject)?;
+            // 커서에 붙는 그림을 작은 아이콘으로 정해 준다. 정해 주지 않으면 Windows 가 큰 미리보기 크기의 그림을 만들어 붙인다.
+            // 실패해도 끌기는 그대로 진행(그때는 Windows 기본 그림)
+            set_drag_image(&data, &paths[0]);
             let eff = SHDoDragDrop(
                 Some(GetActiveWindow()),
                 &data,
@@ -313,6 +316,64 @@ fn drag_out_now(paths: &[PathBuf]) -> Result<u32, i32> {
             ILFree(Some(p as *const ITEMIDLIST));
         }
         res.map_err(|e| e.code().0)
+    }
+}
+
+/// 끌어 내보낼 때 커서에 붙는 그림을 첫 파일의 일반 크기 아이콘으로 정한다. 성공하면 true
+unsafe fn set_drag_image(data: &windows::Win32::System::Com::IDataObject, first: &Path) -> bool {
+    use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
+    use windows::Win32::Graphics::Gdi::HBITMAP;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, SHDRAGIMAGE};
+    use windows_sys::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DeleteObject};
+    let Some((iw, ih, rgba)) = icon_rgba(first, false, first.is_dir(), true) else {
+        return false;
+    };
+    if iw == 0 || ih == 0 || rgba.len() < iw * ih * 4 {
+        return false;
+    }
+    unsafe {
+        // 위에서 아래로 놓인 32비트 그림. 투명도를 미리 곱한 BGRA 로 채운다
+        let mut bi: BITMAPINFO = zeroed();
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = iw as i32;
+        bi.bmiHeader.biHeight = -(ih as i32);
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits: *mut c_void = null_mut();
+        let hbmp = CreateDIBSection(null_mut(), &bi, 0, &mut bits, null_mut(), 0);
+        if hbmp.is_null() || bits.is_null() {
+            return false;
+        }
+        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, iw * ih * 4);
+        for (d, s) in dst.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+            let a = s[3] as u32;
+            d[0] = (s[2] as u32 * a / 255) as u8;
+            d[1] = (s[1] as u32 * a / 255) as u8;
+            d[2] = (s[0] as u32 * a / 255) as u8;
+            d[3] = s[3];
+        }
+        let img = SHDRAGIMAGE {
+            sizeDragImage: SIZE {
+                cx: iw as i32,
+                cy: ih as i32,
+            },
+            ptOffset: POINT {
+                x: iw as i32 / 2,
+                y: ih as i32 / 2,
+            },
+            hbmpDragImage: HBITMAP(hbmp as *mut c_void),
+            crColorKey: COLORREF(0xFFFF_FFFF), // 색으로 투명을 정하지 않음 (그림 자체의 투명도 사용)
+        };
+        let ok = (|| -> windows::core::Result<()> {
+            let helper: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+            helper.InitializeFromBitmap(&img, data)
+        })()
+        .is_ok();
+        if !ok {
+            DeleteObject(hbmp as _); // 성공하면 그림은 받는 쪽 것이 된다. 실패했을 때만 직접 지움
+        }
+        ok
     }
 }
 
