@@ -8,7 +8,8 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.inject);
         // 시험용: 창 관리자가 없는 가상 화면에서는 창이 활성으로 잡히지 않아, 초점에 기대는 동작(메뉴의 하위 메뉴 열기 등)을 시험할 수 없다
-        if std::env::var_os("NDIR_FAKE_FOCUS").is_some() {
+        // 시험 명령(NDIR_SCRIPT)으로 돌릴 때만 듣는다 — 평소 실행에서는 이 값이 설정돼 있어도 아무 영향이 없다
+        if std::env::var_os("NDIR_SCRIPT").is_some() && std::env::var_os("NDIR_FAKE_FOCUS").is_some() {
             raw.focused = true;
         }
         if raw.viewport_id == egui::ViewportId::ROOT {
