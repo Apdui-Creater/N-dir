@@ -553,6 +553,25 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
         }
     }
+    // 파일을 끄는 중에 목록의 위·아래 가장자리에 마우스를 대면 그쪽으로 저절로 스크롤 (가장자리에 가까울수록 빠르게)
+    if dragging.is_some() {
+        if let Some(q) = ui.input(|i| i.pointer.latest_pos()) {
+            const EDGE: f32 = 30.0;
+            let dt = ui.input(|i| i.stable_dt).min(0.05);
+            let off = pane.tab().scroll_off;
+            let speed = |d: f32| 120.0 + 780.0 * (1.0 - (d / EDGE).clamp(0.0, 1.0)); // 화소/초
+            if q.x >= list.min.x && q.x <= list.max.x {
+                if q.y < list.min.y + EDGE && q.y > list.min.y - 40.0 && off > 0.0 {
+                    sa = sa.vertical_scroll_offset((off - speed(q.y - list.min.y) * dt).max(0.0));
+                } else if q.y > list.max.y - EDGE && q.y < list.max.y + 40.0 {
+                    let max = (nrows as f32 * th - list.height()).max(0.0);
+                    if off < max {
+                        sa = sa.vertical_scroll_offset((off + speed(list.max.y - q.y) * dt).min(max));
+                    }
+                }
+            }
+        }
+    }
     let out = sa.show_rows(&mut lu, th, nrows, |ui, range| {
         let t = pane.tab();
         for row in range {

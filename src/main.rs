@@ -329,6 +329,7 @@ enum Act {
     ToggleSync,
     CancelOp,
     DragFiles(PaneId, PathBuf),
+    DragOut(Vec<PathBuf>),
     ColorsOpen,
     Props,
     SelectOnly(PaneId, PathBuf),

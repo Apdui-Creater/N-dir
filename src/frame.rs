@@ -872,7 +872,13 @@ impl eframe::App for App {
                     && target
                         .as_ref()
                         .map_or(false, |t| files.first().map_or(false, |f| root(f) != root(t))));
-            if down {
+            // Windows: 끄는 채로 마우스가 우리 창 밖으로 나가면 운영체제의 끌어다 놓기로 넘긴다 (탐색기·다른 프로그램에 놓을 수 있게)
+            let left = cfg!(windows) && down && pos.map_or(true, |p| !ctx.content_rect().contains(p));
+            if left {
+                self.file_drag = None;
+                acts.push(Act::DragOut(files));
+            } else if down {
+                ctx.request_repaint(); // 끄는 동안은 계속 다시 그림 (가장자리 자동 스크롤이 마우스가 멈춰 있어도 이어지게)
                 if let Some(p) = pos {
                     let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("filedrag")));
                     let label = match &target {

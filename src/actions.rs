@@ -661,10 +661,16 @@ impl App {
                 }
             }
             Act::DragFiles(p, path) => {
+                // 창 안에서는 N-dir 이 직접 끌기를 처리한다(화면이 살아 있어 자동 스크롤·놓일 곳 표시가 됨). 마우스가 창 밖으로 나가면 DragOut 으로 넘어감
                 self.active = p;
                 let sel = self.selection(p);
                 let files = if sel.contains(&path) { sel } else { vec![path] };
-                // Windows: 운영체제의 끌어다 놓기로 넘김 → 탐색기·다른 프로그램에도, N-dir 의 다른 창에도 놓을 수 있음. 놓을 때까지 여기서 기다림
+                self.file_drag = Some(files);
+            }
+            Act::DragOut(files) => {
+                // Windows: 운영체제의 끌어다 놓기로 넘김 → 탐색기·다른 프로그램에 놓을 수 있음 (다시 N-dir 위로 돌아와 놓아도 됨). 놓을 때까지 여기서 기다림
+                #[cfg(not(windows))]
+                let _ = files;
                 #[cfg(windows)]
                 {
                     let res = win::drag_out(&files);
@@ -749,10 +755,6 @@ impl App {
                         }
                     }
                     ctx.request_repaint();
-                }
-                #[cfg(not(windows))]
-                {
-                    self.file_drag = Some(files);
                 }
             }
             Act::ColorsOpen => {
