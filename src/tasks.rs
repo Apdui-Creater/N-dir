@@ -407,16 +407,27 @@ impl App {
         }
         if let Some(f) = &mut self.find {
             if let Some(rx) = &f.rx {
+                let mut got = false;
                 for m in rx.try_iter() {
                     match m {
-                        extra::FindMsg::Hits(v) => f.results.extend(v),
-                        extra::FindMsg::Skip(p) => f.skipped.push(p),
-                        extra::FindMsg::Done { limit } => {
-                            f.running = false;
-                            f.limit = limit;
-                            f.results
-                                .sort_by(|a, b| fsx::natural(&a.to_string_lossy(), &b.to_string_lossy()));
+                        extra::FindMsg::Hits(v) => {
+                            f.results.extend(v);
+                            got = true;
                         }
+                        extra::FindMsg::Skip(p) => {
+                            if f.skipped.len() < 300 {
+                                f.skipped.push(p)
+                            }
+                        }
+                        extra::FindMsg::Done => f.running = false,
+                    }
+                }
+                // 최신 파일부터. 많으면 최신 limit_n 개만 남긴다 (디스크 전체를 찾으면 수십만 개가 걸릴 수 있다)
+                if got {
+                    f.results.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    if f.results.len() > f.limit_n {
+                        f.results.truncate(f.limit_n);
+                        f.limit = true;
                     }
                 }
             }

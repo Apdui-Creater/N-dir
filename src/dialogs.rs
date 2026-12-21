@@ -493,7 +493,7 @@ impl App {
             egui::ViewportId::from_hash_of("ndir-find"),
             egui::ViewportBuilder::default()
                 .with_title("N-dir 찾기")
-                .with_inner_size([600.0, 420.0]),
+                .with_inner_size([820.0, 480.0]),
             |ui, _class| {
                 if ui
                     .ctx()
@@ -527,33 +527,52 @@ impl App {
                                 start = true;
                             }
                         });
-                        ui.label(
-                            egui::RichText::new(format!("찾는 곳: {}", f.root.display()))
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(!f.running, |ui| {
+                                ui.checkbox(&mut f.here, "지금 폴더에서만");
+                            });
+                            ui.label(
+                                egui::RichText::new(if f.here {
+                                    format!("찾는 곳: {}", f.root.display())
+                                } else {
+                                    "찾는 곳: 디스크 전체 (로컬 드라이브 모두. Windows 폴더·휴지통 같은 시스템 폴더는 건너뜀)"
+                                        .to_string()
+                                })
                                 .size(11.0)
                                 .color(Color32::GRAY),
-                        );
-                        let mut status = format!("{}개 찾음", f.results.len());
+                            );
+                        });
+                        let mut status = format!("파일 {}개 (최신순)", f.results.len());
                         if f.running {
                             status += " · 찾는 중…";
                         }
                         if f.limit {
-                            status += &format!(" · {}개에서 멈췄습니다", f.limit_n);
+                            status += &format!(" · 더 많이 찾았지만 최신 {}개만 보여 줍니다", f.limit_n);
                         }
                         ui.horizontal(|ui| {
                             ui.label(status);
                             if f.limit
                                 && !f.running
                                 && ui
-                                    .button("이어서 더 찾기")
-                                    .on_hover_text("한도를 늘려 처음부터 다시 찾습니다")
+                                    .button("더 많이 보기")
+                                    .on_hover_text("보여 주는 개수를 늘려 처음부터 다시 찾습니다")
                                     .clicked()
                             {
                                 acts.push(Act::FindMore);
                             }
                             if !f.skipped.is_empty() {
+                                // 디스크 전체를 찾을 때는 권한이 없는 시스템 폴더가 늘 섞여 있으므로 눈에 덜 띄게
                                 ui.colored_label(
-                                    Color32::from_rgb(170, 50, 0),
-                                    format!("접근하지 못한 폴더 {}개 (결과에서 빠짐)", f.skipped.len()),
+                                    if f.here {
+                                        Color32::from_rgb(170, 50, 0)
+                                    } else {
+                                        Color32::GRAY
+                                    },
+                                    format!(
+                                        "읽을 수 없어 건너뛴 폴더 {}{}개",
+                                        f.skipped.len(),
+                                        if f.skipped.len() >= 300 { "+" } else { "" }
+                                    ),
                                 )
                                 .on_hover_text(
                                     f.skipped
@@ -572,13 +591,14 @@ impl App {
                             f.results.len(),
                             |ui, range| {
                                 for i in range {
-                                    let p = &f.results[i];
+                                    let (p, when) = &f.results[i];
                                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                                     if resp.hovered() {
                                         ui.painter().rect_filled(r, 0.0, Color32::from_rgb(240, 247, 255));
                                     }
+                                    // 이름 | 수정한 날짜 | 경로 | [이동]
                                     let name = p.file_name().unwrap_or_default().to_string_lossy();
-                                    let wn = (r.width() * 0.4).max(120.0);
+                                    let (wn, wd, wb) = ((r.width() * 0.32).max(120.0), 112.0, 48.0);
                                     text(
                                         ui,
                                         Rect::from_min_size(r.min, vec2(wn - 6.0, ROW_H)),
@@ -587,17 +607,63 @@ impl App {
                                         &name,
                                         Color32::from_rgb(20, 20, 20),
                                     );
+                                    let date = chrono::DateTime::from_timestamp(*when, 0)
+                                        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                                        .unwrap_or_default();
                                     text(
                                         ui,
-                                        r,
+                                        Rect::from_min_size(Pos2::new(r.min.x + wn, r.min.y), vec2(wd - 6.0, ROW_H)),
                                         Pos2::new(r.min.x + wn, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &date,
+                                        Color32::from_rgb(70, 70, 70),
+                                    );
+                                    text(
+                                        ui,
+                                        Rect::from_min_max(
+                                            Pos2::new(r.min.x + wn + wd, r.min.y),
+                                            Pos2::new(r.max.x - wb - 6.0, r.max.y),
+                                        ),
+                                        Pos2::new(r.min.x + wn + wd, r.center().y),
                                         Align2::LEFT_CENTER,
                                         &p.parent().map(|q| q.to_string_lossy().into_owned()).unwrap_or_default(),
                                         Color32::GRAY,
                                     );
-                                    if resp
-                                        .on_hover_text("두 번 누르면 그 폴더로 이동해 이 항목을 선택")
-                                        .double_clicked()
+                                    // [이동]: 활성 창이 그 파일이 있는 폴더로 가서 그 파일을 선택
+                                    let br = Rect::from_min_max(
+                                        Pos2::new(r.max.x - wb, r.min.y + 1.0),
+                                        Pos2::new(r.max.x - 2.0, r.max.y - 1.0),
+                                    );
+                                    let b = ui
+                                        .interact(br, ui.scope_id().with(("findgo", i)), Sense::click())
+                                        .on_hover_text("활성 창에서 이 파일이 있는 폴더로 이동");
+                                    ui.painter().rect_filled(
+                                        br,
+                                        3.0,
+                                        if b.hovered() {
+                                            Color32::from_rgb(204, 228, 247)
+                                        } else {
+                                            Color32::from_rgb(232, 236, 240)
+                                        },
+                                    );
+                                    ui.painter().rect_stroke(
+                                        br,
+                                        3.0,
+                                        Stroke::new(1.0, Color32::from_rgb(170, 180, 190)),
+                                        StrokeKind::Inside,
+                                    );
+                                    text(
+                                        ui,
+                                        br,
+                                        br.center(),
+                                        Align2::CENTER_CENTER,
+                                        "이동",
+                                        Color32::from_rgb(30, 30, 30),
+                                    );
+                                    if b.clicked()
+                                        || resp
+                                            .on_hover_text("두 번 누르면 그 폴더로 이동해 이 파일을 선택")
+                                            .double_clicked()
                                     {
                                         acts.push(Act::Reveal(p.clone()));
                                     }
@@ -626,8 +692,25 @@ impl App {
             f.running = true;
             let (tx, rx) = channel();
             f.rx = Some(rx);
-            let (root, q, cancel, c2, lim) = (f.root.clone(), f.query.clone(), f.cancel.clone(), ctx.clone(), f.limit_n);
-            std::thread::spawn(move || extra::find(root, q, cancel, lim, tx, move || c2.request_repaint()));
+            // 찾는 곳: 지금 폴더, 또는 로컬 드라이브 전부 (네트워크 드라이브는 뺌 — 꺼져 있으면 오래 멈춘다)
+            let roots: Vec<PathBuf> = if f.here {
+                vec![f.root.clone()]
+            } else {
+                fsx::scan(Path::new(fsx::PC))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| e.path)
+                    .filter(|_p| {
+                        #[cfg(windows)]
+                        if win::is_remote(_p) {
+                            return false;
+                        }
+                        true
+                    })
+                    .collect()
+            };
+            let (whole, q, cancel, c2) = (!f.here, f.query.clone(), f.cancel.clone(), ctx.clone());
+            std::thread::spawn(move || extra::find(roots, q, cancel, whole, tx, move || c2.request_repaint()));
         }
     }
 }

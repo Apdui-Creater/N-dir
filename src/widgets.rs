@@ -469,6 +469,11 @@ pub(crate) fn icon(ui: &mut egui::Ui, kind: Ic, tip: &str, sense: Sense) -> egui
                 GREEN.gamma_multiply(0.45),
             );
         }
+        Ic::Find => {
+            let s = Stroke::new(1.6, ink);
+            p.circle_stroke(c + vec2(-1.5, -1.5), 4.3, s);
+            p.line_segment([c + vec2(1.7, 1.7), c + vec2(5.5, 5.5)], Stroke::new(2.0, ink));
+        }
         Ic::Close => {
             let s = Stroke::new(1.4, ink);
             p.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], s);

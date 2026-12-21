@@ -5,54 +5,108 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 pub enum FindMsg {
-    Hits(Vec<PathBuf>),
+    /// 찾은 파일과 수정 시각(1970년부터의 초)
+    Hits(Vec<(PathBuf, i64)>),
     Skip(PathBuf),
-    Done { limit: bool },
+    Done,
 }
 
-/// root 아래에서 이름이 query 에 맞는 항목을 찾음. 한도는 항목 하나마다 검사해서 정확히 limit 개에서 멈춤
-pub fn find(root: PathBuf, query: String, cancel: Arc<AtomicBool>, limit: usize, tx: Sender<FindMsg>, wake: impl Fn()) {
-    let (mut stack, mut count, mut batch) = (vec![root], 0usize, Vec::new());
-    let mut hit_limit = false;
-    'walk: while let Some(dir) = stack.pop() {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let rd = match std::fs::read_dir(&dir) {
-            Ok(r) => r,
-            Err(_) => {
-                let _ = tx.send(FindMsg::Skip(dir));
-                continue;
-            }
-        };
-        let mut subs = vec![];
-        for e in rd.flatten() {
-            let p = e.path();
-            if crate::fsx::matches(&e.file_name().to_string_lossy(), &query) {
-                batch.push(p.clone());
-                count += 1;
-                if count >= limit {
-                    hit_limit = true;
-                    break 'walk;
+/// roots 아래에서 이름이 query 에 맞는 **파일**을 찾음 (폴더는 결과에 넣지 않음). 여러 스레드가 폴더를 나눠 훑는다.
+/// skip_system 이면 드라이브 맨 위의 시스템 폴더(Windows, 휴지통 등)는 건너뜀 — 디스크 전체를 찾을 때 쓴다.
+/// 연결 폴더(심볼릭 링크·정션)는 따라가지 않으므로 돌고 도는 구조에서도 끝난다. 찾는 대로 묶음으로 보내고, 다 끝나면 Done
+pub fn find(
+    roots: Vec<PathBuf>,
+    query: String,
+    cancel: Arc<AtomicBool>,
+    skip_system: bool,
+    tx: Sender<FindMsg>,
+    wake: impl Fn() + Sync,
+) {
+    use std::sync::{Condvar, Mutex};
+    struct Queue {
+        dirs: Vec<PathBuf>,
+        busy: usize, // 지금 폴더를 읽고 있는 스레드 수 (0 이고 dirs 도 비면 끝)
+    }
+    let q = (Mutex::new(Queue { dirs: roots, busy: 0 }), Condvar::new());
+    let t0 = std::time::Instant::now();
+    let last_wake = std::sync::atomic::AtomicU64::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let dir = {
+                        let mut g = q.0.lock().unwrap();
+                        loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                q.1.notify_all();
+                                return;
+                            }
+                            if let Some(d) = g.dirs.pop() {
+                                g.busy += 1;
+                                break d;
+                            }
+                            if g.busy == 0 {
+                                q.1.notify_all();
+                                return;
+                            }
+                            g = q.1.wait(g).unwrap();
+                        }
+                    };
+                    let at_root = dir.parent().is_none();
+                    let (mut subs, mut hits) = (vec![], vec![]);
+                    match std::fs::read_dir(&dir) {
+                        Err(_) => {
+                            let _ = tx.send(FindMsg::Skip(dir));
+                        }
+                        Ok(rd) => {
+                            for e in rd.flatten() {
+                                let Ok(ft) = e.file_type() else { continue };
+                                let name = e.file_name();
+                                let name = name.to_string_lossy();
+                                if ft.is_dir() {
+                                    if !(skip_system && at_root && system_dir(&name)) {
+                                        subs.push(e.path());
+                                    }
+                                } else if ft.is_file() && crate::fsx::matches(&name, &query) {
+                                    let when = e
+                                        .metadata()
+                                        .ok()
+                                        .and_then(|m| m.modified().ok())
+                                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                        .map_or(0, |d| d.as_secs() as i64);
+                                    hits.push((e.path(), when));
+                                }
+                            }
+                        }
+                    }
+                    if !hits.is_empty() {
+                        let _ = tx.send(FindMsg::Hits(hits));
+                        // 화면을 깨우는 것은 0.15초에 한 번만 (찾은 묶음마다 깨우면 화면 그리기가 찾기를 방해한다)
+                        let now = t0.elapsed().as_millis() as u64;
+                        if now.saturating_sub(last_wake.load(Ordering::Relaxed)) > 150 {
+                            last_wake.store(now, Ordering::Relaxed);
+                            wake();
+                        }
+                    }
+                    let mut g = q.0.lock().unwrap();
+                    g.dirs.extend(subs);
+                    g.busy -= 1;
+                    q.1.notify_all();
                 }
-            }
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                subs.push(p);
-            }
+            });
         }
-        subs.sort();
-        subs.reverse();
-        stack.extend(subs);
-        if !batch.is_empty() {
-            let _ = tx.send(FindMsg::Hits(std::mem::take(&mut batch)));
-            wake();
-        }
-    }
-    if !batch.is_empty() {
-        let _ = tx.send(FindMsg::Hits(batch));
-    }
-    let _ = tx.send(FindMsg::Done { limit: hit_limit });
+    });
+    let _ = tx.send(FindMsg::Done);
     wake();
+}
+
+/// 드라이브 맨 위에 있는 시스템 폴더인가 (디스크 전체를 찾을 때 건너뜀)
+fn system_dir(name: &str) -> bool {
+    name.starts_with('$')
+        || ["windows", "system volume information", "recovery", "perflogs"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s))
 }
 
 /// 폴더 전체 크기. 읽지 못한 하위 폴더 수를 skipped 에 더함.
@@ -138,22 +192,24 @@ mod tests {
         for (p, n) in [("x1.pdf", 10), ("a/x2.pdf", 20), ("a/b/x3.pdf", 30), ("a/b/y.txt", 5)] {
             std::fs::write(d.join(p), vec![0u8; n]).unwrap();
         }
-        let run = |q: &str, limit| {
+        let run = |q: &str| {
             let (tx, rx) = std::sync::mpsc::channel();
-            find(d.clone(), q.into(), Arc::new(AtomicBool::new(false)), limit, tx, || {});
-            let (mut hits, mut lim) = (vec![], false);
+            find(vec![d.clone()], q.into(), Arc::new(AtomicBool::new(false)), false, tx, || {});
+            let (mut hits, mut done) = (vec![], false);
             for m in rx.try_iter() {
                 match m {
                     FindMsg::Hits(v) => hits.extend(v),
-                    FindMsg::Done { limit } => lim = limit,
+                    FindMsg::Done => done = true,
                     _ => {}
                 }
             }
-            (hits.len(), lim)
+            assert!(hits.iter().all(|h| h.1 > 0), "수정 시각이 함께 온다");
+            (hits.len(), done)
         };
-        assert_eq!(run("*.pdf", 100), (3, false));
-        assert_eq!(run("*.pdf", 2), (2, true), "한도는 정확히 그 수에서 멈춤");
-        assert_eq!(run("b", 100), (1, false));
+        assert_eq!(run("*.pdf"), (3, true));
+        assert_eq!(run("y"), (1, true));
+        assert_eq!(run("b"), (0, true), "폴더(a/b)는 결과에 넣지 않는다");
+        assert!(system_dir("$Recycle.Bin") && system_dir("WINDOWS") && !system_dir("Users"));
         let rows = vec![[
             "a,b \"x\".txt".to_string(),
             "2026-12-17 10:00".into(),

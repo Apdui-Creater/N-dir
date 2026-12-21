@@ -11,6 +11,30 @@ impl App {
         let pc = PathBuf::from(fsx::PC);
         self.tree_load(ui.ctx(), pc.clone());
         let cur = self.cur_dir(target);
+        // 활성 창이 바뀌거나 그 창의 폴더가 바뀌면 트리가 그 폴더를 따라간다 (펼쳐서 보여 줌)
+        if own.is_none() && cur != self.tree_seen {
+            self.tree_seen = cur.clone();
+            if let Some(c) = cur.as_ref().filter(|c| c.as_path() != Path::new(fsx::PC)) {
+                self.tree_goal = Some((c.clone(), std::time::Instant::now()));
+                self.tree_sel = Some(c.clone());
+            }
+        }
+        // 보여 주려는 폴더까지: 위쪽 폴더들을 차례로 펼치고 읽는다 (읽기는 다른 스레드라 몇 화면에 걸쳐 진행). 몇 초 안에 못 찾으면 그만둠
+        if let Some((goal, since)) = self.tree_goal.clone() {
+            let mut chain: Vec<PathBuf> = goal.ancestors().skip(1).map(Path::to_path_buf).collect();
+            chain.reverse();
+            for a in chain {
+                self.tree_open.insert(a.clone());
+                self.tree_load(ui.ctx(), a);
+            }
+            if since.elapsed().as_secs_f32() > 4.0 {
+                self.tree_goal = None;
+            }
+        }
+        // 펼쳐져 있는데 아직 읽지 않은 폴더(새로 고침 직후 등)는 다시 읽는다
+        for o in self.tree_open.clone() {
+            self.tree_load(ui.ctx(), o);
+        }
         let mut rows: Vec<(usize, String, PathBuf, bool)> = self
             .favorites
             .iter()
@@ -66,68 +90,142 @@ impl App {
                 None => Act::ToggleTree,
             });
         }
+        if own.is_none() {
+            if icon(&mut hu, Ic::Find, "파일 찾기 (F3) — 디스크 전체에서", Sense::click()).clicked() {
+                acts.push(Act::FindOpen);
+            }
+            if icon(&mut hu, Ic::Refresh, "폴더 트리 새로 고침", Sense::click()).clicked() {
+                acts.push(Act::TreeRefresh);
+            }
+            // 창 번호 단추: 왼쪽 클릭 = 트리를 그 창의 폴더 위치로, 오른쪽 클릭 = 트리에서 고른 폴더를 그 창에서 열기
+            let panes: Vec<PaneId> = self.pane_at.iter().map(|x| x.1).collect();
+            let room = ((hu.available_width() - 34.0) / 18.0).floor().max(0.0) as usize;
+            for (k, pid) in panes.iter().enumerate().take(room).collect::<Vec<_>>().into_iter().rev() {
+                let (r, resp) = hu.allocate_exact_size(vec2(17.0, 17.0), Sense::click());
+                let resp = resp.on_hover_text(format!(
+                    "{}번 창\n왼쪽 클릭: 트리를 이 창의 폴더 위치로\n오른쪽 클릭: 트리에서 고른 폴더를 이 창에서 열기",
+                    k + 1
+                ));
+                let on = *pid == self.active;
+                hu.painter().rect_filled(
+                    r.shrink(1.0),
+                    3.0,
+                    if on {
+                        ORANGE
+                    } else if resp.hovered() {
+                        Color32::from_rgb(204, 228, 247)
+                    } else {
+                        Color32::WHITE
+                    },
+                );
+                hu.painter().rect_stroke(
+                    r.shrink(1.0),
+                    3.0,
+                    Stroke::new(1.0, Color32::from_rgb(150, 160, 170)),
+                    StrokeKind::Inside,
+                );
+                hu.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    (k + 1).to_string(),
+                    FontId::proportional(10.5),
+                    if on { Color32::WHITE } else { Color32::from_rgb(40, 40, 40) },
+                );
+                if resp.clicked() {
+                    if let Some(d) = self.cur_dir(*pid).filter(|d| d.as_path() != Path::new(fsx::PC)) {
+                        self.tree_goal = Some((d.clone(), std::time::Instant::now()));
+                        self.tree_sel = Some(d);
+                    }
+                }
+                if resp.secondary_clicked() {
+                    if let Some(s) = self.tree_sel.clone() {
+                        acts.push(Act::Nav(*pid, s));
+                    }
+                }
+            }
+        }
         hu.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.label(egui::RichText::new("폴더").size(12.0));
         });
+        // 트리에서 고른 폴더(없으면 활성 창의 폴더)를 강조. 보여 주려는 폴더가 목록에 나타났으면 그 줄이 보이게 스크롤
+        let marked = self.tree_sel.clone().or_else(|| cur.clone());
+        let mut jump: Option<f32> = None;
+        if let Some((goal, _)) = &self.tree_goal {
+            if let Some(i) = rows.iter().position(|r| r.3 && &r.2 == goal) {
+                let (off, h) = self.tree_view;
+                let y = i as f32 * ROW_H;
+                if h > 0.0 && (y < off || y + ROW_H > off + h) {
+                    jump = Some((y - h / 2.0 + ROW_H / 2.0).max(0.0));
+                }
+                self.tree_goal = None;
+            }
+        }
         let rect = Rect::from_min_max(Pos2::new(rect.min.x, head.max.y), rect.max);
         let mut tu = ui.new_child(UiBuilder::new().max_rect(rect.shrink(2.0)).id_salt(("tree", own)));
         tu.spacing_mut().item_spacing = vec2(0.0, 0.0);
         tu.set_clip_rect(rect.shrink(1.0));
-        egui::ScrollArea::vertical()
+        let mut sa = egui::ScrollArea::vertical()
             .id_salt(("tree", own))
-            .auto_shrink([false, false])
-            .show_rows(&mut tu, ROW_H, rows.len(), |ui, range| {
-                for i in range {
-                    let (depth, name, path, node) = &rows[i];
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-                    if cur.as_ref() == Some(path) {
-                        ui.painter().rect_filled(r, 0.0, SEL);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(r, 0.0, Color32::from_rgb(240, 247, 255));
-                    }
-                    let x = r.min.x + 4.0 + *depth as f32 * 12.0;
-                    if *node {
-                        let ar = Rect::from_min_size(Pos2::new(x, r.min.y), vec2(14.0, ROW_H));
-                        let aresp = ui.interact(ar, ui.scope_id().with(("tw", own, i)), Sense::click());
-                        let c = ar.center();
-                        let open = self.tree_open.contains(path);
-                        let pts = if open {
-                            vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
-                        } else {
-                            vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
-                        };
-                        ui.painter().add(egui::Shape::convex_polygon(
-                            pts,
-                            Color32::from_rgb(110, 118, 128),
-                            Stroke::NONE,
-                        ));
-                        if aresp.clicked() {
-                            acts.push(Act::TreeToggle(path.clone()));
-                        }
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(Pos2::new(x + 15.0, r.min.y + 4.0), vec2(13.0, 10.0)),
-                            2.0,
-                            Color32::from_rgb(245, 196, 81),
-                        );
-                    }
-                    let tx = if *node { x + 32.0 } else { x + 2.0 };
-                    text(
-                        ui,
-                        r,
-                        Pos2::new(tx, r.center().y),
-                        Align2::LEFT_CENTER,
-                        name,
-                        Color32::from_rgb(20, 20, 20),
-                    );
-                    let resp = resp.on_hover_text(path.to_string_lossy());
-                    if resp.clicked() {
-                        acts.push(Act::Nav(target, path.clone()));
-                    }
-                    if resp.double_clicked() && *node {
+            .auto_shrink([false, false]);
+        if let Some(y) = jump {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let out = sa.show_rows(&mut tu, ROW_H, rows.len(), |ui, range| {
+            for i in range {
+                let (depth, name, path, node) = &rows[i];
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                if marked.as_ref() == Some(path) {
+                    ui.painter().rect_filled(r, 0.0, SEL);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, 0.0, Color32::from_rgb(240, 247, 255));
+                }
+                let x = r.min.x + 4.0 + *depth as f32 * 12.0;
+                if *node {
+                    let ar = Rect::from_min_size(Pos2::new(x, r.min.y), vec2(14.0, ROW_H));
+                    let aresp = ui.interact(ar, ui.scope_id().with(("tw", own, i)), Sense::click());
+                    let c = ar.center();
+                    let open = self.tree_open.contains(path);
+                    let pts = if open {
+                        vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+                    } else {
+                        vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+                    };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        pts,
+                        Color32::from_rgb(110, 118, 128),
+                        Stroke::NONE,
+                    ));
+                    if aresp.clicked() {
                         acts.push(Act::TreeToggle(path.clone()));
                     }
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(Pos2::new(x + 15.0, r.min.y + 4.0), vec2(13.0, 10.0)),
+                        2.0,
+                        Color32::from_rgb(245, 196, 81),
+                    );
                 }
-            });
+                let tx = if *node { x + 32.0 } else { x + 2.0 };
+                text(
+                    ui,
+                    r,
+                    Pos2::new(tx, r.center().y),
+                    Align2::LEFT_CENTER,
+                    name,
+                    Color32::from_rgb(20, 20, 20),
+                );
+                let resp = resp.on_hover_text(path.to_string_lossy());
+                if resp.clicked() {
+                    self.tree_sel = Some(path.clone());
+                    acts.push(Act::Nav(target, path.clone()));
+                }
+                if resp.double_clicked() && *node {
+                    acts.push(Act::TreeToggle(path.clone()));
+                }
+            }
+        });
+        if own.is_none() {
+            self.tree_view = (out.state.clamped_offset().y, out.inner_rect.height());
+        }
     }
 
     /// 맨 아래 줄: 고른 항목의 정보(없으면 지금 폴더 경로), 드라이브 여유 공간, 사용자 이름

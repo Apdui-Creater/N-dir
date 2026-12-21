@@ -413,12 +413,8 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     // 4) 목록 (맨 아래 상태줄 자리를 먼저 뺌)
     let foot = Rect::from_min_max(Pos2::new(inner.min.x, inner.max.y - 22.0), inner.max);
     let hdr = row(ROW_H + 2.0);
-    // 이 창에 딸린 폴더 트리를 켜 두었으면 목록 왼쪽을 내어 줌 (그리는 것은 바깥에서)
-    let tw = if pane.tree && inner.width() > 260.0 {
-        (inner.width() * 0.4).min(200.0)
-    } else {
-        0.0
-    };
+    // 창별 폴더 트리는 없앴다 (3.0.7): 폴더 트리는 전체용 하나만
+    let tw: f32 = 0.0;
     pane.tree_rect = if tw > 0.0 {
         Some(Rect::from_min_max(
             Pos2::new(inner.min.x, hdr.min.y),
@@ -553,8 +549,18 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
         }
     }
-    // 파일을 끄는 중에 목록의 위·아래 가장자리에 마우스를 대면 그쪽으로 저절로 스크롤 (가장자리에 가까울수록 빠르게)
-    if dragging.is_some() {
+    // 끌어서 상자로 선택하는 중인가: (시작점 x, 시작점 y — 목록 내용 기준(스크롤과 무관), 시작할 때의 선택(Ctrl 로 더하는 경우))
+    let mq_id = egui::Id::new(("marquee", pid, tab_id));
+    type Marquee = (f32, f32, Arc<BTreeSet<PathBuf>>);
+    let mut marquee: Option<Marquee> = ui.data(|d| d.get_temp(mq_id));
+    if marquee.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+        marquee = None;
+        ui.data_mut(|d| d.remove::<Marquee>(mq_id));
+    }
+    let name_w = cols[0].2;
+    // 파일을 끄는 중이거나 선택 상자를 끄는 중에 목록의 위·아래 가장자리에 마우스를 대면 그쪽으로 저절로 스크롤 (가장자리에 가까울수록 빠르게)
+    if dragging.is_some() || marquee.is_some() {
+        ui.ctx().request_repaint();
         if let Some(q) = ui.input(|i| i.pointer.latest_pos()) {
             const EDGE: f32 = 30.0;
             let dt = ui.input(|i| i.stable_dt).min(0.05);
@@ -574,6 +580,13 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     }
     let out = sa.show_rows(&mut lu, th, nrows, |ui, range| {
         let t = pane.tab();
+        // 목록 내용의 왼쪽 위 (화면 좌표). 스크롤하면 위로 올라간다
+        let (x0, y0, roww) = (
+            ui.cursor().min.x,
+            ui.cursor().min.y - range.start as f32 * th,
+            ui.available_width(),
+        );
+        let mut start_marquee = false;
         for row in range {
             let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), th), Sense::hover());
             for k in 0..per_row {
@@ -595,7 +608,21 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                 let resp = if tile { resp.on_hover_text(&e.name) } else { resp };
                 let selected = t.sel.contains(&e.path);
                 if resp.drag_started() && rename.is_none() {
-                    acts.push(Act::DragFiles(pid, e.path.clone()));
+                    // 탐색기처럼: 이름 글자·아이콘 위에서 끌면 파일을 끌고, 그 줄의 빈 부분(이름 오른쪽, 날짜·종류·크기 칸)에서 끌면 선택 상자
+                    let blank = !tile
+                        && ui.input(|i| i.pointer.press_origin()).is_some_and(|q| {
+                            let tw = ui
+                                .painter()
+                                .layout_no_wrap(e.name.clone(), FontId::proportional(FONT), Color32::BLACK)
+                                .size()
+                                .x;
+                            q.x > rr.min.x + (23.0 + tw + 6.0).min(name_w - 4.0)
+                        });
+                    if blank {
+                        start_marquee = true;
+                    } else {
+                        acts.push(Act::DragFiles(pid, e.path.clone()));
+                    }
                 }
                 if let Some(d) = dragging {
                     if e.dir && !d.contains(&e.path) && ui.rect_contains_pointer(r) {
@@ -925,10 +952,66 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
         }
         // 빈 곳을 오른쪽 단추로 눌렀을 때
-        let rest = ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(24.0)), Sense::click());
+        let rest = ui.allocate_response(
+            vec2(ui.available_width(), ui.available_height().max(24.0)),
+            Sense::click_and_drag(),
+        );
         if rest.clicked() || rest.secondary_clicked() {
             acts.push(Act::Activate(pid));
             t.sel.clear();
+        }
+        // 끌어서 상자로 선택: 빈 곳(또는 줄의 빈 부분)에서 끌기 시작하면 상자가 생기고, 상자에 걸친 항목이 선택된다. Ctrl 을 누른 채면 기존 선택에 더함
+        if (rest.drag_started() || start_marquee) && rename.is_none() {
+            if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
+                let base = if mods.command { t.sel.clone() } else { BTreeSet::new() };
+                let m: Marquee = (o.x, o.y - y0, Arc::new(base));
+                ui.data_mut(|d| d.insert_temp(mq_id, m.clone()));
+                marquee = Some(m);
+                acts.push(Act::Activate(pid));
+            }
+        }
+        if let (Some((sx, sy, base)), Some(q)) = (&marquee, ui.input(|i| i.pointer.latest_pos())) {
+            // 상자 (목록 내용 기준 좌표)
+            let (bx0, bx1) = (sx.min(q.x), sx.max(q.x));
+            let (by0, by1) = (sy.min(q.y - y0), sy.max(q.y - y0));
+            let mut sel: BTreeSet<PathBuf> = (**base).clone();
+            if n > 0 && by1 >= 0.0 {
+                let rows_all = n.div_ceil(per_row);
+                let (r0, r1) = (
+                    (by0.max(0.0) / th).floor() as usize,
+                    ((by1 / th).floor() as usize).min(rows_all.saturating_sub(1)),
+                );
+                for row in r0..=r1.max(r0).min(rows_all.saturating_sub(1)) {
+                    if row as f32 * th > by1 {
+                        break;
+                    }
+                    for k in 0..per_row {
+                        let vi = row * per_row + k;
+                        if vi >= n {
+                            break;
+                        }
+                        // 자세히 보기는 줄 전체가 한 항목, 큰 아이콘 보기는 칸 하나가 한 항목
+                        let (ix0, ix1) = if tile {
+                            (x0 + k as f32 * tw, x0 + (k + 1) as f32 * tw)
+                        } else {
+                            (x0, x0 + roww)
+                        };
+                        if ix1 >= bx0 && ix0 <= bx1 {
+                            sel.insert(t.entries[t.shown[vi]].path.clone());
+                        }
+                    }
+                }
+            }
+            t.sel = sel;
+            let boxr = Rect::from_min_max(Pos2::new(bx0, by0 + y0), Pos2::new(bx1, by1 + y0)).intersect(list);
+            let lp = ui.painter().with_clip_rect(list);
+            lp.rect_filled(boxr, 0.0, Color32::from_rgba_unmultiplied(0, 120, 215, 36));
+            lp.rect_stroke(
+                boxr,
+                0.0,
+                Stroke::new(1.0, Color32::from_rgb(0, 120, 215)),
+                StrokeKind::Inside,
+            );
         }
         rest.context_menu(|ui| {
             let mut it = |ui: &mut egui::Ui, label: &str, key: &str, a: Act| {
@@ -968,7 +1051,6 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
             it(ui, "폴더 크기 계산", "Ctrl+F9", Act::FolderSizes);
             ui.separator();
-            it(ui, "이 창에 폴더 트리 보이기 / 숨기기", "", Act::PaneTree(pid));
             it(ui, "이 폴더를 즐겨찾기에 추가", "Ctrl+D", Act::FavAdd);
             it(ui, "이 폴더의 속성", "", Act::Props);
         });

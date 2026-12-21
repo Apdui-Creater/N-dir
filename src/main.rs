@@ -339,6 +339,7 @@ enum Act {
     FavAdd,
     FavDel(usize),
     FavOrganize,
+    TreeRefresh,
     FavSet(Vec<PathBuf>),
     MoveTab(PaneId, usize, usize),
     ShortcutAsk,
@@ -468,6 +469,10 @@ struct App {
     tree_open: BTreeSet<PathBuf>,
     tree_kids: HashMap<PathBuf, Vec<(String, PathBuf)>>,
     tree_wait: BTreeSet<PathBuf>,
+    tree_goal: Option<(PathBuf, std::time::Instant)>, // 트리가 펼쳐서 보여 주려는 폴더 (찾을 때까지, 몇 초 동안만)
+    tree_seen: Option<PathBuf>,                       // 트리가 마지막으로 따라간 활성 창의 폴더
+    tree_sel: Option<PathBuf>,                        // 트리에서 고른 폴더
+    tree_view: (f32, f32),                            // 트리의 (스크롤 위치, 보이는 높이)
     tree_tx: Sender<(PathBuf, Vec<(String, PathBuf)>)>,
     tree_rx: Receiver<(PathBuf, Vec<(String, PathBuf)>)>,
     find: Option<Find>,
@@ -789,7 +794,8 @@ struct Find {
     again: bool,
     query: String,
     root: PathBuf,
-    results: Vec<PathBuf>,
+    here: bool,                   // 참 = 지금 폴더(root) 아래에서만, 거짓 = 디스크 전체
+    results: Vec<(PathBuf, i64)>, // 찾은 파일과 수정 시각. 최신순, 많으면 최신 limit_n 개만 남김
     skipped: Vec<PathBuf>,
     running: bool,
     limit: bool,
@@ -892,6 +898,7 @@ const PRESET_NAMES: [&str; 6] = [
 enum Ic {
     Refresh,
     Rename,
+    Find,
     Grip,
     SplitR,
     SplitD,

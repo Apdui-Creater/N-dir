@@ -1067,10 +1067,20 @@ impl eframe::App for App {
                             f.running = true;
                             let (tx, rx) = channel();
                             f.rx = Some(rx);
+                            f.here = true;
                             let (root, q, cancel, c2) = (f.root.clone(), f.query.clone(), f.cancel.clone(), ctx.clone());
                             std::thread::spawn(move || {
-                                extra::find(root, q, cancel, FIND_LIMIT, tx, move || c2.request_repaint())
+                                extra::find(vec![root], q, cancel, false, tx, move || c2.request_repaint())
                             });
+                        }
+                    }
+                    // findall <이름>: 디스크 전체에서 찾기 (찾기 창의 [찾기]를 누른 것과 같게)
+                    "findall" => {
+                        self.apply(&ctx, Act::FindOpen);
+                        if let Some(f) = &mut self.find {
+                            f.query = arg.to_string();
+                            f.here = false;
+                            f.again = true;
                         }
                     }
                     "reveal" => self.apply(&ctx, Act::Reveal(home().join(arg))),

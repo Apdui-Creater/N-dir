@@ -975,6 +975,11 @@ impl App {
                     self.favorites.remove(i);
                 }
             }
+            Act::TreeRefresh => {
+                // 읽어 둔 것을 버리면, 트리를 그릴 때 펼쳐져 있는 폴더부터 다시 읽는다
+                self.tree_kids.clear();
+                self.tree_wait.clear();
+            }
             Act::FavOrganize => {
                 self.fav_edit = Some(FavEdit {
                     list: self.favorites.clone(),
@@ -1157,6 +1162,7 @@ impl App {
                             again: false,
                             query: String::new(),
                             root,
+                            here: false,
                             results: vec![],
                             skipped: vec![],
                             running: false,

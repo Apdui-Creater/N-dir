@@ -37,6 +37,10 @@ impl App {
             tree_open: BTreeSet::new(),
             tree_kids: HashMap::new(),
             tree_wait: BTreeSet::new(),
+            tree_goal: None,
+            tree_seen: None,
+            tree_sel: None,
+            tree_view: (0.0, 0.0),
             tree_tx,
             tree_rx,
             find: None,
@@ -239,7 +243,8 @@ impl App {
                 }
                 pp.filter = p.filter;
                 pp.view = p.view;
-                pp.tree = p.tree;
+                let _ = p.tree; // 창별 폴더 트리는 없앰 (3.0.7): 예전 설정은 읽기만 하고 쓰지 않는다
+                pp.tree = false;
             }
             map.insert(p.id, id);
         }
