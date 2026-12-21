@@ -676,7 +676,11 @@ impl App {
                     let res = win::drag_out(&files);
                     // 우리 창으로 돌아와 놓였으면 그 자리와 놓는 순간의 키 (받는 쪽이 적어 둔 것). 다른 프로그램에 놓았거나 취소했으면 None
                     let own = win::take_own_drop();
-                    let here = own.map(|((x, y), _, _)| Pos2::new(x, y) / ctx.pixels_per_point());
+                    // 우리 창에 놓였는데 자리를 알아내지 못한 경우: 어디로 옮길지 짐작하지 않고 그만둔다
+                    let lost = matches!(own, Some((None, _, _)));
+                    let here = own
+                        .and_then(|(at, _, _)| at)
+                        .map(|(x, y)| Pos2::new(x, y) / ctx.pixels_per_point());
                     let (key_ctrl, key_shift) = own.map_or((false, false), |o| (o.1, o.2));
                     let dirs: Vec<PathBuf> = files
                         .iter()
@@ -685,6 +689,13 @@ impl App {
                         .into_iter()
                         .collect();
                     match (res, here) {
+                        _ if lost => {
+                            self.notice = Some(Notice {
+                                text: "놓은 자리를 알 수 없어 옮기지 않았습니다. 다시 끌어다 놓아 주세요".into(),
+                                bad: true,
+                                retry: None,
+                            })
+                        }
                         (Ok(0), Some(_)) => {
                             self.notice = Some(Notice {
                                 text: "끌어다 놓기가 취소되었거나 받아들여지지 않았습니다 (결과 0)".into(),

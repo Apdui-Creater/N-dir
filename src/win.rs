@@ -273,12 +273,12 @@ pub fn drag_out(paths: &[PathBuf]) -> Result<u32, i32> {
     OWN_DRAG.store(false, Ordering::Relaxed);
     r
 }
-/// 우리가 내보낸 끌기가 우리 창에 놓였으면 그 자리(창 안 화소 좌표)와 놓는 순간의 (Ctrl, Shift). 한 번 가져가면 비워짐
-pub fn take_own_drop() -> Option<((f32, f32), bool, bool)> {
+/// 우리가 내보낸 끌기가 우리 창에 놓였으면 그 자리(창 안 화소 좌표. 자리를 알아내지 못했으면 None)와 놓는 순간의 (Ctrl, Shift). 한 번 가져가면 비워짐
+pub fn take_own_drop() -> Option<(Option<(f32, f32)>, bool, bool)> {
     OWN_DROP.lock().ok().and_then(|mut d| d.take())
 }
 static OWN_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static OWN_DROP: std::sync::Mutex<Option<((f32, f32), bool, bool)>> = std::sync::Mutex::new(None);
+static OWN_DROP: std::sync::Mutex<Option<(Option<(f32, f32)>, bool, bool)>> = std::sync::Mutex::new(None);
 fn drag_out_now(paths: &[PathBuf]) -> Result<u32, i32> {
     use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
@@ -1095,7 +1095,7 @@ mod droptarget {
             // 우리가 내보낸 끌기가 돌아와 놓인 것: 받은 것으로 쌓지 않고 자리만 적어 둔다 (내보낸 쪽이 처리 — 두 군데서 처리되지 않게)
             if OWN_DRAG.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok(mut o) = OWN_DROP.lock() {
-                    *o = Some((at.unwrap_or((-1.0, -1.0)), ctrl, shift));
+                    *o = Some((at, ctrl, shift));
                 }
                 return Ok(());
             }
