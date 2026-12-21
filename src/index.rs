@@ -1115,6 +1115,16 @@ mod tests {
         ] {
             std::fs::write(d.join(p), "x").unwrap();
         }
+        // Windows 에서는 이름이 아니라 숨김 속성으로 가린다
+        #[cfg(windows)]
+        {
+            let st = std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(d.join("딜/.숨김 투심.txt"))
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
         let never = AtomicBool::new(false);
         let count = AtomicUsize::new(0);
         let ix = Index::build(vec![d.clone()], &never, &count).unwrap();
