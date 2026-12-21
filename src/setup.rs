@@ -328,6 +328,12 @@ impl eframe::App for Finish {
                     egui::RichText::new("이전 버전을 쓰던 경우 즐겨찾기·확장자 색상은 그대로 이어받습니다.")
                         .color(egui::Color32::from_rgb(110, 110, 110)),
                 );
+                ui.label(
+                    egui::RichText::new(
+                        "설치를 마친 뒤 PC 를 한 번 다시 시작하시길 권합니다.\n다시 시작하기 전에는 백신이 만들어 둔 숨은 폴더가 목록 맨 위에 보일 수 있습니다.",
+                    )
+                    .color(egui::Color32::from_rgb(110, 110, 110)),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if ui.add(egui::Button::new("   완료   ")).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -343,7 +349,7 @@ pub fn finish() -> eframe::Result {
     let p2 = pick.clone();
     let opt = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([500.0, 250.0])
+            .with_inner_size([520.0, 300.0])
             .with_resizable(false)
             .with_title(format!("N-dir {} 설치", crate::VERSION))
             .with_icon(crate::app_icon()),
