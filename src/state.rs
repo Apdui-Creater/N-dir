@@ -29,6 +29,7 @@ impl App {
             watched: Default::default(),
             dirty: HashMap::new(),
             alt_menu: None,
+            menu_side: (None, false),
             icons: Icons::default(),
             favorites: vec![],
             show_tree: true, // 처음 쓰는 사람에게는 폴더 트리를 켠 채로 (끄기: F9)

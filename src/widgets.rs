@@ -22,47 +22,11 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
         ui.data_mut(|d| d.insert_temp(mid, (own.max(pw), pchk || on || off)));
         ui.ctx().request_repaint();
     }
-    // 방향키로 고르기: 이 메뉴가 맨 위에 떠 있을 때만. (지난 화면 번호, 이번 차례, 커서, 지난 화면 항목 수)
-    let cid = ui.scope_id().with("menu-cursor");
-    let fr = ui.ctx().cumulative_frame_nr();
-    let (lf, mut idx, mut cur, mut total): (u64, usize, i32, usize) = ui.data(|d| d.get_temp(cid)).unwrap_or((0, 0, -1, 0));
-    if lf != fr {
-        total = idx;
-        idx = 0;
-        if lf + 1 < fr {
-            cur = -1;
-        }
-        if total > 0 && {
-            let l = ui.layer_id();
-            ui.ctx().memory(|m| m.areas().top_layer_id(l.order)) == Some(l)
-        } {
-            let (dn, up) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                )
-            });
-            if dn {
-                cur = (cur + 1).rem_euclid(total as i32);
-            }
-            if up {
-                cur = if cur < 0 {
-                    total as i32 - 1
-                } else {
-                    (cur - 1).rem_euclid(total as i32)
-                };
-            }
-        }
-    }
-    let mine = cur == idx as i32;
-    ui.data_mut(|d| d.insert_temp(cid, (fr, idx + 1, cur, total)));
+    // 방향키·Enter 로 고르기는 egui 의 메뉴 기능(초점 이동)에 맡긴다: ↑↓ 로 항목 이동, → 로 하위 메뉴 열기, ← 로 돌아가기, Enter 로 실행.
+    // (예전에는 여기서 따로 커서를 관리했는데, egui 의 초점 이동과 겹쳐 둘이 따로 움직였다)
     let (r, resp) = ui.allocate_exact_size(vec2(w, 21.0), Sense::click());
-    let entered =
-        mine && {
-            let l = ui.layer_id();
-            ui.ctx().memory(|m| m.areas().top_layer_id(l.order)) == Some(l)
-        } && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-    if resp.hovered() || mine {
+    // (resp.has_focus() 는 프로그램 창이 활성일 때만 참이라, 초점 자체만 본다)
+    if resp.hovered() || ui.memory(|m| m.has_focus(resp.id)) {
         ui.painter().rect_filled(r, 3.0, Color32::from_rgb(225, 236, 247));
     }
     if on {
@@ -81,10 +45,10 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
         gk,
         Color32::from_rgb(120, 120, 120),
     );
-    if resp.clicked() || entered {
+    if resp.clicked() {
         ui.close();
     }
-    resp.clicked() || entered
+    resp.clicked()
 }
 /// 손 모양 커서 (펼친 손 / 끄는 동안은 움켜쥔 손). Windows 기본 커서에 없는 모양이라 화살표를 숨기고
 /// 도형(둥근 네모·굵은 선)으로 직접 그림 — 그림 파일이 아니라서 화면 배율이 달라도 깨지지 않음

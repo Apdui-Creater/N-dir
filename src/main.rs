@@ -460,6 +460,7 @@ struct App {
     watched: std::collections::HashSet<PathBuf>,
     dirty: HashMap<PathBuf, (f64, f64)>, // 바뀐 폴더 → (처음 알림 시각, 마지막 알림 시각)
     alt_menu: Option<char>,              // Alt+글자로 열 메뉴
+    menu_side: (Option<char>, bool), // 메뉴의 ←→ 이동: (→ 를 누른 메뉴 — 한 화면 뒤에 넘어감, 지난 화면에 하위 메뉴가 열려 있었는지)
     icons: Icons,
     favorites: Vec<PathBuf>,
     show_tree: bool,

@@ -7,6 +7,10 @@ impl eframe::App for App {
     }
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.inject);
+        // 시험용: 창 관리자가 없는 가상 화면에서는 창이 활성으로 잡히지 않아, 초점에 기대는 동작(메뉴의 하위 메뉴 열기 등)을 시험할 수 없다
+        if std::env::var_os("NDIR_FAKE_FOCUS").is_some() {
+            raw.focused = true;
+        }
         if raw.viewport_id == egui::ViewportId::ROOT {
             let tabs = &mut self.tabs_in;
             raw.events.retain(|e| match e {
@@ -65,6 +69,8 @@ impl eframe::App for App {
         {
             let ui = &mut left;
             let mi = menu_item;
+            // 위쪽 메뉴들 (글자, 그 메뉴의 이름표) — 키보드 ←→ 로 옆 메뉴로 넘어가는 데 씀
+            let mut bar: Vec<(char, egui::Id)> = vec![];
             egui::MenuBar::new().ui(ui, |ui| {
                 let a = self.active;
                 let mr = ui
@@ -148,10 +154,7 @@ impl eframe::App for App {
                         }
                     })
                     .response;
-                if self.alt_menu == Some('F') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'F', &mut bar);
                 let mr = ui
                     .menu_button("편집(E)", |ui| {
                         if mi(ui, "창 옮기기·창 닫기 되돌리기", "Ctrl+Z") {
@@ -208,10 +211,7 @@ impl eframe::App for App {
                         }
                     })
                     .response;
-                if self.alt_menu == Some('E') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'E', &mut bar);
                 let mr = ui
                     .menu_button("배치(L)", |ui| {
                         for (kind, key) in [
@@ -274,10 +274,7 @@ impl eframe::App for App {
                         });
                     })
                     .response;
-                if self.alt_menu == Some('L') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'L', &mut bar);
                 let mr = ui
                     .menu_button("즐겨찾기(A)", |ui| {
                         if mi(ui, "지금 폴더를 즐겨찾기에 추가", "Ctrl+D") {
@@ -307,10 +304,7 @@ impl eframe::App for App {
                         }
                     })
                     .response;
-                if self.alt_menu == Some('A') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'A', &mut bar);
                 let mr = ui
                     .menu_button("보기(V)", |ui| {
                         if mi(ui, &chk(self.show_tree, "폴더 트리"), "F9, Ctrl+E") {
@@ -407,10 +401,7 @@ impl eframe::App for App {
                         }
                     })
                     .response;
-                if self.alt_menu == Some('V') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'V', &mut bar);
                 let mr = ui
                     .menu_button("추가 기능(X)", |ui| {
                         if mi(ui, &chk(self.ontop, "N-dir 를 항상 위에"), "") {
@@ -463,10 +454,7 @@ impl eframe::App for App {
                         }
                     })
                     .response;
-                if self.alt_menu == Some('X') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'X', &mut bar);
                 let mr = ui
                     .menu_button("이동(G)", |ui| {
                         for (label, p) in [("바탕화면", user_dir(0)), ("문서", user_dir(1)), ("다운로드", user_dir(2))]
@@ -496,10 +484,7 @@ impl eframe::App for App {
                         }
                     })
                     .response;
-                if self.alt_menu == Some('G') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'G', &mut bar);
                 let mr = ui
                     .menu_button("정보(H)", |ui| {
                         if mi(ui, "단축키 보기", "F1") {
@@ -523,11 +508,9 @@ impl eframe::App for App {
                         }
                     })
                     .response;
-                if self.alt_menu == Some('H') {
-                    self.alt_menu = None;
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&mr));
-                }
+                self.menu_slot(ui, &mr, 'H', &mut bar);
             });
+            self.menu_side_keys(ui.ctx(), &bar);
             if self.running > 0 {
                 let prog = self
                     .ctl
@@ -1114,6 +1097,18 @@ impl eframe::App for App {
                         repeat: false,
                         modifiers: Modifiers::NONE,
                     }),
+                    // key <이름>: 아무 키나 한 번 누름 (예: key ArrowRight, key Enter)
+                    "key" => {
+                        if let Some(k) = Key::from_name(arg) {
+                            self.inject.push(egui::Event::Key {
+                                key: k,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: Modifiers::NONE,
+                            });
+                        }
+                    }
                     "keydown" => self.inject.push(egui::Event::Key {
                         key: Key::ArrowDown,
                         physical_key: None,
@@ -1336,6 +1331,57 @@ impl App {
             if !files.is_empty() {
                 self.run_transfer(ctx, files, t, !copy, None);
             }
+        }
+    }
+}
+
+impl App {
+    /// 위쪽 메뉴 하나를 등록한다: Alt+글자로 불렸으면 열고, ←→ 이동에 쓰도록 목록에 넣는다
+    fn menu_slot(&mut self, ui: &egui::Ui, mr: &egui::Response, letter: char, bar: &mut Vec<(char, egui::Id)>) {
+        let id = egui::Popup::default_response_id(mr);
+        if self.alt_menu == Some(letter) {
+            self.alt_menu = None;
+            egui::Popup::open_id(ui.ctx(), id);
+            // 다른 곳에 남아 있는 초점을 놓는다 — 남아 있으면 메뉴 안에서 ↑↓ 가 먹지 않는다
+            ui.ctx().memory_mut(|m| {
+                if let Some(f) = m.focused() {
+                    m.surrender_focus(f);
+                }
+            });
+            ui.ctx().request_repaint(); // 메뉴가 그려진 화면이 한 번 있어야 첫 방향키부터 먹는다
+        }
+        bar.push((letter, id));
+    }
+
+    /// 위쪽 메뉴가 열려 있을 때 ← → 로 옆 메뉴로 넘어간다 (하위 메뉴가 열려 있으면 그쪽이 먼저: ← 는 하위 메뉴 닫기, → 는 하위 메뉴 열기)
+    fn menu_side_keys(&mut self, ctx: &egui::Context, bar: &[(char, egui::Id)]) {
+        use egui::containers::menu::MenuState;
+        let Some(k) = bar.iter().position(|(_, id)| egui::Popup::is_id_open(ctx, *id)) else {
+            self.menu_side = (None, false);
+            return;
+        };
+        let sub_open = MenuState::from_id(ctx, bar[k].1, |s| s.open_item.is_some());
+        let (pending_right, sub_was) = std::mem::replace(&mut self.menu_side, (None, sub_open));
+        let (left, right) = ctx.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
+        let n = bar.len();
+        let mut go = None;
+        // → 는 한 화면 기다렸다가 넘어간다: 그사이 하위 메뉴가 열렸으면 하위 메뉴가 있는 항목이었던 것이므로 넘어가지 않는다
+        if pending_right == Some(bar[k].0) && !sub_open && !sub_was {
+            go = Some((k + 1) % n);
+        }
+        if !sub_open && !sub_was {
+            if left {
+                go = Some((k + n - 1) % n);
+            } else if right {
+                self.menu_side.0 = Some(bar[k].0);
+                ctx.request_repaint();
+            }
+        }
+        if let Some(t) = go {
+            egui::Popup::close_id(ctx, bar[k].1);
+            self.alt_menu = Some(bar[t].0);
+            self.menu_side = (None, false);
+            ctx.request_repaint();
         }
     }
 }
