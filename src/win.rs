@@ -1112,7 +1112,8 @@ pub fn link_target(p: &Path) -> Option<(PathBuf, Option<bool>)> {
             let mut fd: windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW = zeroed();
             let mut short = [0u16; 300];
             let got = link.GetPath(&mut short, &mut fd, 0).is_ok();
-            let stored_dir = if got && (fd.dwFileAttributes != 0 || short[0] != 0) {
+            // 속성이 비어 있으면(0) '폴더 아님'이 아니라 '알 수 없음'
+            let stored_dir = if got && fd.dwFileAttributes != 0 {
                 Some(fd.dwFileAttributes & 0x10 != 0) // 0x10 = 폴더
             } else {
                 None
