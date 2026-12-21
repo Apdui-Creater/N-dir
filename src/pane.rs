@@ -951,9 +951,10 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                 }
             }
         }
-        // 빈 곳을 오른쪽 단추로 눌렀을 때
+        // 목록 아래의 빈 곳 (누르기·끌어서 상자 선택·오른쪽 단추 메뉴).
+        // 목록 화면의 맨 아래까지 잡는다: 스크롤 영역 안의 남은 높이는 줄 수만큼이라 거의 0 이어서, 마지막 줄 바로 아래 한 줄 높이만 먹던 문제
         let rest = ui.allocate_response(
-            vec2(ui.available_width(), ui.available_height().max(24.0)),
+            vec2(ui.available_width(), (list.max.y - ui.cursor().min.y).max(24.0)),
             Sense::click_and_drag(),
         );
         if rest.clicked() || rest.secondary_clicked() {
