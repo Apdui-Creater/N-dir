@@ -945,10 +945,28 @@ impl eframe::App for App {
                 });
             }
         }
+        // 놓기 영역: 창 전체(그 창의 폴더) → 목록 자리 → 폴더 줄 순으로 쌓아 두고, 찾을 때는 뒤에서부터(가장 구체적인 것 먼저)
+        let mut all: Vec<(Rect, PathBuf)> = self
+            .pane_at
+            .iter()
+            .filter_map(|(r, pid)| Some((*r, self.cur_dir(*pid)?)))
+            .collect();
+        all.extend(zones);
+        self.zones = all;
+        // Windows: 끄는 동안의 커서(복사·이동)를 정하려면 끌어 넣기 수신부가 놓기 영역을 알아야 한다 (화소 단위로 넘김)
+        #[cfg(windows)]
+        {
+            let k = ctx.pixels_per_point();
+            win::set_drop_zones(
+                self.zones
+                    .iter()
+                    .map(|(r, d)| ([r.min.x * k, r.min.y * k, r.max.x * k, r.max.y * k], d.clone()))
+                    .collect(),
+            );
+        }
         for g in groups {
             self.take_in(&ctx, g, &drop_to);
         }
-        self.zones = zones;
         self.windows_ui(&ctx, &mut acts);
         for a in acts {
             let a = match a {
@@ -1235,21 +1253,21 @@ impl App {
         if let Some(pid) = pane {
             self.active = pid;
         }
+        // 놓은 자리의 폴더: 폴더 줄 위면 그 폴더, 아니면 그 창의 폴더
+        let spot = at.and_then(|p| self.zones.iter().rev().find(|(r, _)| r.contains(p)).map(|z| z.1.clone()));
+        let no_place = Notice {
+            text: "놓을 폴더를 찾지 못했습니다 (ZIP 안·내 PC 에는 놓을 수 없습니다)".into(),
+            bad: true,
+            retry: None,
+        };
         if g.temp {
-            let target = pane
-                .and_then(|pid| self.cur_dir(pid))
+            let target = spot
                 .or_else(|| self.cur_dir(self.active))
                 .filter(|d| d != Path::new(fsx::PC) && d.is_dir());
             match target {
                 // 임시 폴더에 받아 둔 것이므로 '이동'. 클립보드와는 상관없는 작업이라는 표시로 u64::MAX
                 Some(t) => self.run_transfer(ctx, g.paths, t, true, Some(u64::MAX)),
-                None => {
-                    self.notice = Some(Notice {
-                        text: "놓을 폴더를 찾지 못했습니다 (ZIP 안·내 PC 에는 놓을 수 없습니다)".into(),
-                        bad: true,
-                        retry: None,
-                    })
-                }
+                None => self.notice = Some(no_place),
             }
             return;
         }
@@ -1272,12 +1290,15 @@ impl App {
             self.skip_drop = None; // 우리가 직접 처리한 끌어다 놓기를 운영체제가 다시 알려 준 것
             return;
         }
-        let target = pane
-            .and_then(|pid| self.cur_dir(pid))
+        let target = spot
             .or_else(|| drop_to.clone())
             .or_else(|| self.cur_dir(self.active))
-            .filter(|d| d != Path::new(fsx::PC));
-        if let Some(t) = target {
+            .filter(|d| d != Path::new(fsx::PC) && d.is_dir());
+        let Some(t) = target else {
+            self.notice = Some(no_place);
+            return;
+        };
+        {
             let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
             let files: Vec<PathBuf> = dropped
                 .into_iter()

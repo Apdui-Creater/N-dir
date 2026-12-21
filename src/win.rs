@@ -610,6 +610,19 @@ pub struct DropIn {
 static DROP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static DROPS: std::sync::Mutex<Vec<DropIn>> = std::sync::Mutex::new(Vec::new());
 static DROP_WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+/// 놓기 영역(우리 창 안의 화소 좌표 [왼쪽, 위, 오른쪽, 아래] 와 그 자리의 폴더). 뒤에 있을수록 구체적(폴더 줄)이라 뒤에서부터 찾는다
+static DROP_ZONES: std::sync::Mutex<Vec<([f32; 4], PathBuf)>> = std::sync::Mutex::new(Vec::new());
+/// 지금 끌려 들어오는 것: (디스크에 있는 파일인가, 그 파일들이 있는 드라이브)
+static DRAG_SRC: std::sync::Mutex<(bool, Option<std::ffi::OsString>)> = std::sync::Mutex::new((false, None));
+/// 화면을 그릴 때마다 놓기 영역을 알려 둠 (끄는 동안의 커서를 정하는 데 씀)
+pub fn set_drop_zones(v: Vec<([f32; 4], PathBuf)>) {
+    if let Ok(mut z) = DROP_ZONES.lock() {
+        *z = v;
+    }
+}
+fn drive_of(p: &Path) -> Option<std::ffi::OsString> {
+    p.components().next().map(|c| c.as_os_str().to_ascii_uppercase())
+}
 /// 그동안 놓인 것들을 가져감
 pub fn take_drops() -> Vec<DropIn> {
     DROPS.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default()
@@ -618,13 +631,13 @@ pub fn take_drops() -> Vec<DropIn> {
 mod droptarget {
     //! 끌어 넣기를 직접 받음. 기본 처리(winit)는 탐색기처럼 '디스크에 있는 파일의 경로'(CF_HDROP)만 받는데,
     //! 메일 첨부·웹 브라우저의 파일은 아직 디스크에 없어서 '이름 목록(FileGroupDescriptorW) + 내용(FileContents)'으로 온다.
-    use super::{DROP_HWND, DROP_WAKE, DROPS, DropIn};
+    use super::{DRAG_SRC, DROP_HWND, DROP_WAKE, DROP_ZONES, DROPS, DropIn, drive_of};
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use windows::Win32::Foundation::{HWND, POINTL};
     use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM};
     use windows::Win32::System::Ole::{
-        DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, ReleaseStgMedium,
+        DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, ReleaseStgMedium,
     };
     use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use windows::Win32::UI::Shell::{DragQueryFileW, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, HDROP};
@@ -962,25 +975,67 @@ mod droptarget {
         }
     }
 
+    impl Target {
+        /// 끄는 동안 보여 줄 표시(복사·이동). 놓았을 때 실제로 하는 일과 같은 규칙:
+        /// Ctrl = 복사, Shift = 이동, 아무것도 안 누르면 같은 드라이브는 이동·다른 드라이브는 복사. 메일 첨부처럼 디스크에 없는 것은 늘 복사.
+        /// 표시일 뿐이다 — 놓을 때 보낸 쪽에 돌려주는 값은 늘 '복사'라서, 보낸 프로그램이 원본을 스스로 지우는 일은 없다(옮기는 일은 N-dir 이 직접 한다)
+        fn cursor_effect(keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DROPEFFECT) -> DROPEFFECT {
+            let (files, src) = DRAG_SRC.lock().map(|s| s.clone()).unwrap_or((false, None));
+            let (ctrl, shift) = (keys.0 & 0x8 != 0, keys.0 & 0x4 != 0);
+            let mv = if !files || ctrl {
+                false
+            } else if shift {
+                true
+            } else {
+                let h = DROP_HWND.load(std::sync::atomic::Ordering::Relaxed);
+                let mut p = windows::Win32::Foundation::POINT { x: pt.x, y: pt.y };
+                let inside = h != 0
+                    && unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(HWND(h as *mut core::ffi::c_void), &mut p) }
+                        .as_bool();
+                let (x, y) = (p.x as f32, p.y as f32);
+                let dir = DROP_ZONES.lock().ok().and_then(|z| {
+                    z.iter()
+                        .rev()
+                        .find(|(r, _)| inside && x >= r[0] && y >= r[1] && x < r[2] && y < r[3])
+                        .map(|z| z.1.clone())
+                });
+                match (dir.as_deref().and_then(drive_of), src) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                }
+            };
+            if mv && allowed.0 & DROPEFFECT_MOVE.0 != 0 {
+                DROPEFFECT_MOVE
+            } else {
+                DROPEFFECT_COPY
+            }
+        }
+    }
     impl IDropTarget_Impl for Target_Impl {
         fn DragEnter(
             &self,
             data: Ref<IDataObject>,
-            _keys: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            keys: MODIFIERKEYS_FLAGS,
+            pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
+            let ok = Self::accepts(data.as_ref());
+            // 끌려 들어오는 것이 디스크의 파일이면 어느 드라이브 것인지 기억해 둔다 (끄는 동안의 커서를 정하는 데 씀)
+            let first = data.as_ref().and_then(|d| unsafe { Self::paths(d) }.into_iter().next());
+            if let Ok(mut s) = DRAG_SRC.lock() {
+                *s = (first.is_some(), first.as_deref().and_then(drive_of));
+            }
             unsafe {
-                *effect = if Self::accepts(data.as_ref()) {
-                    DROPEFFECT_COPY
+                *effect = if ok {
+                    Target::cursor_effect(keys, pt, *effect)
                 } else {
                     DROPEFFECT_NONE
                 }
             };
             Ok(())
         }
-        fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-            unsafe { *effect = DROPEFFECT_COPY };
+        fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+            unsafe { *effect = Target::cursor_effect(keys, pt, *effect) };
             Ok(())
         }
         fn DragLeave(&self) -> windows::core::Result<()> {

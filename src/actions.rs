@@ -687,7 +687,14 @@ impl App {
                         (Ok(_), Some(pos)) => {
                             // 우리 창 위에 놓음: 그 자리의 창 폴더로 직접 옮김
                             self.skip_drop = Some(std::time::Instant::now());
-                            match self.zones.iter().find(|(r, _)| r.contains(pos)).map(|z| z.1.clone()) {
+                            match self
+                                .zones
+                                .iter()
+                                .rev()
+                                .find(|(r, _)| r.contains(pos))
+                                .map(|z| z.1.clone())
+                                .filter(|t| t != Path::new(fsx::PC) && t.is_dir())
+                            {
                                 Some(t) => {
                                     let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_os_string());
                                     let list: Vec<PathBuf> = files

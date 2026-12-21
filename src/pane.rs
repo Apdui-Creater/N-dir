@@ -568,6 +568,10 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                 } else {
                     rr
                 };
+                // 폴더 줄: 밖에서 끌어다 이 줄 위에 놓으면 그 폴더 안으로 (목록 자리보다 나중에 넣어, 찾을 때 먼저 걸리게)
+                if e.dir {
+                    zones.push((r.intersect(list), e.path.clone()));
+                }
                 let resp = ui.interact(r, ui.scope_id().with((pid, tab_id, "it", vi)), Sense::click_and_drag());
                 let resp = if tile { resp.on_hover_text(&e.name) } else { resp };
                 let selected = t.sel.contains(&e.path);
