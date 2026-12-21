@@ -2075,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "ndir"
-version = "3.0.7-beta.4"
+version = "3.0.7-beta.5"
 dependencies = [
  "chrono",
  "eframe",

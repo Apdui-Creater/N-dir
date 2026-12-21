@@ -404,6 +404,33 @@ impl eframe::App for App {
                     .response;
                 self.menu_slot(ui, &mr, 'V', &mut bar);
                 let mr = ui
+                    .menu_button("검색(Q)", |ui| {
+                        if mi(ui, "파일 찾기 (디스크 전체)", "F3") {
+                            acts.push(Act::FindOpen);
+                        }
+                        // 트리에서 고른 폴더(없으면 지금 창의 폴더) 아래에서만
+                        let here = self.cur_dir(a).filter(|d| d.as_path() != Path::new(fsx::PC));
+                        let spot = self.tree_sel.clone().filter(|d| d.as_path() != Path::new(fsx::PC));
+                        if mi(ui, "지금 창의 폴더에서 찾기", "") {
+                            if let Some(d) = here.clone() {
+                                acts.push(Act::FindIn(d));
+                            }
+                        }
+                        if self.show_tree {
+                            if mi(ui, "트리에서 고른 폴더에서 찾기", "") {
+                                if let Some(d) = spot.or(here) {
+                                    acts.push(Act::FindIn(d));
+                                }
+                            }
+                        }
+                        ui.separator();
+                        if mi(ui, "색인 새로 만들기", "") {
+                            acts.push(Act::IndexRebuild);
+                        }
+                    })
+                    .response;
+                self.menu_slot(ui, &mr, 'Q', &mut bar);
+                let mr = ui
                     .menu_button("추가 기능(X)", |ui| {
                         if mi(ui, &chk(self.ontop, "N-dir 를 항상 위에"), "") {
                             acts.push(Act::OnTop);

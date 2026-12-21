@@ -91,9 +91,6 @@ impl App {
             });
         }
         if own.is_none() {
-            if icon(&mut hu, Ic::Find, "파일 찾기 (F3) — 디스크 전체에서", Sense::click()).clicked() {
-                acts.push(Act::FindOpen);
-            }
             // 트리에서 고른 폴더(없으면 활성 창의 폴더) 아래에서만 찾기
             let spot = self
                 .tree_sel
@@ -112,23 +109,28 @@ impl App {
             if icon(&mut hu, Ic::Refresh, "폴더 트리 새로 고침", Sense::click()).clicked() {
                 acts.push(Act::TreeRefresh);
             }
-            // 창 번호 단추: 왼쪽 클릭 = 트리를 그 창의 폴더 위치로, 오른쪽 클릭 = 트리에서 고른 폴더를 그 창에서 열기
+            // 창 단추 하나: 누를 때마다 다음 창으로 넘어가며 트리를 그 창의 폴더 위치로 옮긴다.
+            // 단추에는 지금 가리키는 창 번호를 쓰고, 오른쪽 클릭은 트리에서 고른 폴더를 그 창에서 연다
             let panes: Vec<PaneId> = self.pane_at.iter().map(|x| x.1).collect();
-            let room = ((hu.available_width() - 4.0) / 18.0).floor().max(0.0) as usize;
-            for (k, pid) in panes.iter().enumerate().take(room).collect::<Vec<_>>().into_iter().rev() {
+            if !panes.is_empty() && hu.available_width() > 22.0 {
+                let act_k = panes.iter().position(|p| *p == self.active).unwrap_or(0);
+                let k = self.tree_pane.filter(|k| *k < panes.len()).unwrap_or(act_k);
                 let (r, resp) = hu.allocate_exact_size(vec2(17.0, 17.0), Sense::click());
+                let next = (k + 1) % panes.len();
                 let resp = resp.on_hover_text(format!(
-                    "{}번 창\n왼쪽 클릭: 트리를 이 창의 폴더 위치로\n오른쪽 클릭: 트리에서 고른 폴더를 이 창에서 열기",
+                    "창 선택 (지금 {}번 창)\n왼쪽 클릭: 다음 창({}번)으로 넘어가며 트리를 그 창의 폴더 위치로\n오른쪽 클릭: 트리에서 고른 폴더를 {}번 창에서 열기",
+                    k + 1,
+                    if self.tree_pane.is_none() { k + 1 } else { next + 1 },
                     k + 1
                 ));
-                let on = *pid == self.active;
+                let on = self.tree_pane.is_some();
                 hu.painter().rect_filled(
                     r.shrink(1.0),
                     3.0,
-                    if on {
-                        ORANGE
-                    } else if resp.hovered() {
+                    if resp.hovered() {
                         Color32::from_rgb(204, 228, 247)
+                    } else if on {
+                        ORANGE
                     } else {
                         Color32::WHITE
                     },
@@ -144,17 +146,20 @@ impl App {
                     Align2::CENTER_CENTER,
                     (k + 1).to_string(),
                     FontId::proportional(10.5),
-                    if on { Color32::WHITE } else { Color32::from_rgb(40, 40, 40) },
+                    if on && !resp.hovered() { Color32::WHITE } else { Color32::from_rgb(40, 40, 40) },
                 );
                 if resp.clicked() {
-                    if let Some(d) = self.cur_dir(*pid).filter(|d| d.as_path() != Path::new(fsx::PC)) {
+                    // 처음 누르면 활성 창부터, 그다음부터는 다음 창으로
+                    let to = if self.tree_pane.is_none() { k } else { next };
+                    self.tree_pane = Some(to);
+                    if let Some(d) = self.cur_dir(panes[to]).filter(|d| d.as_path() != Path::new(fsx::PC)) {
                         self.tree_goal = Some((d.clone(), std::time::Instant::now()));
                         self.tree_sel = Some(d);
                     }
                 }
                 if resp.secondary_clicked() {
                     if let Some(s) = self.tree_sel.clone() {
-                        acts.push(Act::Nav(*pid, s));
+                        acts.push(Act::Nav(panes[k], s));
                     }
                 }
             }

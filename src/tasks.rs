@@ -327,7 +327,7 @@ impl App {
     }
 
     /// 파일 색인을 뒤에서 만든다. force 면 네트워크·Google Drive 도 바로 다시 훑는다(아니면 30분에 한 번). 이미 만드는 중이면 아무 일도 하지 않음
-    pub(crate) fn index_start(&mut self, force: bool, wake: impl Fn() + Send + 'static) {
+    pub(crate) fn index_start(&mut self, force: bool, wake: impl Fn() + Send + Sync + 'static) {
         index::spawn_build(
             search_drives,
             data_dir().join("index.bin"),
@@ -335,7 +335,8 @@ impl App {
             force,
             self.index_count.clone(),
             self.index_busy.clone(),
-            self.index_stage.clone(),
+            self.index_slow_count.clone(),
+            self.index_slow_busy.clone(),
             self.index_tx.clone(),
             wake,
         );

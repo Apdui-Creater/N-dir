@@ -1189,6 +1189,7 @@ impl App {
                             rx: None,
                             open: true,
                             focus: true,
+                            need_enter: false,
                         })
                     }
                 }

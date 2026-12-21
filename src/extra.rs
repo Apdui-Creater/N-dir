@@ -68,6 +68,10 @@ pub fn find(
                                 let Ok(ft) = e.file_type() else { continue };
                                 let name = e.file_name();
                                 let name = name.to_string_lossy();
+                                // 색인과 같은 기준: 숨김·시스템 파일, 문서를 열 때 생기는 ~$ 임시 파일, 숨김 폴더는 뺀다
+                                if crate::index::hidden(&e, &name, ft.is_dir()) {
+                                    continue;
+                                }
                                 if ft.is_dir() {
                                     if !(skip_system && at_root && system_dir(&name)) {
                                         subs.push(e.path());

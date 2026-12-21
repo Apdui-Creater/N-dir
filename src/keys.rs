@@ -37,6 +37,7 @@ impl App {
             (Key::L, 'L'),
             (Key::A, 'A'),
             (Key::V, 'V'),
+            (Key::Q, 'Q'),
             (Key::X, 'X'),
             (Key::G, 'G'),
             (Key::H, 'H'),

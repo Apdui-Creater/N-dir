@@ -475,6 +475,7 @@ struct App {
     tree_goal: Option<(PathBuf, std::time::Instant)>, // 트리가 펼쳐서 보여 주려는 폴더 (찾을 때까지, 몇 초 동안만)
     tree_seen: Option<PathBuf>,                       // 트리가 마지막으로 따라간 활성 창의 폴더
     tree_sel: Option<PathBuf>,                        // 트리에서 고른 폴더
+    tree_pane: Option<usize>,                         // 트리 머리줄의 창 단추가 마지막으로 가리킨 창 (창 배치 순서의 번호)
     tree_view: (f32, f32),                            // 트리의 (스크롤 위치, 보이는 높이)
     tree_tx: Sender<(PathBuf, Vec<(String, PathBuf)>)>,
     tree_rx: Receiver<(PathBuf, Vec<(String, PathBuf)>)>,
@@ -484,7 +485,8 @@ struct App {
     index_rx: Receiver<Arc<index::Index>>,
     index_count: Arc<std::sync::atomic::AtomicUsize>, // 색인을 만드는 동안 지금까지 찾은 파일 수
     index_busy: Arc<AtomicBool>,                      // 색인을 만드는 중
-    index_stage: Arc<std::sync::atomic::AtomicUsize>, // 1 = 로컬 훑는 중, 2 = 네트워크·Google Drive 훑는 중
+    index_slow_count: Arc<std::sync::atomic::AtomicUsize>, // 네트워크·Google Drive 를 훑는 동안 찾은 파일 수
+    index_slow_busy: Arc<AtomicBool>,                    // 네트워크·Google Drive 를 훑는 중 (로컬과 따로 돈다)
     size_tx: Sender<(u64, PathBuf, u64, usize)>,
     size_rx: Receiver<(u64, PathBuf, u64, usize)>,
     size_cancel: Arc<AtomicBool>,
@@ -816,6 +818,7 @@ struct Find {
     rx: Option<Receiver<extra::FindMsg>>,
     open: bool,
     focus: bool,
+    need_enter: bool, // 찾는 폴더가 색인에 없어 글자를 쳐도 찾지 않았다 → Enter·[찾기]로 직접 훑으라고 안내
 }
 const FIND_LIMIT: usize = 5000;
 

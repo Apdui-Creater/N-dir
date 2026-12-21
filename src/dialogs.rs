@@ -486,7 +486,8 @@ impl App {
         let ix = self.index.clone();
         let ix_busy = self.index_busy.load(Ordering::Relaxed);
         let ix_count = self.index_count.load(Ordering::Relaxed);
-        let ix_slow = self.index_stage.load(Ordering::Relaxed) == 2;
+        let ix_slow = self.index_slow_busy.load(Ordering::Relaxed);
+        let ix_slow_count = self.index_slow_count.load(Ordering::Relaxed);
         let Some(f) = &mut self.find else { return };
         if !f.open {
             return;
@@ -579,12 +580,15 @@ impl App {
                                         format!(
                                             "색인: 파일 {}개 · {age} 기준{slow}{failed}{}",
                                             ix.files(),
-                                            if ix_busy && ix_slow {
-                                                format!(" · 네트워크·Google Drive 훑는 중… {ix_count}개 (끝나면 결과에 더해집니다)")
-                                            } else if ix_busy {
-                                                format!(" · 새로 만드는 중… {ix_count}개")
-                                            } else {
-                                                String::new()
+                                            {
+                                                let mut b = String::new();
+                                                if ix_busy {
+                                                    b += &format!(" · 로컬 새로 만드는 중… {ix_count}개");
+                                                }
+                                                if ix_slow {
+                                                    b += &format!(" · 네트워크·Google Drive 훑는 중… {ix_slow_count}개 (끝나면 결과에 더해집니다)");
+                                                }
+                                                b
                                             }
                                         ),
                                         "색인이 준비되어 있어 글자를 치는 대로 바로 찾습니다.\n초성(ㅌㅅㅂㄱㅅ)과 한영 오타(xntla)도 알아봅니다.\n숨김·시스템 파일과 문서를 열 때 생기는 ~$ 임시 파일은 넣지 않습니다.\n열지 못한 폴더(권한이 없는 다른 사용자 폴더 등) 안의 파일은 찾지 못합니다.\n색인에 없는 폴더(색인 뒤에 새로 만든 폴더, AppData 등)에서 찾으면 그 폴더를 직접 훑습니다.",
@@ -598,10 +602,10 @@ impl App {
                             };
                             ui.label(egui::RichText::new(text).size(11.0).color(Color32::from_rgb(0, 110, 70)))
                                 .on_hover_text(tip);
-                            if !ix_busy
+                            if !(ix_busy && ix_slow)
                                 && ui
                                     .small_button("색인 새로 만들기")
-                                    .on_hover_text("디스크를 다시 훑어 색인을 새로 만듭니다 (새로 생기거나 지워진 파일 반영).\n네트워크 드라이브와 Google Drive 는 느려서 평소에는 30분에 한 번만 다시 훑는데, 이 단추를 누르면 바로 다시 훑습니다.")
+                                    .on_hover_text("디스크를 다시 훑어 색인을 새로 만듭니다 (새로 생기거나 지워진 파일 반영).\n네트워크 드라이브와 Google Drive 는 느리고 네트워크에 부담이 되어 평소에는 하루에 한 번만 다시 훑는데, 이 단추를 누르면 바로 다시 훑습니다.")
                                     .clicked()
                             {
                                 acts.push(Act::IndexRebuild);
@@ -617,6 +621,9 @@ impl App {
                         }
                         if f.limit && f.total == 0 {
                             status += &format!(" · 더 많이 찾았지만 최신 {}개만 보여 줍니다", f.limit_n);
+                        }
+                        if f.need_enter {
+                            status = "이 폴더는 색인에 없습니다 (색인 뒤에 새로 만든 폴더, AppData 같은 제외 폴더 등). Enter나 [찾기]를 누르면 직접 훑어 찾습니다".to_string();
                         }
                         ui.horizontal(|ui| {
                             ui.label(status);
@@ -762,6 +769,7 @@ impl App {
         // (색인을 만든 뒤에 생긴 폴더나 색인이 건너뛰는 폴더(AppData 등)는 색인에 없다 → 디스크를 직접 훑는다)
         // 폴더를 색인에서 찾아보는 일은 조금 걸리므로 찾을 때만 따진다
         let due = f.typed.is_some_and(|t| t.elapsed().as_secs_f32() >= 0.09);
+        let ix_ready = ix.is_some();
         let usable = if start || due {
             ix.filter(|ix| !f.here || ix.has_dir(&f.root))
         } else {
@@ -773,13 +781,25 @@ impl App {
             if due {
                 f.typed = None;
                 auto = usable.is_some();
+                // 색인은 있는데 찾는 폴더가 색인에 없으면 글자를 칠 때마다 디스크를 훑지는 않는다.
+                // 이전 검색어의 결과가 남아 헷갈리지 않게 비우고, Enter·[찾기]로 직접 훑으라고 안내한다
+                if !auto && !start && ix_ready && f.here && !f.query.trim().is_empty() {
+                    f.cancel.store(true, Ordering::Relaxed);
+                    f.results.clear();
+                    f.skipped.clear();
+                    (f.limit, f.total, f.running) = (false, 0, false);
+                    f.need_enter = true;
+                }
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f32(WAIT));
             }
         }
         // 색인을 만드는 중이면 진행 숫자가 보이게 가끔 다시 그림
-        if ix_busy {
+        if ix_busy || ix_slow {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
+        }
+        if start || auto || f.query.trim().is_empty() {
+            f.need_enter = false;
         }
         if (start || auto) && f.query.trim().is_empty() {
             f.cancel.store(true, Ordering::Relaxed);
