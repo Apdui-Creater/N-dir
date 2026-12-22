@@ -87,7 +87,10 @@ impl App {
     /// 이름을 바꿀 항목이 목록에 보이지 않으면(필터에 가려진 새 폴더 등) 이름 바꾸기를 끝낸다.
     /// 남겨 두면 입력 칸은 없는데 방향키와 자동 새로 고침이 막힌다. 폴더를 읽는 중에는 아직 모르므로 기다린다
     pub(crate) fn drop_hidden_rename(&mut self) {
-        let Some(r) = &self.rename else { return };
+        // 입력 칸이 이미 떴던 것은 여기서 버리지 않는다: 탭을 바꾸는 등으로 사라지면 고친 이름을 저장하고 닫아야 한다(frame.rs)
+        let Some(r) = self.rename.as_ref().filter(|r| r.focus) else {
+            return;
+        };
         let Some(pp) = self.panes.get(&self.active) else { return };
         let t = &pp.tabs[pp.cur.min(pp.tabs.len() - 1)];
         if t.pending.is_some() || t.shown.iter().any(|&i| t.entries[i].path == r.path) {
