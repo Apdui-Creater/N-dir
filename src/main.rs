@@ -76,6 +76,7 @@ struct Tab {
     scroll_x: f32, // 좌우 스크롤 위치 (열이 창보다 넓을 때)
     view_h: f32,
     dsized: BTreeSet<PathBuf>,     // 크기를 계산해 둔 폴더
+    follow: Option<PathBuf>, // 폴더를 다시 읽은 뒤, 아직 선택돼 있으면 지금 줄을 이 항목의 새 자리로 (이름을 바꾸면 차례가 바뀌므로)
     select_after: Option<PathBuf>, // 폴더를 다 읽은 뒤 선택할 항목(찾기 결과로 이동)
     unread: usize,                 // 읽지 못해 목록에서 빠진 항목 수
     /// 실제 디스크의 폴더인가(내 PC·ZIP 안이 아님). 폴더를 읽을 때 한 번 확인해 적어 둠 — 화면을 그릴 때마다 디스크에 묻지 않기 위해
@@ -106,6 +107,7 @@ impl Tab {
             view_h: 200.0,
             dsized: BTreeSet::new(),
             select_after: None,
+            follow: None,
         }
     }
     fn name(&self) -> String {
@@ -187,7 +189,8 @@ struct Notice {
 pub struct Rename {
     path: PathBuf,
     text: String,
-    focus: bool,
+    focus: bool, // 다음에 그릴 때 초점을 줌 (입력 칸이 뜨면 거짓이 됨)
+    tab: u64,    // 이름을 바꾸기 시작한 탭. 다른 탭으로 옮기면 고친 이름을 저장하고 끝낸다
 }
 /// 파일 아이콘 보관함. 폴더·확장자별로 한 번만 가져오고, 실행 파일·바로가기처럼 파일마다 다른 것은 경로별로 가져옴
 #[derive(Default)]

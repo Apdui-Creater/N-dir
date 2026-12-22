@@ -65,6 +65,11 @@ impl App {
                         let live: BTreeSet<&PathBuf> = t.entries.iter().map(|e| &e.path).collect();
                         t.sel = t.sel.iter().filter(|s| live.contains(s)).cloned().collect();
                         t.dsized.clear();
+                        if let Some(f) = t.follow.take().filter(|f| t.sel.contains(f)) {
+                            if let Some(i) = t.shown.iter().position(|&k| t.entries[k].path == f) {
+                                (t.anchor, t.cursor, t.want) = (Some(i), Some(i), Some(i));
+                            }
+                        }
                         if let Some(want) = t.select_after.take() {
                             if let Some(i) = t.shown.iter().position(|&k| t.entries[k].path == want) {
                                 t.sel = [want].into_iter().collect();
@@ -115,6 +120,12 @@ impl App {
         {
             self.notice = None;
         }
+    }
+    /// 지금 쓰는 창의 보이는 탭 번호
+    pub(crate) fn tab_id(&self) -> u64 {
+        self.panes
+            .get(&self.active)
+            .map_or(0, |pp| pp.tabs[pp.cur.min(pp.tabs.len() - 1)].id)
     }
     pub(crate) fn cur_dir(&self, p: PaneId) -> Option<PathBuf> {
         self.panes

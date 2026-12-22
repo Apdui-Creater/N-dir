@@ -135,6 +135,7 @@ impl App {
                         Ok(_) => {
                             self.reload_dirs(ctx, &[dir], &[f.clone()]);
                             self.rename = Some(Rename {
+                                tab: self.tab_id(),
                                 text: f.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                                 path: f,
                                 focus: true,
@@ -1406,6 +1407,7 @@ impl App {
                 if let Some(p) = self.selection(self.active).first() {
                     let text = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     self.rename = Some(Rename {
+                        tab: self.tab_id(),
                         path: p.clone(),
                         text,
                         focus: true,
@@ -1418,12 +1420,15 @@ impl App {
                     Ok(to) => {
                         self.renamed = None;
                         self.rename_ok();
-                        // 이름이 바뀌면 차례도 바뀐다: 다시 읽은 뒤 새 자리로 지금 줄을 옮긴다
-                        if let Some(p) = self.panes.get_mut(&self.active) {
-                            p.tab().select_after = Some(to.clone());
+                        // 활성 창이 그사이 바뀌었을 수 있으므로(탭 전환, 다른 창 누르기) 그 파일을 고르고 있던 탭을 찾아 고친다
+                        for t in self.panes.values_mut().flat_map(|p| p.tabs.iter_mut()) {
+                            if t.sel.remove(&path) {
+                                t.sel.insert(to.clone());
+                                t.follow = Some(to.clone());
+                            }
                         }
                         if let Some(par) = to.parent() {
-                            self.reload_dirs(ctx, &[par.to_path_buf()], &[to.clone()]);
+                            self.reload_dirs(ctx, &[par.to_path_buf()], &[]);
                         }
                     }
                     Err(e) => {
@@ -1442,6 +1447,9 @@ impl App {
                 let Some(t) = self.panes.get_mut(&self.active).map(|p| p.tab()) else {
                     return;
                 };
+                if self.rename.as_ref().is_some_and(|r| r.tab != t.id) {
+                    return; // 그사이 탭이 바뀜: 저장하고 끝내는 쪽(frame.rs)에 맡긴다
+                }
                 let Some(i) = t.shown.iter().position(|&k| t.entries[k].path == path) else {
                     return;
                 };
@@ -1461,6 +1469,7 @@ impl App {
                         }
                         let e = &t.entries[t.shown[j]];
                         self.rename = Some(Rename {
+                            tab: t.id,
                             path: e.path.clone(),
                             text: e.name.clone(),
                             focus: true,
@@ -1485,6 +1494,7 @@ impl App {
                         Ok(p) => {
                             self.reload_dirs(ctx, &[dir], &[p.clone()]);
                             self.rename = Some(Rename {
+                                tab: self.tab_id(),
                                 text: p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                                 path: p,
                                 focus: true,

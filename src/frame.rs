@@ -1066,9 +1066,9 @@ impl eframe::App for App {
         }
         self.windows_ui(&ctx, &mut acts);
         self.tools_ui(&ctx, &mut acts);
-        // 이름 칸이 초점을 잃은 채 남으면(보이지 않게 굴러갔거나 다른 곳이 초점을 가져감) 고친 이름을 저장하고 닫는다
+        // 다른 탭으로 옮겼거나, 이름 칸이 초점을 잃은 채 남으면(보이지 않게 굴러감 등) 고친 이름을 저장하고 닫는다
         if let Some(r) = self.rename.as_ref().filter(|r| !r.focus) {
-            if !ctx.memory(|m| m.has_focus(rename_id()))
+            if (r.tab != self.tab_id() || !ctx.memory(|m| m.has_focus(rename_id())))
                 && !acts.iter().any(|a| matches!(a, Act::CommitRename(..) | Act::RenameStep(_)))
             {
                 acts.push(Act::CommitRename(r.path.clone(), r.text.clone()));
@@ -1076,9 +1076,13 @@ impl eframe::App for App {
         }
         if self.rename.is_none() {
             if let Some(d) = self.renamed.take() {
-                let now = self.selection(self.active).into_iter().next();
-                if let Some(p) = self.panes.get_mut(&self.active) {
-                    p.tab().select_after = now;
+                for t in self
+                    .panes
+                    .values_mut()
+                    .flat_map(|p| p.tabs.iter_mut())
+                    .filter(|t| t.path == d)
+                {
+                    t.follow = t.sel.iter().next().cloned().filter(|_| t.sel.len() == 1);
                 }
                 self.reload_dirs(&ctx, &[d], &[]);
             }
