@@ -1,0 +1,21 @@
+name: 3.1.0 시험
+on:
+  push:
+    branches: [claude/window-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - shell: pwsh
+        run: ./.github/tools-probe.ps1 (Resolve-Path target/debug/ndir.exe).Path
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
