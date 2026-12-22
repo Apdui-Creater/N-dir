@@ -498,42 +498,52 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             acts.push(Act::SortBy(pid, *col));
         }
     }
-    // 열 경계를 끌어 너비 조절 (창마다 따로 기억). 경계는 늘 마우스를 따라간다:
-    // 넘칠 때는 경계 왼쪽 열이 늘고 줄며, 다 들어갈 때는 오른쪽 열이 바뀌고 이름 열이 그만큼 자리를 내준다
+    // 열 경계를 끌어 너비 조절 (창마다 따로 기억). 경계는 늘 마우스를 따라가고, 경계 왼쪽 열의 너비가 바뀐다.
+    // 넘칠 때는 뒤의 열이 밀려나고, 다 들어갈 때는 바로 오른쪽 열이 그만큼 자리를 내준다 (전체 너비는 창에 맞춘 그대로)
     let slot = |c: u8| match c {
         3 => 0usize,
         2 => 1,
         _ => 2,
     };
     for (i, x) in edges.iter().enumerate() {
-        if squeezed || (i + 1 == cols.len() && !overflow) {
+        if squeezed {
             break;
         }
+        // 다 들어갈 때 맨 끝 경계는 창 끝에 붙어 있어 끌 수 없고, 더블클릭으로 기본 너비만 되돌린다
+        let fixed = i + 1 == cols.len() && !overflow;
         let gr = Rect::from_min_max(Pos2::new(x - 3.0, hdr.min.y), Pos2::new(x + 3.0, hdr.max.y));
-        let g = hu.interact(gr, ui.scope_id().with((pid, "colw", i)), Sense::drag());
-        if g.hovered() || g.dragged() {
+        let sense = if fixed { Sense::click() } else { Sense::click_and_drag() };
+        let g = hu.interact(gr, ui.scope_id().with((pid, "colw", i)), sense);
+        if !fixed && (g.hovered() || g.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         let d = g.drag_delta().x;
-        if g.dragged() && d != 0.0 {
-            if !overflow {
-                let k = slot(cols[i + 1].0);
-                let grow = (-d).min(cols[0].2 - 60.0);
-                pane.colw[k] = (pane.colw[k] + grow).clamp(46.0, 600.0);
-                pane.namew = pane.namew.min(cols[0].2 - grow).max(60.0);
-            } else if i == 0 {
-                pane.namew = (cols[0].2 + d).clamp(60.0, 1000.0);
-            } else {
+        if !fixed && g.dragged() && d != 0.0 {
+            if overflow && i == 0 {
+                pane.namew = (pane.namew + d).clamp(60.0, 1000.0);
+            } else if overflow {
                 let k = slot(cols[i].0);
                 pane.colw[k] = (pane.colw[k] + d).clamp(46.0, 600.0);
+            } else {
+                let r = slot(cols[i + 1].0);
+                let (lo, w) = if i == 0 { (60.0, cols[0].2) } else { (46.0, cols[i].2) };
+                // 두 열이 모두 최소·최대 너비 안에 있는 만큼만 옮긴다
+                let mut d = d.max(lo - w).max(pane.colw[r] - 600.0).min(pane.colw[r] - 46.0);
+                if i > 0 {
+                    d = d.min(600.0 - w);
+                    pane.colw[slot(cols[i].0)] += d;
+                } else {
+                    // 이름 열을 줄이면 최소 너비도 따라 줄고, 다시 넓히면 기본값까지 함께 회복한다
+                    pane.namew = if d < 0.0 { pane.namew.min(w + d) } else { pane.namew.max((w + d).min(NAMEW)) };
+                }
+                pane.colw[r] -= d;
             }
         }
         if g.double_clicked() {
             if i == 0 {
                 pane.namew = NAMEW;
-            }
-            if !overflow || i > 0 {
-                let k = slot(cols[if overflow { i } else { i + 1 }].0);
+            } else {
+                let k = slot(cols[i].0);
                 pane.colw[k] = COLW[k];
             }
         }
@@ -564,7 +574,8 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     let mut sa = egui::ScrollArea::new([overflow, true])
         .id_salt((pid, tab_id))
         .auto_shrink([false, false]);
-    if !overflow {
+    if !overflow || (active && rename.as_ref().is_some_and(|r| r.focus)) {
+        // 이름 바꾸기를 시작할 때는 입력 칸이 보이게 맨 왼쪽으로 돌아간다
         sa = sa.horizontal_scroll_offset(0.0);
     }
     // 보기 방식: 자세히(한 줄에 하나) 또는 큰 아이콘(한 줄에 여러 칸)
@@ -773,9 +784,15 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                     }
                 }
                 let mut cx = r.min.x;
+                let editing = active && rename.as_ref().is_some_and(|x| x.path == e.path);
+                // 이름 열이 좁아도 입력 칸은 읽을 수 있는 너비로 넓히고, 그 아래 깔리는 칸은 그리지 않는다
+                let edit_to = r.min.x + (cols[0].2 - 4.0).max(220.0).min(list.width() - 14.0);
                 for (col, _, w) in cols.iter().filter(|_| !tile) {
                     let cr = Rect::from_min_size(Pos2::new(cx, r.min.y), vec2(*w - 4.0, ROW_H));
                     cx += w;
+                    if editing && *col != 0 && cr.min.x < edit_to {
+                        continue;
+                    }
                     match col {
                         0 => {
                             let ic = Rect::from_min_size(Pos2::new(cr.min.x + 4.0, cr.min.y + 4.0), vec2(14.0, 12.0));
@@ -796,10 +813,9 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                                     StrokeKind::Inside,
                                 );
                             }
-                            let editing = active && rename.as_ref().map_or(false, |r| r.path == e.path);
                             if editing {
                                 let rn = rename.as_mut().unwrap();
-                                let er = Rect::from_min_max(Pos2::new(cr.min.x + 20.0, cr.min.y), cr.max);
+                                let er = Rect::from_min_max(Pos2::new(cr.min.x + 20.0, cr.min.y), Pos2::new(edit_to, cr.max.y));
                                 let resp = ui.put(
                                     er,
                                     egui::TextEdit::singleline(&mut rn.text)

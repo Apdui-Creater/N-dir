@@ -159,7 +159,7 @@ pub fn dir_size(root: &Path, skipped: &mut usize, cancel: &AtomicBool) -> u64 {
 
 /// 파일 목록을 글자로 만듦. kind: 0 = TXT(탭으로 구분), 1 = CSV(엑셀용), 2 = HTML(인쇄용)
 pub fn list_text(title: &str, rows: &[[String; 4]], kind: u8) -> String {
-    let head = ["이름", "수정한 날짜", "유형", "크기"];
+    let head = ["이름", "수정한 날짜", "크기", "유형"];
     match kind {
         0 => {
             let mut o = format!("{title}\r\n{}\r\n", head.join("\t"));
@@ -183,7 +183,7 @@ pub fn list_text(title: &str, rows: &[[String; 4]], kind: u8) -> String {
         _ => {
             let e = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let mut o = format!(
-                "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:'Malgun Gothic',sans-serif;font-size:12px}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #bbb;padding:3px 6px;text-align:left}}th{{background:#eee}}td:last-child{{text-align:right}}</style></head><body><h3>{t}</h3><p>{n}개 항목</p><table><tr>",
+                "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:'Malgun Gothic',sans-serif;font-size:12px}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #bbb;padding:3px 6px;text-align:left}}th{{background:#eee}}td:nth-child(3){{text-align:right}}</style></head><body><h3>{t}</h3><p>{n}개 항목</p><table><tr>",
                 t = e(title),
                 n = rows.len()
             );
@@ -235,12 +235,12 @@ mod tests {
         let rows = vec![[
             "a,b \"x\".txt".to_string(),
             "2026-12-17 10:00".into(),
-            "TXT 파일".into(),
             "1 KB".into(),
+            "TXT 파일".into(),
         ]];
         assert!(list_text("t", &rows, 1).contains("\"a,b \"\"x\"\".txt\",\"2026-12-17 10:00\""));
         assert!(list_text("<t>", &rows, 2).contains("&lt;t&gt;"));
-        assert!(list_text("t", &rows, 0).contains("이름\t수정한 날짜"));
+        assert!(list_text("t", &rows, 0).contains("이름\t수정한 날짜\t크기\t유형"));
         let mut sk = 0;
         assert_eq!(dir_size(&d, &mut sk, &AtomicBool::new(false)), 65);
         assert_eq!(sk, 0);

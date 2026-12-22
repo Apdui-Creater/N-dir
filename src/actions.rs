@@ -612,12 +612,12 @@ impl App {
                                             .to_string()
                                     })
                                     .unwrap_or_default(),
-                                fsx::kind_name(e.dir, &e.ext),
                                 if e.dir && !t.dsized.contains(&e.path) {
                                     String::new()
                                 } else {
                                     fsx::human(e.size)
                                 },
+                                fsx::kind_name(e.dir, &e.ext),
                             ]
                         })
                         .collect();
