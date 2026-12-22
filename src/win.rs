@@ -483,7 +483,7 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) 
 
 /// Windows 에 직접 물을 때 쓰는 경로 글자열. 드라이브 글자로 시작하는 경로에는 긴 경로용 표기(\\\\?\\)를 붙인다 —
 /// 붙이지 않으면 전체 길이가 260자쯤 넘는 경로는 실제로 있어도 "경로 없음"으로 답이 와서, 멀쩡한 폴더를 없는 것으로 오해하게 된다
-fn long_wide(p: &Path) -> Vec<u16> {
+pub(crate) fn long_wide(p: &Path) -> Vec<u16> {
     let raw: Vec<u16> = p.as_os_str().encode_wide().collect();
     let bs = b'\\' as u16;
     if raw.len() >= 4 && raw[0] == bs && raw[1] == bs && (raw[2] == b'?' as u16 || raw[2] == b'.' as u16) {

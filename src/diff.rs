@@ -204,9 +204,10 @@ pub fn compare(a: &Path, b: &Path, deep: bool, cancel: &AtomicBool, count: &Atom
             }
         }
     }
+    let mut told = HashSet::new();
     for s in [&l, &r] {
-        for (rel, why) in s.unknown.values() {
-            if !d.rows.iter().any(|x| x.kind == Kind::Unknown && x.dir && &x.rel == rel) {
+        for (k, (rel, why)) in &s.unknown {
+            if told.insert(k) {
                 d.rows.push(Row {
                     kind: Kind::Unknown,
                     rel: rel.clone(),

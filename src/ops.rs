@@ -97,8 +97,8 @@ pub fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
 }
 #[cfg(windows)]
 fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) -> bool {
-    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
-    let w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    use std::os::windows::fs::MetadataExt;
+    let w: Vec<u16> = crate::win::long_wide(dst).into_iter().chain(Some(0)).collect();
     let a = md.file_attributes() & (0x1 | 0x2 | 0x4 | 0x20); // 읽기 전용·숨김·시스템·보관
     a == 0 || unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(w.as_ptr(), a) } != 0
 }
