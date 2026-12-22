@@ -25,11 +25,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        # Mac 은 ARM 기계에서 Intel 용으로 만든다: Intel 기계(macos-15-intel)는 배정되지 않아 배포가 막힐 때가 있다
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Target (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          echo CARGO_BUILD_TARGET=x86_64-apple-darwin >> "$GITHUB_ENV"
+          # 시험(Intel 용 실행 파일)을 돌리는 데 Rosetta 가 필요하다
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
       - name: Build
         run: cargo build --release
       - name: Test
@@ -51,7 +59,8 @@ jobs:
           VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           APP=dmgroot/N-dir.app
           mkdir -p $APP/Contents/MacOS $APP/Contents/Resources out
-          cp target/release/ndir $APP/Contents/MacOS/N-dir
+          cp target/x86_64-apple-darwin/release/ndir $APP/Contents/MacOS/N-dir
+          test "$(lipo -archs $APP/Contents/MacOS/N-dir)" = x86_64
           sed -e "s/@VER@/$VER/g" packaging/Info.plist > $APP/Contents/Info.plist
           mkdir ndir.iconset
           for s in 16 32 128 256 512; do
