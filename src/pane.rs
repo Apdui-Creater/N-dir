@@ -570,8 +570,15 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     let mut sa = egui::ScrollArea::new([overflow, true])
         .id_salt((pid, tab_id))
         .auto_shrink([false, false]);
-    if !overflow || (active && rename.as_ref().is_some_and(|r| r.focus)) {
-        // 이름 바꾸기를 시작할 때는 입력 칸이 보이게 맨 왼쪽으로 돌아간다
+    // 이름 바꾸기를 시작할 때는 입력 칸이 보이게 그 줄까지 위아래로 옮기고 맨 왼쪽으로 돌아간다
+    let start = rename.as_ref().filter(|r| active && r.focus).and_then(|r| {
+        let t = pane.tab();
+        t.shown.iter().position(|&i| t.entries[i].path == r.path)
+    });
+    if start.is_some() {
+        pane.tab().want = start;
+    }
+    if !overflow || start.is_some() {
         sa = sa.horizontal_scroll_offset(0.0);
     }
     // 보기 방식: 자세히(한 줄에 하나) 또는 큰 아이콘(한 줄에 여러 칸)
@@ -1204,30 +1211,22 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             acts.push(Act::Refilter(pid));
         }
     }
-    let status = if busy {
-        "읽는 중…".to_string()
-    } else if nsel > 0 {
-        format!("{total}개 항목 · {nsel}개 선택 ({})", fsx::human(size))
-    } else {
-        format!("{total}개 항목")
-    };
-    let status = if !busy && pane.tab().unread > 0 {
-        format!("{status} · {}개는 읽지 못함", pane.tab().unread)
-    } else {
-        status
-    };
+    let unread = pane.tab().unread;
+    let forms = if busy { vec!["읽는 중…".to_string()] } else { status_forms(total, nsel, size, unread) };
     f.with_layout(Layout::left_to_right(Align::Center), |f| {
-        // 고른 항목 표시가 자리에 다 안 들어가면 짧게 (고른 수/전체 수 · 크기)
-        let fits = |s: &str| {
-            let g = f.painter().layout_no_wrap(s.to_string(), FontId::proportional(11.5), Color32::BLACK);
-            g.size().x <= f.available_width()
+        // 자리에 들어가는 것 중 가장 자세한 문구. 줄여 쓴 때는 마우스를 올리면 전체가 보인다
+        let room = f.available_width();
+        let painter = f.painter().clone();
+        let fits = |s: &String| {
+            let g = painter.layout_no_wrap(s.clone(), FontId::proportional(11.5), Color32::BLACK);
+            g.size().x <= room
         };
-        let status = if !busy && nsel > 0 && !fits(&status) {
-            format!("{nsel}/{total}개 · {}", fsx::human(size))
-        } else {
-            status
-        };
-        f.add(egui::Label::new(egui::RichText::new(status).size(11.5).color(Color32::from_rgb(50, 50, 50))).truncate());
+        let k = forms.iter().position(fits).unwrap_or(forms.len() - 1);
+        let ink = if unread > 0 && !busy { Color32::from_rgb(170, 60, 20) } else { Color32::from_rgb(50, 50, 50) };
+        let r = f.add(egui::Label::new(egui::RichText::new(&forms[k]).size(11.5).color(ink)).truncate().show_tooltip_when_elided(false));
+        if k > 0 || !fits(&forms[k]) {
+            r.on_hover_text(&forms[0]);
+        }
     });
 
     p.rect_stroke(
@@ -1252,4 +1251,40 @@ fn select_name(ctx: &egui::Context, id: egui::Id, text: &str, dir: bool) {
         egui::text::CCursor::new(end),
     )));
     st.store(ctx, id);
+}
+
+/// 파일창 아래 상태 문구: 자세한 것부터 짧은 것 순서. 못 읽은 항목이 있으면 가장 짧은 문구까지 그 안내를 남긴다
+fn status_forms(total: usize, nsel: usize, size: u64, unread: usize) -> Vec<String> {
+    let mut v = vec![if nsel > 0 {
+        format!("{total}개 항목 · {nsel}개 선택 ({})", fsx::human(size))
+    } else {
+        format!("{total}개 항목")
+    }];
+    if unread > 0 {
+        v[0] += &format!(" · {unread}개는 읽지 못함");
+        let n = if nsel > 0 { format!("{nsel}/{total}개") } else { format!("{total}개") };
+        v.push(format!("{n} · {unread}개 읽기 실패"));
+        v.push(format!("{unread}개 읽기 실패"));
+        v.push(format!("실패 {unread}개"));
+    } else if nsel > 0 {
+        v.push(format!("{nsel}/{total}개 · {}", fsx::human(size)));
+        v.push(format!("{nsel}/{total}개"));
+    } else {
+        v.push(format!("{total}개"));
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn status_keeps_unread() {
+        assert_eq!(status_forms(32, 0, 0, 0), ["32개 항목", "32개"]);
+        assert_eq!(status_forms(32, 3, 0, 0).last().unwrap(), "3/32개");
+        for nsel in [0, 3] {
+            // 어떤 길이로 줄여도 못 읽은 개수는 남는다
+            assert!(status_forms(32, nsel, 0, 7).iter().all(|s| s.contains("7개")));
+        }
+    }
 }
