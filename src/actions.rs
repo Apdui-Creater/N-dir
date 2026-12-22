@@ -1482,6 +1482,8 @@ impl App {
                     }
                     // 저장하지 못했으면 옮겨 가지 않고, 고치던 이름을 그대로 두어 다시 고치게 한다
                     Err(e) => {
+                        // 다음 파일에 쓰려고 미리 친 글자가 이 파일 이름에 붙지 않게 버린다(뗀 키는 남겨 눌린 채로 굳지 않게)
+                        self.held.retain(|e| matches!(e, egui::Event::Key { pressed: false, .. }));
                         self.notice = Some(Notice {
                             text: format!("이름을 바꾸지 못했습니다: {e}"),
                             bad: true,
