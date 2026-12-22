@@ -9,12 +9,26 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetLogicalDrives};
 use windows_sys::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+    SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
+}
+
+/// 탐색기의 "유형"에 나오는 이름 (docx → "Microsoft Word 문서"). 파일을 열어 보지 않고 확장자로만 묻는다
+pub fn type_name(ext: &str) -> Option<String> {
+    unsafe {
+        let mut info: SHFILEINFOW = zeroed();
+        let w = wide(std::ffi::OsStr::new(&format!("x.{ext}")));
+        let flags = SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES;
+        if SHGetFileInfoW(w.as_ptr(), FILE_ATTRIBUTE_NORMAL, &mut info, size_of::<SHFILEINFOW>() as u32, flags) == 0 {
+            return None;
+        }
+        let n = info.szTypeName.iter().position(|&x| x == 0).unwrap_or(info.szTypeName.len());
+        Some(String::from_utf16_lossy(&info.szTypeName[..n])).filter(|s| !s.trim().is_empty())
+    }
 }
 
 /// 탐색기가 보여 주는 작은 아이콘을 (가로, 세로, RGBA) 로 돌려줌.

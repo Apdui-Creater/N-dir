@@ -338,7 +338,7 @@ impl eframe::App for App {
                             });
                         }
                         ui.menu_button("       열 표시", |ui| {
-                            for (k, l) in ["수정한 날짜", "종류", "크기"].iter().enumerate() {
+                            for (k, l) in [(0, "수정한 날짜"), (2, "크기"), (1, "유형")] {
                                 if mi(ui, &chk(self.show_cols[k], l), "") {
                                     acts.push(Act::ToggleCol(k));
                                 }

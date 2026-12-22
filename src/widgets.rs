@@ -140,7 +140,7 @@ pub(crate) fn subwin(
 }
 /// 정렬 메뉴 (2.5 와 같은 구성): 기준 열 → 방향 → (날짜일 때) 폴더 위치 → 다른 탭·창에 적용
 pub(crate) fn sort_menu(ui: &mut egui::Ui, pid: PaneId, so: Sort, acts: &mut Vec<Act>) {
-    for (col, name) in [(0u8, "이름"), (3, "수정한 날짜"), (2, "종류"), (1, "크기")] {
+    for (col, name) in [(0u8, "이름"), (3, "수정한 날짜"), (1, "크기"), (2, "유형")] {
         if menu_item(ui, &chk(so.col == col, name), "") {
             acts.push(Act::SortSet(
                 pid,

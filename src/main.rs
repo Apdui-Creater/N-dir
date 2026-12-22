@@ -43,7 +43,8 @@ const ORANGE: Color32 = Color32::from_rgb(240, 140, 0);
 const HEAD: Color32 = Color32::from_rgb(214, 220, 227);
 const LINE: Color32 = Color32::from_rgb(169, 179, 190);
 const SEL: Color32 = Color32::from_rgb(204, 232, 255);
-const COLW: [f32; 3] = [122.0, 84.0, 72.0]; // 수정한 날짜, 종류, 크기 열의 기본 너비
+const COLW: [f32; 3] = [122.0, 124.0, 72.0]; // 수정한 날짜, 유형, 크기 열의 기본 너비
+const NAMEW: f32 = 130.0; // 이름 열의 최소 너비 기본값 (자리가 남으면 이름 열이 남은 자리를 다 쓴다. 끌어서 더 줄일 수 있음)
 const ROW_H: f32 = 18.0;
 const FONT: f32 = 12.0;
 
@@ -63,6 +64,7 @@ struct Tab {
     cursor: Option<usize>, // 키보드로 움직이는 현재 줄
     want: Option<usize>,   // 화면에 보이게 스크롤할 줄
     scroll_off: f32,
+    scroll_x: f32, // 좌우 스크롤 위치 (열이 창보다 넓을 때)
     view_h: f32,
     dsized: BTreeSet<PathBuf>,     // 크기를 계산해 둔 폴더
     select_after: Option<PathBuf>, // 폴더를 다 읽은 뒤 선택할 항목(찾기 결과로 이동)
@@ -90,6 +92,7 @@ impl Tab {
             cursor: None,
             want: None,
             scroll_off: 0.0,
+            scroll_x: 0.0,
             view_h: 200.0,
             dsized: BTreeSet::new(),
             select_after: None,
@@ -127,6 +130,7 @@ struct Pane {
     tree: bool,
     tree_rect: Option<Rect>,
     colw: [f32; 3],
+    namew: f32,
     tabs: Vec<Tab>,
     cur: usize,
     closed: Vec<(PathBuf, Sort)>,
@@ -402,6 +406,8 @@ struct SavedPane {
     #[serde(default)]
     colw: Option<[f32; 3]>,
     #[serde(default)]
+    namew: Option<f32>,
+    #[serde(default)]
     filter: String,
     #[serde(default)]
     view: u8,
@@ -510,7 +516,7 @@ struct App {
     filters: Vec<String>,           // 저장해 둔 필터
     sync: bool,                     // 창 연동 이동
     purge: Option<Vec<PathBuf>>,    // 완전 삭제 확인 창
-    show_cols: [bool; 3],           // 수정한 날짜, 종류, 크기 열을 보일지
+    show_cols: [bool; 3],           // 수정한 날짜, 유형, 크기 열을 보일지
     statusbar: bool,
     ontop: bool,
     start: i8, // 시작할 때 배치: -1 = 마지막 상태 그대로, 0~5 = 항상 그 배치

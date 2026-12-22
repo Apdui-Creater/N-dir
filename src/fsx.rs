@@ -372,7 +372,7 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// col: 0 이름, 1 크기, 2 종류, 3 수정한 날짜. mix = 폴더와 파일을 섞음(날짜 정렬 2·4번째 단계)
+/// col: 0 이름, 1 크기, 2 유형, 3 수정한 날짜. mix = 폴더와 파일을 섞음(날짜 정렬 2·4번째 단계)
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sort {
     pub col: u8,
@@ -423,14 +423,45 @@ impl Sort {
     }
 }
 
+/// 유형 열에 보여 줄 이름. Windows 는 등록된 이름("Microsoft Word 문서" 등), 그 밖에는 "DOCX 파일" 꼴.
+/// 파일을 열어 보지 않고 확장자만으로 정하며, 확장자마다 한 번만 물어본다
+pub fn kind_name(dir: bool, ext: &str) -> String {
+    if dir {
+        return "파일 폴더".into();
+    }
+    if ext.is_empty() {
+        return "파일".into();
+    }
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(n) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(ext) {
+        return n.clone();
+    }
+    #[cfg(windows)]
+    let known = crate::win::type_name(ext);
+    #[cfg(not(windows))]
+    let known: Option<String> = None;
+    let n = known.unwrap_or_else(|| format!("{} 파일", ext.to_uppercase()));
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(ext.to_string(), n.clone());
+    n
+}
+
 pub fn sort(v: &mut [Entry], s: Sort) {
+    // 유형 정렬은 화면에 보이는 이름 순서로 (확장자마다 한 번만 이름을 구해 둔다)
+    let mut kinds: std::collections::HashMap<String, String> = Default::default();
+    if s.col == 2 {
+        for e in v.iter() {
+            if !kinds.contains_key(&e.ext) {
+                kinds.insert(e.ext.clone(), kind_name(false, &e.ext));
+            }
+        }
+    }
     v.sort_by(|a, b| {
         if !s.mix && a.dir != b.dir {
             return if a.dir { Ordering::Less } else { Ordering::Greater };
         }
         let o = match s.col {
             1 => a.size.cmp(&b.size),
-            2 => a.ext.cmp(&b.ext),
+            2 => kinds.get(&a.ext).cmp(&kinds.get(&b.ext)).then_with(|| a.ext.cmp(&b.ext)),
             3 => a.mtime.cmp(&b.mtime),
             _ => Ordering::Equal,
         };
@@ -626,5 +657,14 @@ mod tests {
         assert!(g("*.xlsx", "보고서.xlsx") && g("a*b*c", "aXXbYYc") && g("?bc", "abc") && g("*", "") && g("a**", "a"));
         assert!(!g("*.xlsx", "보고서.xls") && !g("?bc", "bc") && !g("a*b", "ac") && !g("", "a"));
         assert!(!g(&"*a".repeat(30), &"a".repeat(29)), "별표가 많아도 바로 끝나야 함");
+    }
+
+    #[test]
+    fn kind_names() {
+        assert_eq!(kind_name(true, ""), "파일 폴더");
+        assert_eq!(kind_name(false, ""), "파일");
+        // 등록되지 않은 확장자도 빈칸으로 두지 않는다 (Windows 는 PC 언어에 따라 "ZZQQ1 파일"/"ZZQQ1 File")
+        assert!(kind_name(false, "zzqq1").to_uppercase().contains("ZZQQ1"));
+        assert!(!kind_name(false, "txt").trim().is_empty());
     }
 }

@@ -159,7 +159,7 @@ pub fn dir_size(root: &Path, skipped: &mut usize, cancel: &AtomicBool) -> u64 {
 
 /// 파일 목록을 글자로 만듦. kind: 0 = TXT(탭으로 구분), 1 = CSV(엑셀용), 2 = HTML(인쇄용)
 pub fn list_text(title: &str, rows: &[[String; 4]], kind: u8) -> String {
-    let head = ["이름", "수정한 날짜", "종류", "크기"];
+    let head = ["이름", "수정한 날짜", "유형", "크기"];
     match kind {
         0 => {
             let mut o = format!("{title}\r\n{}\r\n", head.join("\t"));

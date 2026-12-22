@@ -612,13 +612,7 @@ impl App {
                                             .to_string()
                                     })
                                     .unwrap_or_default(),
-                                if e.dir {
-                                    "파일 폴더".into()
-                                } else if e.ext.is_empty() {
-                                    "파일".into()
-                                } else {
-                                    format!("{} 파일", e.ext.to_uppercase())
-                                },
+                                fsx::kind_name(e.dir, &e.ext),
                                 if e.dir && !t.dsized.contains(&e.path) {
                                     String::new()
                                 } else {

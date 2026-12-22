@@ -206,6 +206,7 @@ impl App {
                 tree: false,
                 tree_rect: None,
                 colw: COLW,
+                namew: NAMEW,
                 tabs,
                 cur,
                 closed: vec![],
@@ -253,7 +254,12 @@ impl App {
             if let Some(pp) = self.panes.get_mut(&id) {
                 if let Some(c) = p.colw {
                     pp.colw = c;
+                    // 유형 열의 예전 기본 너비(84)를 그대로 쓰던 창은 새 기본 너비로 ("Microsoft Word 문서" 가 보이게)
+                    if p.namew.is_none() && c[1] == 84.0 {
+                        pp.colw[1] = COLW[1];
+                    }
                 }
+                pp.namew = p.namew.filter(|w| w.is_finite()).unwrap_or(NAMEW).clamp(60.0, 1000.0);
                 pp.filter = p.filter;
                 pp.view = p.view;
                 let _ = p.tree; // 창별 폴더 트리는 없앰 (3.0.7): 예전 설정은 읽기만 하고 쓰지 않는다
@@ -300,6 +306,7 @@ impl App {
                     cur: p.cur,
                     tabs: p.tabs.iter().map(|t| (t.path.clone(), t.sort)).collect(),
                     colw: Some(p.colw),
+                    namew: Some(p.namew),
                     filter: p.filter.clone(),
                     view: p.view,
                     tree: p.tree,

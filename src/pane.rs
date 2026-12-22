@@ -428,25 +428,28 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         inner.min.x + tw,
     );
     let list = Rect::from_min_max(Pos2::new(inner_l, y), Pos2::new(inner.max.x, foot.min.y));
-    // 열: 이름 | 수정한 날짜 | 종류 | 크기 — 좁으면 종류, 날짜, 크기 순으로 숨김
+    // 열: 이름 | 수정한 날짜 | 크기 | 유형. 창이 좁아도 열을 빼지 않는다: 이름 열은 namew 까지 줄고, 그래도 넘치면 좌우로 스크롤
     let wd = inner.width() - tw - 14.0;
     let mut cols: Vec<(u8, &str, f32)> = vec![
         (0, "이름", 0.0),
         (3, "수정한 날짜", pane.colw[0]),
-        (2, "종류", pane.colw[1]),
         (1, "크기", pane.colw[2]),
+        (2, "유형", pane.colw[1]),
     ];
     for (k, c) in [(0usize, 3u8), (1, 2), (2, 1)] {
         if !cols_on[k] {
             cols.retain(|x| x.0 != c);
         }
     }
-    for drop in [2u8, 3, 1] {
-        if wd - cols.iter().map(|c| c.2).sum::<f32>() < 130.0 {
-            cols.retain(|c| c.0 != drop);
-        }
+    cols[0].2 = (wd - cols.iter().map(|c| c.2).sum::<f32>()).max(pane.namew);
+    let total_w: f32 = cols.iter().map(|c| c.2).sum();
+    // 큰 아이콘 보기는 좌우 스크롤이 없으므로, 머리줄(정렬 단추로 씀)이 다 보이게 너비를 줄여 맞춘다
+    let squeezed = pane.view == 1 && total_w > wd + 0.5;
+    if squeezed {
+        cols.iter_mut().for_each(|c| c.2 *= wd / total_w);
     }
-    cols[0].2 = (wd - cols.iter().map(|c| c.2).sum::<f32>()).max(60.0);
+    let overflow = pane.view != 1 && total_w > wd + 0.5;
+    let sx = if overflow { pane.tab().scroll_x } else { 0.0 };
     let sort = pane.tab().sort;
     p.rect_filled(hdr, 0.0, Color32::from_rgb(247, 247, 247));
     p.hline(
@@ -454,13 +457,19 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         hdr.max.y - 0.5,
         Stroke::new(1.0, Color32::from_rgb(220, 220, 220)),
     );
-    let mut cx = hdr.min.x;
+    // 머리줄은 목록과 함께 좌우로 움직이고, 창 밖으로 나간 부분은 그리지도 눌리지도 않는다
+    let mut hu = ui.new_child(UiBuilder::new().max_rect(hdr).id_salt((pid, "hdr")));
+    hu.set_clip_rect(hdr.intersect(ui.clip_rect()));
+    let hp = hu.painter().clone();
+    let mut cx = hdr.min.x - sx;
+    let mut edges: Vec<f32> = vec![];
     for (col, title, w) in &cols {
         let cr = Rect::from_min_size(Pos2::new(cx, hdr.min.y), vec2(*w, hdr.height()));
         cx += w;
-        let resp = ui.interact(cr, ui.scope_id().with((pid, "col", *col)), Sense::click());
+        edges.push(cx);
+        let resp = hu.interact(cr, ui.scope_id().with((pid, "col", *col)), Sense::click());
         if resp.hovered() {
-            p.rect_filled(cr, 0.0, Color32::from_rgb(232, 240, 248));
+            hp.rect_filled(cr, 0.0, Color32::from_rgb(232, 240, 248));
         }
         let mark = if sort.col == *col {
             match (sort.desc, sort.mix) {
@@ -473,14 +482,14 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             ""
         };
         text(
-            ui,
+            &hu,
             cr,
             Pos2::new(cr.min.x + 5.0, cr.center().y),
             Align2::LEFT_CENTER,
             &format!("{title}{mark}"),
             Color32::from_rgb(60, 60, 60),
         );
-        p.vline(
+        hp.vline(
             cr.max.x - 0.5,
             cr.y_range(),
             Stroke::new(1.0, Color32::from_rgb(225, 225, 225)),
@@ -488,22 +497,43 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         if resp.clicked() {
             acts.push(Act::SortBy(pid, *col));
         }
-        if *col != 0 {
-            // 열 왼쪽 경계를 끌어 너비 조절 (창마다 따로 기억)
-            let k = match *col {
-                3 => 0,
-                2 => 1,
-                _ => 2,
-            };
-            let gr = Rect::from_min_max(Pos2::new(cr.min.x - 3.0, cr.min.y), Pos2::new(cr.min.x + 3.0, cr.max.y));
-            let g = ui.interact(gr, ui.scope_id().with((pid, "colw", k)), Sense::drag());
-            if g.hovered() || g.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    // 열 경계를 끌어 너비 조절 (창마다 따로 기억). 경계는 늘 마우스를 따라간다:
+    // 넘칠 때는 경계 왼쪽 열이 늘고 줄며, 다 들어갈 때는 오른쪽 열이 바뀌고 이름 열이 그만큼 자리를 내준다
+    let slot = |c: u8| match c {
+        3 => 0usize,
+        2 => 1,
+        _ => 2,
+    };
+    for (i, x) in edges.iter().enumerate() {
+        if squeezed || (i + 1 == cols.len() && !overflow) {
+            break;
+        }
+        let gr = Rect::from_min_max(Pos2::new(x - 3.0, hdr.min.y), Pos2::new(x + 3.0, hdr.max.y));
+        let g = hu.interact(gr, ui.scope_id().with((pid, "colw", i)), Sense::drag());
+        if g.hovered() || g.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let d = g.drag_delta().x;
+        if g.dragged() && d != 0.0 {
+            if !overflow {
+                let k = slot(cols[i + 1].0);
+                let grow = (-d).min(cols[0].2 - 60.0);
+                pane.colw[k] = (pane.colw[k] + grow).clamp(46.0, 600.0);
+                pane.namew = pane.namew.min(cols[0].2 - grow).max(60.0);
+            } else if i == 0 {
+                pane.namew = (cols[0].2 + d).clamp(60.0, 1000.0);
+            } else {
+                let k = slot(cols[i].0);
+                pane.colw[k] = (pane.colw[k] + d).clamp(46.0, 600.0);
             }
-            if g.dragged() {
-                pane.colw[k] = (pane.colw[k] - g.drag_delta().x).clamp(46.0, 320.0);
+        }
+        if g.double_clicked() {
+            if i == 0 {
+                pane.namew = NAMEW;
             }
-            if g.double_clicked() {
+            if !overflow || i > 0 {
+                let k = slot(cols[if overflow { i } else { i + 1 }].0);
                 pane.colw[k] = COLW[k];
             }
         }
@@ -525,9 +555,18 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         ui.painter()
             .rect_stroke(list, 0.0, Stroke::new(2.0, GREEN), StrokeKind::Inside);
     }
-    let mut sa = egui::ScrollArea::vertical()
+    if overflow {
+        // 좌우 스크롤 막대가 목록 아래에 늘 보이고, 마지막 줄을 가리지 않게 자리를 따로 잡는다
+        lu.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        lu.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(176, 184, 192);
+    }
+    let hbar = if overflow { lu.spacing().scroll.allocated_width() } else { 0.0 };
+    let mut sa = egui::ScrollArea::new([overflow, true])
         .id_salt((pid, tab_id))
         .auto_shrink([false, false]);
+    if !overflow {
+        sa = sa.horizontal_scroll_offset(0.0);
+    }
     // 보기 방식: 자세히(한 줄에 하나) 또는 큰 아이콘(한 줄에 여러 칸)
     let tile = pane.view == 1;
     let native_menu = cfg!(windows) && pane.tab().real;
@@ -549,7 +588,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
         }
     }
-    // 끌어서 상자로 선택하는 중인가: (시작점 x, 시작점 y — 목록 내용 기준(스크롤과 무관), 시작할 때의 선택(Ctrl 로 더하는 경우))
+    // 끌어서 상자로 선택하는 중인가: (시작점 x, y — 목록 내용 기준(스크롤과 무관), 시작할 때의 선택(Ctrl 로 더하는 경우))
     let mq_id = egui::Id::new(("marquee", pid, tab_id));
     type Marquee = (f32, f32, Arc<BTreeSet<PathBuf>>);
     let mut marquee: Option<Marquee> = ui.data(|d| d.get_temp(mq_id));
@@ -570,7 +609,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                 if q.y < list.min.y + EDGE && q.y > list.min.y - 40.0 && off > 0.0 {
                     sa = sa.vertical_scroll_offset((off - speed(q.y - list.min.y) * dt).max(0.0));
                 } else if q.y > list.max.y - EDGE && q.y < list.max.y + 40.0 {
-                    let max = (nrows as f32 * th - list.height()).max(0.0);
+                    let max = (nrows as f32 * th - (list.height() - hbar)).max(0.0);
                     if off < max {
                         sa = sa.vertical_scroll_offset((off + speed(list.max.y - q.y) * dt).min(max));
                     }
@@ -584,11 +623,15 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         let (x0, y0, roww) = (
             ui.cursor().min.x,
             ui.cursor().min.y - range.start as f32 * th,
-            ui.available_width(),
+            if overflow {
+                total_w.max(list.width() - hbar)
+            } else {
+                ui.available_width()
+            },
         );
         let mut start_marquee = false;
         for row in range {
-            let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), th), Sense::hover());
+            let (rr, _) = ui.allocate_exact_size(vec2(roww, th), Sense::hover());
             for k in 0..per_row {
                 let vi = row * per_row + k;
                 if vi >= n {
@@ -608,7 +651,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                 let resp = if tile { resp.on_hover_text(&e.name) } else { resp };
                 let selected = t.sel.contains(&e.path);
                 if resp.drag_started() && rename.is_none() {
-                    // 탐색기처럼: 이름 글자·아이콘 위에서 끌면 파일을 끌고, 그 바깥(자세히 보기: 이름 오른쪽·날짜·종류·크기 칸,
+                    // 탐색기처럼: 이름 글자·아이콘 위에서 끌면 파일을 끌고, 그 바깥(자세히 보기: 이름 오른쪽·날짜·크기·유형 칸,
                     // 큰 아이콘 보기: 아이콘과 이름 글자 바깥의 여백)에서 끌면 선택 상자. Alt 를 누른 채 끌면 어디서든 선택 상자
                     let name_px = ui
                         .painter()
@@ -810,13 +853,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                             );
                         }
                         2 => {
-                            let s = if e.dir {
-                                "파일 폴더".to_string()
-                            } else if e.ext.is_empty() {
-                                "파일".to_string()
-                            } else {
-                                format!("{} 파일", e.ext.to_uppercase())
-                            };
+                            let s = fsx::kind_name(e.dir, &e.ext);
                             text(
                                 ui,
                                 cr,
@@ -962,7 +999,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         // 목록 아래의 빈 곳 (누르기·끌어서 상자 선택·오른쪽 단추 메뉴).
         // 목록 화면의 맨 아래까지 잡는다: 스크롤 영역 안의 남은 높이는 줄 수만큼이라 거의 0 이어서, 마지막 줄 바로 아래 한 줄 높이만 먹던 문제
         let rest = ui.allocate_response(
-            vec2(ui.available_width(), (list.max.y - ui.cursor().min.y).max(24.0)),
+            vec2(roww, (list.max.y - hbar - ui.cursor().min.y).max(24.0)),
             Sense::click_and_drag(),
         );
         if rest.clicked() || rest.secondary_clicked() {
@@ -973,7 +1010,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         if (rest.drag_started() || start_marquee) && rename.is_none() {
             if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
                 let base = if mods.command { t.sel.clone() } else { BTreeSet::new() };
-                let m: Marquee = (o.x, o.y - y0, Arc::new(base));
+                let m: Marquee = (o.x - x0, o.y - y0, Arc::new(base));
                 ui.data_mut(|d| d.insert_temp(mq_id, m.clone()));
                 marquee = Some(m);
                 acts.push(Act::Activate(pid));
@@ -981,6 +1018,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         }
         if let (Some((sx, sy, base)), Some(q)) = (&marquee, ui.input(|i| i.pointer.latest_pos())) {
             // 상자 (목록 내용 기준 좌표)
+            let sx = sx + x0;
             let (bx0, bx1) = (sx.min(q.x), sx.max(q.x));
             let (by0, by1) = (sy.min(q.y - y0), sy.max(q.y - y0));
             let mut sel: BTreeSet<PathBuf> = (**base).clone();
@@ -1067,6 +1105,11 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     {
         let t = pane.tab();
         t.scroll_off = out.state.clamped_offset().y;
+        let x = out.state.clamped_offset().x;
+        if (x - t.scroll_x).abs() > 0.1 {
+            t.scroll_x = x;
+            ui.ctx().request_repaint(); // 머리줄을 새 위치에 맞춰 다시 그린다
+        }
         t.view_h = out.inner_rect.height();
     }
 
