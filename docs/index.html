@@ -134,22 +134,28 @@
     <div class="card"><h3>고정 정렬</h3><p>"오늘 / 어제 / 지난주" 같은 묶음이 끼어들지 않습니다. 고른 순서대로 보이고, 다른 폴더로 옮겨도 정렬이 그대로입니다.</p></div>
     <div class="card"><h3>배치 저장·복원</h3><p>창 배치, 창마다 열어 둔 폴더와 탭, 정렬을 다음에 켤 때 그대로 되살립니다. 자주 쓰는 배치는 이름을 붙여 저장해 둘 수 있습니다.</p></div>
     <div class="card"><h3>탭·필터·폴더 용량</h3><p>창마다 탭을 여러 개 두고 <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd>으로 다룹니다. 지금 폴더를 이름으로 바로 거르고, 폴더별 용량도 한 번에 계산합니다.</p></div>
-    <div class="card"><h3>관리자 권한 불필요</h3><p>설치할 때도, 쓸 때도 관리자 권한을 요구하지 않습니다. 회사 PC처럼 권한이 막힌 곳에서도 바로 설치해 씁니다. 광고와 계정 가입이 없고 인터넷에 연결하지 않아도 되며, 설정은 내 컴퓨터에만 저장합니다.</p></div>
+    <div class="card"><h3>관리자 권한 불필요</h3><p>설치할 때도, 쓸 때도 관리자 권한을 요구하지 않습니다. 회사 PC처럼 권한이 막힌 곳에서도 바로 설치해 씁니다. 광고와 계정 가입이 없고 인터넷 없이도 쓸 수 있으며, 설정은 내 컴퓨터에만 저장합니다. 인터넷에는 새 버전이 나왔는지 확인할 때만 연결하고, 이때 파일이나 개인 정보는 보내지 않습니다.</p></div>
   </div>
 </section>
 
 <section>
   <!-- 정식판을 낼 때마다 아래 버전과 항목을 바꾸고, 같은 내용을 버전 이력 맨 위에도 넣는다 -->
-  <h2>최신 버전 변경 내역<span class="h2sub">3.0.8 · 2026.12.22</span></h2>
+  <h2>최신 버전 변경 내역<span class="h2sub">3.0.9 · 2026.12.22</span></h2>
   <ul class="news">
-    <li><span class="badge fix">개선</span><div><b>빈 곳 클릭과 상자 선택</b>
-      <dl class="ba"><dt>기존</dt><dd>파일 목록 아래 빈 곳은 마지막 파일 바로 밑 한 줄만 반응했습니다. 그보다 아래를 누르면 선택이 풀리지 않고, 끌어도 상자가 그려지지 않았습니다.</dd><dt class="new">개선</dt><dd class="new">빈 곳이면 어디서든 눌러서 선택을 풀고, 끌어서 여러 파일을 고르고, 우클릭 메뉴를 엽니다.</dd></dl>
+    <li><span class="badge fix">개선</span><div><b>좁은 창에서도 모든 열 표시</b>
+      <dl class="ba"><dt>기존</dt><dd>창을 좁히면 수정한 날짜 같은 열이 통째로 사라졌고, 이름 열은 일정 너비 아래로 줄일 수 없었습니다.</dd><dt class="new">개선</dt><dd class="new">열이 사라지지 않고, 넘치는 부분은 창 아래 좌우 스크롤로 봅니다. 이름 열도 원하는 만큼 줄이고, 너비는 창마다 기억합니다.</dd></dl>
     </div></li>
-    <li><span class="badge fix">개선</span><div><b>파일이 꽉 찬 창에서 상자 선택</b>
-      <dl class="ba"><dt>기존</dt><dd>목록이 파일로 꽉 차면 끌기를 시작할 빈 곳이 없어 상자로 고르기 어려웠습니다. 파일 위에서 끌면 파일이 옮겨졌습니다.</dd><dt class="new">개선</dt><dd class="new"><kbd>Alt</kbd>를 누른 채 끌면 파일 위에서도 상자가 그려집니다.</dd></dl>
+    <li><span class="badge fix">개선</span><div><b>좁은 창에서도 필터 사용</b>
+      <dl class="ba"><dt>기존</dt><dd>창이 좁아지면 아래쪽 필터 칸이 사라져 파일을 거를 수 없었습니다.</dd><dt class="new">개선</dt><dd class="new">필터 칸이 너비만 줄어들고 항상 남아 있습니다.</dd></dl>
     </div></li>
-    <li><span class="badge fix">개선</span><div><b>큰 아이콘 보기의 상자 선택</b>
-      <dl class="ba"><dt>기존</dt><dd>아이콘 사이 여백에서 끌어도 상자 선택이 아니라 파일 끌기로 처리됐습니다.</dd><dt class="new">개선</dt><dd class="new">아이콘과 이름 바깥의 여백에서 끌면 상자로 고릅니다.</dd></dl>
+    <li><span class="badge fix">개선</span><div><b>폴더를 옮길 때 스크롤 위치</b>
+      <dl class="ba"><dt>기존</dt><dd>목록 아래쪽까지 내려간 채 다른 폴더로 가면 새 폴더도 중간부터 보였습니다.</dd><dt class="new">개선</dt><dd class="new">폴더를 옮기면 항상 맨 위, 맨 왼쪽부터 보입니다.</dd></dl>
+    </div></li>
+    <li><span class="badge fix">개선</span><div><b>파일 유형 이름</b>
+      <dl class="ba"><dt>기존</dt><dd>파일 종류가 "DOCX 파일"처럼 확장자로만 나왔습니다.</dd><dt class="new">개선</dt><dd class="new">마지막 "유형" 열에 "Microsoft Word 문서"처럼 Windows에 등록된 이름이 나옵니다.</dd></dl>
+    </div></li>
+    <li><span class="badge add">추가</span><div><b>버전 확인과 새 버전 알림</b>
+      <dl class="ba"><dt class="new">추가</dt><dd class="new">화면 맨 아래와 설치 창에서 버전을 확인합니다. 새 버전이 나오면 <b>정보(H)</b> 메뉴에 주황색 점이 뜨고, 정보 창에서 바로 내려받습니다.</dd></dl>
     </div></li>
   </ul>
 </section>
@@ -220,6 +226,26 @@
   <p class="sub" style="text-align:left;margin:0 0 12px">버전을 누르면 주요 내용이 펼쳐집니다.</p>
   <div class="hist">
     <details open>
+      <summary><span class="v">3.0.9</span><span class="d">2026.12.22</span><span class="t">좁은 창 사용성 개선과 새 버전 알림</span></summary>
+      <div class="in">
+        <div class="it"><b>좁은 창에서도 모든 열 표시</b>
+          <dl class="ba"><dt>기존</dt><dd>창을 좁히면 수정한 날짜 같은 열이 통째로 사라졌고, 이름 열은 일정 너비 아래로 줄일 수 없었습니다.</dd><dt class="new">개선</dt><dd class="new">열이 사라지지 않고, 넘치는 부분은 창 아래 좌우 스크롤로 봅니다. 이름 열도 원하는 만큼 줄이고, 너비는 창마다 기억합니다.</dd></dl>
+        </div>
+        <div class="it"><b>좁은 창에서도 필터 사용</b>
+          <dl class="ba"><dt>기존</dt><dd>창이 좁아지면 아래쪽 필터 칸이 사라져 파일을 거를 수 없었습니다.</dd><dt class="new">개선</dt><dd class="new">필터 칸이 너비만 줄어들고 항상 남아 있습니다.</dd></dl>
+        </div>
+        <div class="it"><b>폴더를 옮길 때 스크롤 위치</b>
+          <dl class="ba"><dt>기존</dt><dd>목록 아래쪽까지 내려간 채 다른 폴더로 가면 새 폴더도 중간부터 보였습니다.</dd><dt class="new">개선</dt><dd class="new">폴더를 옮기면 항상 맨 위, 맨 왼쪽부터 보입니다.</dd></dl>
+        </div>
+        <div class="it"><b>파일 유형 이름</b>
+          <dl class="ba"><dt>기존</dt><dd>파일 종류가 "DOCX 파일"처럼 확장자로만 나왔습니다.</dd><dt class="new">개선</dt><dd class="new">마지막 "유형" 열에 "Microsoft Word 문서"처럼 Windows에 등록된 이름이 나옵니다.</dd></dl>
+        </div>
+        <div class="it"><b>버전 확인과 새 버전 알림</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">화면 맨 아래와 설치 창에서 버전을 확인합니다. 새 버전이 나오면 <b>정보(H)</b> 메뉴에 주황색 점이 뜨고, 정보 창에서 바로 내려받습니다.</dd></dl>
+        </div>
+      </div>
+    </details>
+    <details>
       <summary><span class="v">3.0.8</span><span class="d">2026.12.22</span><span class="t">여러 파일 선택 개선</span></summary>
       <div class="in">
         <div class="it"><b>빈 곳 클릭과 상자 선택</b>
