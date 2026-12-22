@@ -1147,9 +1147,9 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             .id_salt((pid, "foot")),
     );
     f.spacing_mut().item_spacing.x = 1.0;
-    // 2.5 와 같은 구성: 상태 · 필터 · 새 폴더 · 이름 바꾸기 · 잘라내기 · 복사 · 붙여넣기 · 삭제. 좁아지면 필터 → 이름 바꾸기 → 새 폴더 → 잘라내기 → 복사 → 붙여넣기 → 삭제 순으로 숨김
+    // 2.5 와 같은 구성: 상태 · 필터 · 새 폴더 · 이름 바꾸기 · 잘라내기 · 복사 · 붙여넣기 · 삭제. 필터 칸은 늘 보이고, 좁아지면 필터 칸이 먼저 줄어든 뒤
+    // 이름 바꾸기 → 새 폴더 → 잘라내기 → 복사 → 붙여넣기 → 삭제 순으로 숨김 (모두 단축키와 메뉴로도 쓸 수 있음)
     let fw = foot.width();
-    let filter_on = !pane.filter.is_empty() || *focus == Some((pid, 2));
     let btns = [
         (Ic::Delete, "삭제 — 휴지통으로 (Del)", Act::Delete, 0.0f32),
         (Ic::Paste, "붙여넣기 (Ctrl+V)", Act::Paste, 21.0),
@@ -1164,16 +1164,14 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         ),
     ];
     let mut shown = 0.0;
-    let order = [5usize, 4, 3, 2, 1, 0]; // 왼쪽부터: 새 폴더, 이름 바꾸기, 잘라내기, 복사, 붙여넣기, 삭제
     let mut vis = [false; 6];
     for (i, b) in btns.iter().enumerate() {
-        if fw >= b.3 + 21.0 + 46.0 {
+        if fw >= b.3 + 21.0 + 122.0 {
             vis[i] = true;
             shown += 21.0;
         }
     }
     for i in [0usize, 1, 2, 3, 4, 5] {
-        let _ = order;
         if vis[i] {
             let b = &btns[i];
             if icon(&mut f, b.0, b.1, Sense::click()).clicked() {
@@ -1189,12 +1187,12 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
         }
     }
-    if filter_on || fw >= shown + 110.0 + 70.0 {
+    {
         let fr = f
             .add(
                 egui::TextEdit::singleline(&mut pane.filter)
                     .hint_text("필터")
-                    .desired_width((fw - shown - 70.0).clamp(40.0, 104.0))
+                    .desired_width((fw - shown - 126.0).clamp(46.0, 104.0))
                     .font(FontId::proportional(FONT)),
             )
             .on_hover_text("이름에 들어간 글자로 걸러 보기 (*.xlsx 처럼 써도 됨, Ctrl+F)");
@@ -1219,6 +1217,16 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         status
     };
     f.with_layout(Layout::left_to_right(Align::Center), |f| {
+        // 고른 항목 표시가 자리에 다 안 들어가면 짧게 (고른 수/전체 수 · 크기)
+        let fits = |s: &str| {
+            let g = f.painter().layout_no_wrap(s.to_string(), FontId::proportional(11.5), Color32::BLACK);
+            g.size().x <= f.available_width()
+        };
+        let status = if !busy && nsel > 0 && !fits(&status) {
+            format!("{nsel}/{total}개 · {}", fsx::human(size))
+        } else {
+            status
+        };
         f.add(egui::Label::new(egui::RichText::new(status).size(11.5).color(Color32::from_rgb(50, 50, 50))).truncate());
     });
 
