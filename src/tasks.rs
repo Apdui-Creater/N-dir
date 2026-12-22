@@ -51,6 +51,9 @@ impl App {
                         if t.path != m.path {
                             t.sel.clear();
                             t.anchor = None;
+                            t.cursor = None;
+                            t.want = None;
+                            t.to_top = true;
                         }
                         t.path = m.path.clone();
                         t.entries = v;

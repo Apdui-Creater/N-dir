@@ -445,6 +445,12 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         cols.iter_mut().for_each(|c| c.2 *= wd / total_w);
     }
     let overflow = pane.view != 1 && total_w > wd + 0.5;
+    // 다른 폴더로 옮긴 직후에는 앞 폴더의 스크롤 위치를 이어받지 않는다
+    let to_top = std::mem::take(&mut pane.tab().to_top);
+    if to_top {
+        pane.tab().scroll_off = 0.0;
+        pane.tab().scroll_x = 0.0;
+    }
     let sx = if overflow { pane.tab().scroll_x } else { 0.0 };
     let sort = pane.tab().sort;
     p.rect_filled(hdr, 0.0, Color32::from_rgb(247, 247, 247));
@@ -578,7 +584,10 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     if start.is_some() {
         pane.tab().want = start;
     }
-    if !overflow || start.is_some() {
+    if to_top {
+        sa = sa.vertical_scroll_offset(0.0);
+    }
+    if !overflow || to_top || start.is_some() {
         sa = sa.horizontal_scroll_offset(0.0);
     }
     // 보기 방식: 자세히(한 줄에 하나) 또는 큰 아이콘(한 줄에 여러 칸)

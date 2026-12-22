@@ -62,6 +62,7 @@ struct Tab {
     pending: Option<(PathBuf, bool)>, // 읽는 중인 폴더, 방문 기록에 남길지
     loaded: bool,
     cursor: Option<usize>, // 키보드로 움직이는 현재 줄
+    to_top: bool, // 다른 폴더로 옮겼으니 다음에 그릴 때 스크롤을 맨 위·맨 왼쪽으로
     want: Option<usize>,   // 화면에 보이게 스크롤할 줄
     scroll_off: f32,
     scroll_x: f32, // 좌우 스크롤 위치 (열이 창보다 넓을 때)
@@ -90,6 +91,7 @@ impl Tab {
             pending: None,
             loaded: false,
             cursor: None,
+            to_top: false,
             want: None,
             scroll_off: 0.0,
             scroll_x: 0.0,
