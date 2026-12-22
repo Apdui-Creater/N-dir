@@ -5,7 +5,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.save_state();
     }
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.inject);
         // 시험용: 창 관리자가 없는 가상 화면에서는 창이 활성으로 잡히지 않아, 초점에 기대는 동작(메뉴의 하위 메뉴 열기 등)을 시험할 수 없다
         // 시험 명령(NDIR_SCRIPT)으로 돌릴 때만 듣는다 — 평소 실행에서는 이 값이 설정돼 있어도 아무 영향이 없다
@@ -13,6 +13,33 @@ impl eframe::App for App {
             raw.focused = true;
         }
         if raw.viewport_id == egui::ViewportId::ROOT {
+            let mut all = std::mem::take(&mut self.held);
+            all.append(&mut raw.events);
+            (raw.events, self.held) = match &self.rename {
+                Some(r) => keys::split_rename_keys(all, r.focus),
+                // F2 바로 뒤에 친 글자도 입력 칸이 뜬 뒤에 준다
+                None => match all.iter().position(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::F2,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                }) {
+                    Some(i) => {
+                        let rest = all.split_off(i + 1);
+                        let (now, later) = keys::split_rename_keys(rest, true);
+                        all.extend(now);
+                        (all, later)
+                    }
+                    None => (all, vec![]),
+                },
+            };
+            if !self.held.is_empty() {
+                ctx.request_repaint();
+            }
             let tabs = &mut self.tabs_in;
             // 이름을 바꾸는 중의 위·아래는 먼저 가로챈다 (egui 가 받으면 초점을 옆 단추 등으로 옮길 수 있다)
             let (renaming, steps) = (self.rename.is_some(), &mut self.steps_in);

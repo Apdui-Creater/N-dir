@@ -1414,6 +1414,8 @@ impl App {
                     });
                 }
             }
+            // 같은 화면에서 이미 저장하고 옆 파일로 넘어갔으면 할 일이 없다
+            Act::CommitRename(path, _) if self.rename.as_ref().is_none_or(|r| r.path != path) => {}
             Act::CommitRename(path, name) => {
                 self.rename = None;
                 match ops::rename(&path, &name) {
