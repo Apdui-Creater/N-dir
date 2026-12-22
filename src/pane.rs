@@ -426,6 +426,16 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     let list = Rect::from_min_max(Pos2::new(inner_l, y), Pos2::new(inner.max.x, foot.min.y));
     // 열: 이름 | 수정한 날짜 | 크기 | 유형. 창이 좁아도 열을 빼지 않는다: 이름 열은 namew 까지 줄고, 그래도 넘치면 좌우로 스크롤
     let wd = inner.width() - tw - 14.0;
+    // 날짜(연-월-일)와 크기 숫자가 잘리는 너비까지는 줄지 않는다. 예전에 더 좁혀 저장된 창도 여기서 넓어진다
+    let px = |s: &str| {
+        let g = p.layout_no_wrap(s.into(), FontId::proportional(FONT), Color32::BLACK);
+        (g.size().x + 10.0).ceil()
+    };
+    let minw = [px("수정한 날짜").max(px("2026-12-28")), 46.0, px("1023.9 MB")];
+    for k in 0..3 {
+        pane.colw[k] = pane.colw[k].max(minw[k]);
+    }
+    let full_date = px("2026-12-28 20:08") - 5.0;
     let mut cols: Vec<(u8, &str, f32)> = vec![
         (0, "이름", 0.0),
         (3, "수정한 날짜", pane.colw[0]),
@@ -525,18 +535,27 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                 pane.namew = (pane.namew + d).clamp(60.0, 1000.0);
             } else if overflow {
                 let k = slot(cols[i].0);
-                pane.colw[k] = (pane.colw[k] + d).clamp(46.0, 600.0);
+                pane.colw[k] = (pane.colw[k] + d).clamp(minw[k], 600.0);
             } else {
                 let r = slot(cols[i + 1].0);
-                let (lo, w) = if i == 0 { (60.0, cols[0].2) } else { (46.0, cols[i].2) };
-                // 두 열이 모두 최소·최대 너비 안에 있는 만큼만 옮긴다
-                let mut d = d.max(lo - w).max(pane.colw[r] - 600.0).min(pane.colw[r] - 46.0);
+                let (lo, w) = if i == 0 { (60.0, cols[0].2) } else { (minw[slot(cols[i].0)], cols[i].2) };
+                let mut d = d.max(lo - w).max(pane.colw[r] - 600.0);
                 if i > 0 {
-                    d = d.min(600.0 - w);
+                    // 두 열이 모두 최소·최대 너비 안에 있는 만큼만 옮긴다
+                    d = d.min(pane.colw[r] - minw[r]).min(600.0 - w);
                     pane.colw[slot(cols[i].0)] += d;
                 } else {
+                    // 이름 열을 넓힐 때 옆 열은 기본 너비까지만 내주고, 그다음부터는 눌리지 않고 밀려난다 (좌우 스크롤)
+                    let give = (pane.colw[r] - COLW[r]).max(0.0);
                     // 이름 열을 줄이면 최소 너비도 따라 줄고, 다시 넓히면 기본값까지 함께 회복한다
-                    pane.namew = if d < 0.0 { pane.namew.min(w + d) } else { pane.namew.max((w + d).min(NAMEW)) };
+                    pane.namew = if d < 0.0 {
+                        pane.namew.min(w + d)
+                    } else if d > give {
+                        (w + d).min(1000.0)
+                    } else {
+                        pane.namew.max((w + d).min(NAMEW))
+                    };
+                    d = d.min(give);
                 }
                 pane.colw[r] -= d;
             }
@@ -863,11 +882,13 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                             }
                         }
                         3 => {
+                            // 시각까지 들어가지 않으면 중간에서 자르지 않고 날짜만 쓴다
+                            let form = if cr.width() < full_date { "%Y-%m-%d" } else { "%Y-%m-%d %H:%M" };
                             let s = e
                                 .mtime
                                 .map(|m| {
                                     chrono::DateTime::<chrono::Local>::from(m)
-                                        .format("%Y-%m-%d %H:%M")
+                                        .format(form)
                                         .to_string()
                                 })
                                 .unwrap_or_default();
