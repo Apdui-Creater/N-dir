@@ -114,6 +114,18 @@ impl Tab {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.path.to_string_lossy().into_owned())
     }
+    /// k 번째 항목의 이름이 to 로 바뀌었음을 목록에 바로 반영 (다시 읽거나 정렬하지 않음)
+    fn renamed(&mut self, k: usize, to: PathBuf) {
+        let e = &mut self.entries[k];
+        if self.dsized.remove(&e.path) {
+            self.dsized.insert(to.clone());
+        }
+        e.name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if !e.dir {
+            e.ext = to.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        }
+        e.path = to;
+    }
     fn refresh(&mut self, filter: &str, vo: Vo) {
         fsx::sort(&mut self.entries, self.sort);
         self.shown = (0..self.entries.len())
@@ -295,6 +307,7 @@ struct ScanMsg {
 }
 
 enum Act {
+    RenameStep(i32), // 이름을 바꾸는 중에 위·아래 파일로 (지금까지 고친 이름은 저장)
     Tool(tools::ToolAct),
     ShellMenu(bool),
     FilterToggle,
@@ -560,6 +573,7 @@ struct App {
     running: usize,
     notice: Option<Notice>,
     rename: Option<Rename>,
+    renamed: Option<PathBuf>, // 이어서 이름을 바꾼 폴더: 이름 바꾸기가 끝나면 다시 읽어 차례를 맞춘다
     inject: Vec<egui::Event>,   // 시험용: 가짜 마우스 입력
     fake_hover: Option<Pos2>,   // 시험용: 밖에서 끌어온 것이 머무는 자리 흉내
     script: Vec<(f32, String)>, // 시험용: 정해진 시각에 실행할 명령
@@ -900,7 +914,7 @@ const KEYS: &[(&str, &str)] = &[
     ("글자 치기", "그 글자로 시작하는 파일로 이동 (한글은 초성도 됨)"),
     ("Ctrl+C / X / V", "복사 / 잘라내기 / 붙여넣기"),
     ("Del", "삭제 (휴지통)"),
-    ("F2", "이름 바꾸기"),
+    ("F2", "이름 바꾸기 (고치다가 ↑ ↓ 를 누르면 저장하고 옆 파일로)"),
     ("Ctrl+N, Ctrl+Shift+N", "새 폴더"),
     ("Ctrl+Shift+C", "경로 복사"),
     ("Alt+Enter", "속성"),

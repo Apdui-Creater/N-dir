@@ -1052,6 +1052,15 @@ impl eframe::App for App {
         }
         self.windows_ui(&ctx, &mut acts);
         self.tools_ui(&ctx, &mut acts);
+        if self.rename.is_none() {
+            if let Some(d) = self.renamed.take() {
+                let now = self.selection(self.active).into_iter().next();
+                if let Some(p) = self.panes.get_mut(&self.active) {
+                    p.tab().select_after = now;
+                }
+                self.reload_dirs(&ctx, &[d], &[]);
+            }
+        }
         for a in acts {
             let a = match a {
                 Act::CloseTab(p, usize::MAX) => Act::CloseTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),

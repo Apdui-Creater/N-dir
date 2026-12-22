@@ -108,6 +108,7 @@ impl App {
             running: 0,
             notice: None,
             rename: None,
+            renamed: None,
             inject: vec![],
             fake_hover: None,
             script: vec![],

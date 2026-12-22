@@ -1416,10 +1416,60 @@ impl App {
                 self.rename = None;
                 match ops::rename(&path, &name) {
                     Ok(to) => {
+                        self.renamed = None;
+                        self.rename_ok();
+                        // 이름이 바뀌면 차례도 바뀐다: 다시 읽은 뒤 새 자리로 지금 줄을 옮긴다
+                        if let Some(p) = self.panes.get_mut(&self.active) {
+                            p.tab().select_after = Some(to.clone());
+                        }
                         if let Some(par) = to.parent() {
                             self.reload_dirs(ctx, &[par.to_path_buf()], &[to.clone()]);
                         }
                     }
+                    Err(e) => {
+                        self.notice = Some(Notice {
+                            text: format!("이름을 바꾸지 못했습니다: {e}"),
+                            bad: true,
+                            retry: None,
+                        })
+                    }
+                }
+            }
+            Act::RenameStep(d) => {
+                let Some((path, text)) = self.rename.as_ref().map(|r| (r.path.clone(), r.text.clone())) else {
+                    return;
+                };
+                let Some(t) = self.panes.get_mut(&self.active).map(|p| p.tab()) else {
+                    return;
+                };
+                let Some(i) = t.shown.iter().position(|&k| t.entries[k].path == path) else {
+                    return;
+                };
+                let Some(j) = i.checked_add_signed(d as isize).filter(|&j| j < t.shown.len()) else {
+                    return; // 맨 위·맨 아래: 고치던 이름을 그대로 둔다
+                };
+                match ops::rename(&path, &text) {
+                    Ok(to) => {
+                        self.rename_ok();
+                        let Some(t) = self.panes.get_mut(&self.active).map(|p| p.tab()) else {
+                            return;
+                        };
+                        if to != path {
+                            // 차례는 그대로 두고 이 줄만 고친다. 여기서 다시 정렬하면 다음에 갈 파일이 뒤바뀐다
+                            t.renamed(t.shown[i], to);
+                            self.renamed = Some(t.path.clone());
+                        }
+                        let e = &t.entries[t.shown[j]];
+                        self.rename = Some(Rename {
+                            path: e.path.clone(),
+                            text: e.name.clone(),
+                            focus: true,
+                        });
+                        t.sel = [e.path.clone()].into_iter().collect();
+                        (t.anchor, t.cursor) = (Some(j), Some(j));
+                        ctx.memory_mut(|m| m.interrupt_ime());
+                    }
+                    // 저장하지 못했으면 옮겨 가지 않고, 고치던 이름을 그대로 두어 다시 고치게 한다
                     Err(e) => {
                         self.notice = Some(Notice {
                             text: format!("이름을 바꾸지 못했습니다: {e}"),

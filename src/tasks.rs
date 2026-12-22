@@ -84,6 +84,16 @@ impl App {
         }
     }
 
+    /// 이름 바꾸기가 됐으면 앞서 뜬 이름 바꾸기 실패 안내를 지운다
+    pub(crate) fn rename_ok(&mut self) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.text.starts_with("이름을 바꾸지 못했습니다"))
+        {
+            self.notice = None;
+        }
+    }
     pub(crate) fn cur_dir(&self, p: PaneId) -> Option<PathBuf> {
         self.panes
             .get(&p)

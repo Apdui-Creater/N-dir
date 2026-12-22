@@ -536,7 +536,11 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                     pane.colw[slot(cols[i].0)] += d;
                 } else {
                     // 이름 열을 줄이면 최소 너비도 따라 줄고, 다시 넓히면 기본값까지 함께 회복한다
-                    pane.namew = if d < 0.0 { pane.namew.min(w + d) } else { pane.namew.max((w + d).min(NAMEW)) };
+                    pane.namew = if d < 0.0 {
+                        pane.namew.min(w + d)
+                    } else {
+                        pane.namew.max((w + d).min(NAMEW))
+                    };
                 }
                 pane.colw[r] -= d;
             }
@@ -572,7 +576,11 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         lu.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         lu.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(176, 184, 192);
     }
-    let hbar = if overflow { lu.spacing().scroll.allocated_width() } else { 0.0 };
+    let hbar = if overflow {
+        lu.spacing().scroll.allocated_width()
+    } else {
+        0.0
+    };
     let mut sa = egui::ScrollArea::new([overflow, true])
         .id_salt((pid, tab_id))
         .auto_shrink([false, false]);
@@ -765,6 +773,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                         let resp = ui.put(
                             nr,
                             egui::TextEdit::singleline(&mut rn.text)
+                                .id(rename_id())
                                 .font(FontId::proportional(FONT))
                                 .margin(vec2(2.0, 1.0)),
                         );
@@ -831,6 +840,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                                 let resp = ui.put(
                                     er,
                                     egui::TextEdit::singleline(&mut rn.text)
+                                        .id(rename_id())
                                         .font(FontId::proportional(FONT))
                                         .margin(vec2(3.0, 1.0)),
                                 );
@@ -1221,7 +1231,11 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
         }
     }
     let unread = pane.tab().unread;
-    let forms = if busy { vec!["읽는 중…".to_string()] } else { status_forms(total, nsel, size, unread) };
+    let forms = if busy {
+        vec!["읽는 중…".to_string()]
+    } else {
+        status_forms(total, nsel, size, unread)
+    };
     f.with_layout(Layout::left_to_right(Align::Center), |f| {
         // 자리에 들어가는 것 중 가장 자세한 문구. 줄여 쓴 때는 마우스를 올리면 전체가 보인다
         let room = f.available_width();
@@ -1231,8 +1245,16 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             g.size().x <= room
         };
         let k = forms.iter().position(fits).unwrap_or(forms.len() - 1);
-        let ink = if unread > 0 && !busy { Color32::from_rgb(170, 60, 20) } else { Color32::from_rgb(50, 50, 50) };
-        let r = f.add(egui::Label::new(egui::RichText::new(&forms[k]).size(11.5).color(ink)).truncate().show_tooltip_when_elided(false));
+        let ink = if unread > 0 && !busy {
+            Color32::from_rgb(170, 60, 20)
+        } else {
+            Color32::from_rgb(50, 50, 50)
+        };
+        let r = f.add(
+            egui::Label::new(egui::RichText::new(&forms[k]).size(11.5).color(ink))
+                .truncate()
+                .show_tooltip_when_elided(false),
+        );
         if k > 0 || !fits(&forms[k]) {
             r.on_hover_text(&forms[0]);
         }
@@ -1246,6 +1268,10 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
     );
 }
 
+/// 이름 입력 칸의 이름표. 줄이 바뀌거나 목록이 다시 정렬돼도 입력이 끊기지 않게 늘 같은 것을 쓴다
+pub(crate) fn rename_id() -> egui::Id {
+    egui::Id::unique("ndir-rename")
+}
 /// 이름 바꾸기를 시작할 때 이름을 선택해 둠: 바로 치면 새 이름으로 바뀌도록. 탐색기처럼 파일은 확장자 앞까지, 폴더는 전체
 fn select_name(ctx: &egui::Context, id: egui::Id, text: &str, dir: bool) {
     let all = text.chars().count();
@@ -1254,7 +1280,8 @@ fn select_name(ctx: &egui::Context, id: egui::Id, text: &str, dir: bool) {
     } else {
         text.rfind('.').filter(|&i| i > 0).map_or(all, |i| text[..i].chars().count())
     };
-    let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    // 앞 파일의 되돌리기 기록이 남지 않게 새로 시작한다
+    let mut st = egui::text_edit::TextEditState::default();
     st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
         egui::text::CCursor::new(0),
         egui::text::CCursor::new(end),
@@ -1271,7 +1298,11 @@ fn status_forms(total: usize, nsel: usize, size: u64, unread: usize) -> Vec<Stri
     }];
     if unread > 0 {
         v[0] += &format!(" · {unread}개는 읽지 못함");
-        let n = if nsel > 0 { format!("{nsel}/{total}개") } else { format!("{total}개") };
+        let n = if nsel > 0 {
+            format!("{nsel}/{total}개")
+        } else {
+            format!("{total}개")
+        };
         v.push(format!("{n} · {unread}개 읽기 실패"));
         v.push(format!("{unread}개 읽기 실패"));
         v.push(format!("실패 {unread}개"));
