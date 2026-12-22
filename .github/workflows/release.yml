@@ -2,14 +2,26 @@ name: N-dir release
 # Rust 판(3.x) 배포 파일을 만들어 Releases 에 올린다. 버전은 Cargo.toml 의 version 한 곳에서 정한다.
 # Windows·Mac 빌드와 시험이 모두 성공하고 세 파일이 다 있을 때만 게시한다.
 # 버전에 alpha/beta 가 들어 있으면 미리보기(pre-release)로 올려서 사이트의 '최신 버전' 단추에는 잡히지 않는다.
+# 빌드만 하고 게시는 나중에 하려면: publish 를 끄고 실행 → 확인 뒤 from_run 에 그 실행 번호를 넣어 다시 실행하면 같은 파일을 그대로 게시한다.
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: '빌드가 끝나면 바로 게시'
+        type: boolean
+        default: true
+      from_run:
+        description: '이미 만들어 둔 파일을 게시할 때: 그 실행(run) 번호'
+        type: string
+        default: ''
   push:
     tags: ['v3*']
 permissions:
   contents: write
+  actions: read
 jobs:
   build:
+    if: github.event_name == 'push' || inputs.from_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -59,15 +71,41 @@ jobs:
           if-no-files-found: error
   release:
     needs: build
+    if: >-
+      !cancelled() && (
+        (needs.build.result == 'success' && (github.event_name == 'push' || inputs.publish))
+        || (github.event_name == 'workflow_dispatch' && inputs.from_run != '')
+      )
     runs-on: ubuntu-latest
     steps:
+      # 게시할 파일을 만든 실행과 그때의 커밋. 만들어 둔 파일이면 이 저장소의 성공한 릴리스 실행인지 확인한다
+      - name: Source
+        id: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_RUN: ${{ inputs.from_run }}
+        run: |
+          if [ -z "$FROM_RUN" ]; then
+            echo "run=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"; echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          case "$FROM_RUN" in *[!0-9]*) echo "실행 번호가 아닙니다: $FROM_RUN"; exit 1;; esac
+          IFS=$'\t' read -r SHA OK WF BR < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" --jq '[.head_sha, .conclusion, .path, .head_branch] | @tsv')
+          if [ "$OK" != success ] || [ "${WF%%@*}" != .github/workflows/release.yml ] || [ "$BR" != main ]; then
+            echo "main 에서 성공한 릴리스 실행이 아닙니다: $OK $WF $BR"; exit 1
+          fi
+          echo "run=$FROM_RUN" >> "$GITHUB_OUTPUT"; echo "sha=$SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.src.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
+          run-id: ${{ steps.src.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Publish
         env:
+          SHA: ${{ steps.src.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
@@ -80,5 +118,5 @@ jobs:
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" out/* --clobber
           else
-            gh release create "v$VER" out/* --title "N-dir $VER" --notes "$NOTES" --target "$GITHUB_SHA" $PRE
+            gh release create "v$VER" out/* --title "N-dir $VER" --notes "$NOTES" --target "$SHA" $PRE
           fi
