@@ -1017,6 +1017,8 @@ fn main() -> eframe::Result {
         opt,
         Box::new(|cc| {
             fonts(&cc.egui_ctx);
+            #[cfg(windows)]
+            win::guard_window(cc);
             Ok(Box::new(App::new()))
         }),
     )

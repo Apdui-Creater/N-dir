@@ -1553,3 +1553,96 @@ pub fn pdf_first_page(path: &Path) -> Result<Vec<u8>, String> {
     };
     run().map_err(|e| e.message().to_string())
 }
+
+/// 창이 너무 작아 잡을 수 없거나(96dpi 로 200x140 미만) 어느 화면에도 걸치지 않으면 새로 놓을 자리(왼쪽, 위, 너비, 높이).
+/// r = 지금 창, area = 가장 가까운 화면의 작업 영역 (둘 다 왼쪽, 위, 오른쪽, 아래), k = 화면 배율
+fn rescue_rect(r: [i32; 4], area: [i32; 4], on_screen: bool, k: f32) -> Option<[i32; 4]> {
+    let (w, h) = ((r[2] - r[0]) as f32, (r[3] - r[1]) as f32);
+    let tiny = w < 200.0 * k || h < 140.0 * k;
+    if !tiny && on_screen {
+        return None;
+    }
+    let (aw, ah) = (area[2] - area[0], area[3] - area[1]);
+    // 작아진 창은 처음 여는 크기로, 화면 밖으로 나간 창은 크기를 그대로 두고 가운데로
+    let (w, h) = if tiny { (1200.0 * k, 790.0 * k) } else { (w, h) };
+    let (w, h) = ((w as i32).min(aw), (h as i32).min(ah));
+    Some([area[0] + (aw - w) / 2, area[1] + (ah - h) / 2, w, h])
+}
+/// 창이 최소화된 채 열리거나, 최소화가 풀리면서 손댈 수 없게 작아지거나, 화면 밖에 놓이면 바로잡는다.
+/// 그런 창은 화면을 그리지 않을 수 있으므로 따로 도는 스레드에서 본다. 사용자가 최소화해 둔 창은 건드리지 않는다
+pub fn guard_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) else {
+        return;
+    };
+    let h = h.hwnd.get();
+    std::thread::spawn(move || {
+        let hwnd = h as windows_sys::Win32::Foundation::HWND;
+        let ms = std::time::Duration::from_millis;
+        let mut shown = 0; // 창이 보이기 시작한 뒤 지난 횟수 (0.1초마다)
+        let mut bad = 0; // 잇따라 잘못된 것으로 나온 횟수: 창이 움직이는 도중의 한순간은 넘긴다
+        while unsafe { IsWindow(hwnd) } != 0 {
+            std::thread::sleep(ms(if shown < 10 { 100 } else { 1000 }));
+            unsafe {
+                if IsWindowVisible(hwnd) == 0 {
+                    continue;
+                }
+                shown += 1;
+                if IsIconic(hwnd) != 0 {
+                    // 켜자마자 최소화돼 있으면 한 번만 편다
+                    if shown <= 5 {
+                        ShowWindowAsync(hwnd, SW_RESTORE);
+                        shown = 6;
+                    }
+                    bad = 0;
+                    continue;
+                }
+                let mut r = std::mem::zeroed();
+                if IsZoomed(hwnd) != 0 || GetWindowRect(hwnd, &mut r) == 0 {
+                    bad = 0;
+                    continue;
+                }
+                let on = !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null();
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+                    continue;
+                }
+                let k = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                let a = mi.rcWork;
+                let Some(n) = rescue_rect([r.left, r.top, r.right, r.bottom], [a.left, a.top, a.right, a.bottom], on, k) else {
+                    bad = 0;
+                    continue;
+                };
+                bad += 1;
+                if bad >= 2 {
+                    bad = 0;
+                    let f = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED;
+                    SetWindowPos(hwnd, std::ptr::null_mut(), n[0], n[1], n[2], n[3], f);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::rescue_rect;
+    #[test]
+    fn rescues_only_unusable_windows() {
+        let area = [0, 0, 1920, 1040];
+        // 보통 창, 가장 작게 줄인 창은 그대로
+        assert_eq!(rescue_rect([10, 10, 1210, 800], area, true, 1.0), None);
+        assert_eq!(rescue_rect([10, 10, 446, 349], area, true, 1.0), None);
+        assert_eq!(rescue_rect([10, 10, 446, 349], area, true, 2.0), None);
+        // 최소화된 크기로 남은 창은 처음 여는 크기로, 화면이 작으면 화면에 맞춰
+        assert_eq!(rescue_rect([-32000, -32000, -31840, -31972], area, false, 1.0), Some([360, 125, 1200, 790]));
+        assert_eq!(rescue_rect([0, 0, 160, 28], [0, 0, 1024, 728], true, 1.0), Some([0, 0, 1024, 728]));
+        // 화면 밖으로 나간 창은 크기를 지키고 가운데로
+        assert_eq!(rescue_rect([3000, 100, 3800, 700], area, false, 1.0), Some([560, 220, 800, 600]));
+    }
+}
