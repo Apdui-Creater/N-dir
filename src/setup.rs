@@ -92,13 +92,15 @@ pub fn place(me: &Path, dest: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 pub fn install() {
     let dest = dest_dir();
-    let mut text = format!(
-        "N-dir {} 을(를) 설치합니다.\n\n설치 위치: {}\n관리자 권한 없이 내 계정에만 설치됩니다.\n",
-        crate::VERSION,
-        dest.display()
-    );
-    if dest.join("N-dir.exe").exists() {
-        text += "\n이미 설치된 N-dir 를 이 버전으로 바꿉니다.\n즐겨찾기·확장자 색상 등 내 설정은 그대로 유지됩니다.\n";
+    let old = dest.join("N-dir.exe").exists();
+    let mut text = format!("설치할 버전: N-dir {}\n", crate::VERSION);
+    if old {
+        let now = installed_version().unwrap_or_else(|| "알 수 없음 (이전 버전)".into());
+        text += &format!("지금 설치된 버전: {now}\n");
+    }
+    text += &format!("\n설치 위치: {}\n관리자 권한 없이 내 계정에만 설치됩니다.\n", dest.display());
+    if old {
+        text += "\n지금 설치된 N-dir 를 위의 버전으로 바꿉니다.\n즐겨찾기·확장자 색상 등 내 설정은 그대로 유지됩니다.\n";
     }
     if msg(&(text + "\n계속할까요?"), 0x24) != 6 {
         return;
@@ -159,6 +161,18 @@ fn register_uninstall() {
     add("EstimatedSize", "REG_DWORD", &kb);
     add("NoModify", "REG_DWORD", "1");
     add("NoRepair", "REG_DWORD", "1");
+}
+/// 지금 설치되어 있는 버전 (설치할 때 "설치된 앱" 목록에 적어 둔 값). 적힌 것이 없으면 None
+#[cfg(windows)]
+fn installed_version() -> Option<String> {
+    let o = hidden("reg").args(["query", UNINSTALL_KEY, "/v", "DisplayVersion"]).output().ok()?;
+    reg_value(&String::from_utf8_lossy(&o.stdout))
+}
+/// `reg query` 가 찍은 글에서 값만 뽑는다: "    DisplayVersion    REG_SZ    3.0.8" → "3.0.8"
+#[cfg(any(windows, test))]
+fn reg_value(out: &str) -> Option<String> {
+    let v = out.lines().find_map(|l| l.split_once("REG_SZ"))?.1.trim();
+    (!v.is_empty()).then(|| v.to_string())
 }
 /// 제거: 바로가기·자동 실행 등록·"설치된 앱" 등록을 지우고, 프로그램 폴더는 이 프로그램이 끝난 뒤 지워지게 한다.
 /// 내 설정(즐겨찾기·창 배치)은 물어보고, 원할 때만 지운다.
@@ -320,6 +334,10 @@ impl eframe::App for Finish {
                         .strong()
                         .size(15.0),
                 );
+                ui.label(
+                    egui::RichText::new(format!("설치된 버전: {}  (나중에 화면 맨 아래 오른쪽이나 정보(H) 메뉴에서 확인)", crate::VERSION))
+                        .color(egui::Color32::from_rgb(14, 122, 100)),
+                );
                 ui.label("바로가기를 어디에 만들지 골라 주세요.");
                 ui.checkbox(&mut p.0, "바탕화면에 바로가기 만들기");
                 ui.checkbox(&mut p.1, "시작 메뉴에 등록 (윈도우 검색에서 \"N-dir\" 로 찾을 수 있게 됨)");
@@ -349,7 +367,7 @@ pub fn finish() -> eframe::Result {
     let p2 = pick.clone();
     let opt = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([520.0, 300.0])
+            .with_inner_size([520.0, 326.0])
             .with_resizable(false)
             .with_title(format!("N-dir {} 설치", crate::VERSION))
             .with_icon(crate::app_icon()),
@@ -387,6 +405,16 @@ pub fn finish() -> eframe::Result {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod text_tests {
+    #[test]
+    fn reads_installed_version() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\N-dir\r\n    DisplayVersion    REG_SZ    3.0.9-beta.6\r\n\r\n";
+        assert_eq!(super::reg_value(out).as_deref(), Some("3.0.9-beta.6"));
+        assert_eq!(super::reg_value(""), None);
+    }
 }
 
 #[cfg(all(test, windows))]

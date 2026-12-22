@@ -518,7 +518,7 @@ impl eframe::App for App {
                         if mi(ui, "단축키 보기", "F1") {
                             acts.push(Act::Help);
                         }
-                        if mi(ui, "N-dir 정보", "") {
+                        if mi(ui, "N-dir 정보", &format!("버전 {VERSION}")) {
                             acts.push(Act::About);
                         }
                         if mi(ui, "오픈소스 라이선스", "") {

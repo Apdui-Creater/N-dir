@@ -297,11 +297,7 @@ impl App {
                         }
                         format!(
                             "항목 유형: {}  ·  {}  ·  {b}바이트",
-                            if e.ext.is_empty() {
-                                "파일".to_string()
-                            } else {
-                                format!("{} 파일", e.ext.to_uppercase())
-                            },
+                            fsx::kind_name(false, &e.ext),
                             e.name
                         )
                     }
@@ -377,6 +373,29 @@ impl App {
             ),
             None => user,
         };
+        // 맨 오른쪽 칸: 지금 쓰는 버전. 누르면 정보 창
+        let ver = ui.painter().layout_no_wrap(
+            format!("N-dir {VERSION}"),
+            FontId::proportional(11.5),
+            Color32::from_rgb(50, 50, 50),
+        );
+        let vr = Rect::from_min_max(Pos2::new(rect.max.x - ver.size().x - 16.0, rect.min.y + 1.0), rect.max);
+        let vresp = ui
+            .interact(vr, ui.scope_id().with("version"), Sense::click())
+            .on_hover_text("설치된 버전 (누르면 N-dir 정보)");
+        if vresp.hovered() {
+            ui.painter().rect_filled(vr, 0.0, Color32::from_rgb(225, 236, 247));
+        }
+        if vresp.clicked() {
+            self.about = true;
+        }
+        ui.painter().vline(vr.min.x, rect.y_range(), Stroke::new(1.0, Color32::from_rgb(210, 210, 210)));
+        ui.painter().galley(
+            Pos2::new(vr.min.x + 8.0, rect.center().y - ver.size().y / 2.0),
+            ver,
+            Color32::from_rgb(50, 50, 50),
+        );
+        let rect = Rect::from_min_max(rect.min, Pos2::new(vr.min.x, rect.max.y));
         let g = ui
             .painter()
             .layout_no_wrap(right, FontId::proportional(11.5), Color32::from_rgb(50, 50, 50));

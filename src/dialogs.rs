@@ -25,11 +25,23 @@ impl App {
         }
         if self.about {
             let mut open = true;
-            subwin(ctx, "ndir-about", "N-dir 정보", [400.0, 130.0], &mut open, |ui| {
-                ui.label(egui::RichText::new(format!("N-dir {VERSION}")).strong());
+            subwin(ctx, "ndir-about", "N-dir 정보", [400.0, 190.0], &mut open, |ui| {
+                ui.label(egui::RichText::new("N-dir").strong().size(17.0));
+                ui.horizontal(|ui| {
+                    let kind = if VERSION.contains('-') { "시험판" } else { "정식판" };
+                    ui.label(egui::RichText::new(format!("설치된 버전: {VERSION} ({kind})")).strong());
+                    if ui.small_button("복사").clicked() {
+                        ui.ctx().copy_text(format!("N-dir {VERSION}"));
+                    }
+                });
+                ui.add_space(4.0);
                 ui.label("탐색창을 원하는 만큼 이어 붙여 쓰는 파일 탐색 프로그램");
                 ui.add_space(4.0);
                 ui.label(format!("오류·개선 요청: {CONTACT}"));
+                ui.add_space(4.0);
+                if ui.button("최신 버전 확인 (다운로드 페이지 열기)").clicked() {
+                    let _ = open::that_detached("https://apdui-creater.github.io/N-dir/");
+                }
             });
             self.about = open;
         }
