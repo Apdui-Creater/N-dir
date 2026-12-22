@@ -46,8 +46,7 @@
   .news { margin:0; padding:0; list-style:none; }
   .news li { display:grid; grid-template-columns:52px 1fr; gap:4px 12px; margin:0; padding:12px 0; border-top:1px solid var(--line); }
   .news li:first-child { border-top:0; padding-top:4px; }
-  .news b, .hist li b { color:var(--ink); }
-  .news p { margin:2px 0 0; color:var(--mute); font-size:.95rem; }
+  .news b, .hist .it > b { color:var(--ink); }
   .badge { align-self:start; margin-top:3px; padding:0 8px; border-radius:99px; font-size:.78rem; font-weight:700; text-align:center; line-height:1.7; border:1px solid currentColor; }
   .badge.add { color:var(--accent); }
   .badge.fix { color:var(--warn); }
@@ -58,15 +57,33 @@
   .keys td:nth-child(3) { color:var(--mute); }
   .keys tr.grp td { padding-top:20px; color:var(--ink); font-weight:700; }
   .hist details { border:1px solid var(--line); border-radius:10px; background:var(--panel); margin:8px 0; }
-  .hist summary { cursor:pointer; padding:11px 16px; display:grid; grid-template-columns:52px 96px 1fr 14px; gap:4px 10px; align-items:baseline; list-style:none; }
+  .hist summary { cursor:pointer; padding:11px 16px; display:grid; grid-template-columns:68px 84px 1fr 14px; gap:4px 10px; align-items:baseline; list-style:none; }
   .hist summary::-webkit-details-marker { display:none; }
   .hist summary::after { content:"▾"; color:var(--mute); }
   .hist details[open] summary::after { content:"▴"; }
   .hist .v { color:var(--accent); font-weight:700; }
   .hist .d { color:var(--mute); font-size:.88rem; }
   .hist .t { font-weight:700; }
-  .hist ul { margin:0; padding:10px 18px 14px 34px; border-top:1px solid var(--line); }
-  .hist li { color:var(--mute); font-size:.95rem; }
+  .ba { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; margin:4px 0 0; font-size:.95rem; }
+  .ba dt { color:var(--mute); font-size:.85rem; line-height:1.9; }
+  .ba dd { margin:0; color:var(--mute); }
+  .ba dt.new { color:var(--accent); font-weight:700; }
+  .ba dd.new { color:var(--ink); }
+  .hist .in { padding:12px 18px 16px; border-top:1px solid var(--line); }
+  .hist .it + .it { margin-top:14px; }
+  .hist .lead { margin:0 0 12px; color:var(--ink); }
+  .cmp { margin:0 0 16px; }
+  .cmp th { text-align:left; font-size:.85rem; font-weight:500; color:var(--mute); padding:6px 8px; border-bottom:1px solid var(--line); }
+  .cmp td:first-child { color:var(--mute); }
+  .cmp td:last-child { color:var(--accent); font-weight:700; }
+  .fold > summary { display:flex; align-items:center; justify-content:space-between; cursor:pointer; list-style:none; }
+  .fold > summary::-webkit-details-marker { display:none; }
+  .fold > summary h2 { margin:0; }
+  .fold[open] > summary { margin-bottom:16px; }
+  .fold .tg { border:1px solid var(--line); border-radius:99px; padding:3px 14px; font-size:.88rem; color:var(--mute); }
+  .fold .tg::after { content:"펼치기 ▾"; }
+  .fold[open] .tg::after { content:"숨기기 ▴"; }
+  .fold > summary:hover .tg { color:var(--accent); border-color:var(--accent); }
   @media (max-width:640px) {
     .keys, .keys tbody, .keys tr, .keys td { display:block; width:auto; }
     .keys thead { display:none; }
@@ -125,14 +142,21 @@
   <!-- 정식판을 낼 때마다 아래 버전과 항목을 바꾸고, 같은 내용을 버전 이력 맨 위에도 넣는다 -->
   <h2>최신 버전 변경 내역<span class="h2sub">3.0.8 · 2026.12.22</span></h2>
   <ul class="news">
-    <li><span class="badge fix">개선</span><div><b>목록 아래 빈 곳의 클릭 오류 개선</b><p>파일 목록 아래 빈 곳이면 어디를 눌러도 선택이 풀리고, 상자 선택과 우클릭 메뉴도 됩니다. 전에는 마지막 파일 바로 아래에서만 동작했습니다.</p></div></li>
-    <li><span class="badge add">추가</span><div><b>Alt+끌기 상자 선택</b><p>파일이 꽉 차서 빈 곳이 없어도 <kbd>Alt</kbd>를 누른 채 끌면 파일 위에서 바로 여러 개를 묶어 고를 수 있습니다.</p></div></li>
-    <li><span class="badge add">추가</span><div><b>큰 아이콘 보기의 상자 선택</b><p>아이콘과 이름 바깥의 여백을 끌면 상자가 그려지고, 상자에 걸친 파일이 모두 선택됩니다.</p></div></li>
+    <li><span class="badge fix">개선</span><div><b>빈 곳 클릭과 상자 선택</b>
+      <dl class="ba"><dt>기존</dt><dd>파일 목록 아래 빈 곳은 마지막 파일 바로 밑 한 줄만 반응했습니다. 그보다 아래를 누르면 선택이 풀리지 않고, 끌어도 상자가 그려지지 않았습니다.</dd><dt class="new">개선</dt><dd class="new">빈 곳이면 어디서든 눌러서 선택을 풀고, 끌어서 여러 파일을 고르고, 우클릭 메뉴를 엽니다.</dd></dl>
+    </div></li>
+    <li><span class="badge fix">개선</span><div><b>파일이 꽉 찬 창에서 상자 선택</b>
+      <dl class="ba"><dt>기존</dt><dd>목록이 파일로 꽉 차면 끌기를 시작할 빈 곳이 없어 상자로 고르기 어려웠습니다. 파일 위에서 끌면 파일이 옮겨졌습니다.</dd><dt class="new">개선</dt><dd class="new"><kbd>Alt</kbd>를 누른 채 끌면 파일 위에서도 상자가 그려집니다.</dd></dl>
+    </div></li>
+    <li><span class="badge fix">개선</span><div><b>큰 아이콘 보기의 상자 선택</b>
+      <dl class="ba"><dt>기존</dt><dd>아이콘 사이 여백에서 끌어도 상자 선택이 아니라 파일 끌기로 처리됐습니다.</dd><dt class="new">개선</dt><dd class="new">아이콘과 이름 바깥의 여백에서 끌면 상자로 고릅니다.</dd></dl>
+    </div></li>
   </ul>
 </section>
 
 <section>
-  <h2>설치 방법</h2>
+  <details class="fold" id="install" open>
+  <summary><h2>설치 방법</h2><span class="tg"></span></summary>
   <div class="grid">
     <div class="card">
       <h3>Windows</h3>
@@ -158,6 +182,7 @@
   <div class="note"><b>목록 맨 위의 낯선 폴더</b>백신이 랜섬웨어를 감시하려고 만들어 두는 숨은 폴더(이름이 기호로 시작)가 목록에 보이기도 합니다. N-dir는 이런 폴더를 가리지만, 설치 직후에는 계속 보일 수 있습니다. 그때는 PC를 한 번 다시 시작해 주세요.</div>
   <div class="note"><b>2.x에서 3.0으로 업그레이드</b>3.0은 프로그램을 새로 만든 버전입니다. 설치 파일을 실행하면 같은 자리의 2.x가 3.0으로 바뀌고, 바로가기는 그대로 쓸 수 있습니다. 즐겨찾기와 확장자 글자색은 이어받고, 창 배치와 열려 있던 탭은 새로 시작합니다.</div>
   <div class="note"><b>Mac용 안내</b>Mac용은 Intel용 하나만 있고, Apple Silicon(M1 이후)에서는 Rosetta로 실행됩니다. Windows용보다 시험을 덜 했고, Windows 전용 기능(우클릭 메뉴, PDF 미리보기 등)은 빠져 있습니다. 문제가 있으면 아래 주소로 알려 주세요.</div>
+  </details>
 </section>
 
 <section>
@@ -195,128 +220,163 @@
   <p class="sub" style="text-align:left;margin:0 0 12px">버전을 누르면 주요 내용이 펼쳐집니다.</p>
   <div class="hist">
     <details open>
-      <summary><span class="v">3.0.8</span><span class="d">2026.12.22</span><span class="t">빈 곳 클릭 오류 개선과 상자 선택 확대</span></summary>
-      <ul>
-        <li><b>빈 곳 클릭 오류 개선</b>: 목록 아래 빈 곳 어디서나 선택 해제, 상자 선택, 우클릭 메뉴를 쓸 수 있습니다. 전에는 마지막 줄 근처에서만 됐습니다.</li>
-        <li><b>Alt+끌기 상자 선택 추가</b>: <kbd>Alt</kbd>를 누른 채 끌면 파일 위에서도 상자로 고릅니다.</li>
-        <li><b>큰 아이콘 보기의 상자 선택 추가</b>: 아이콘과 이름 바깥 여백을 끌어 여러 파일을 고릅니다.</li>
-      </ul>
+      <summary><span class="v">3.0.8</span><span class="d">2026.12.22</span><span class="t">여러 파일 선택 개선</span></summary>
+      <div class="in">
+        <div class="it"><b>빈 곳 클릭과 상자 선택</b>
+          <dl class="ba"><dt>기존</dt><dd>파일 목록 아래 빈 곳은 마지막 파일 바로 밑 한 줄만 반응했습니다. 그보다 아래를 누르면 선택이 풀리지 않고, 끌어도 상자가 그려지지 않았습니다.</dd><dt class="new">개선</dt><dd class="new">빈 곳이면 어디서든 눌러서 선택을 풀고, 끌어서 여러 파일을 고르고, 우클릭 메뉴를 엽니다.</dd></dl>
+        </div>
+        <div class="it"><b>파일이 꽉 찬 창에서 상자 선택</b>
+          <dl class="ba"><dt>기존</dt><dd>목록이 파일로 꽉 차면 끌기를 시작할 빈 곳이 없어 상자로 고르기 어려웠습니다. 파일 위에서 끌면 파일이 옮겨졌습니다.</dd><dt class="new">개선</dt><dd class="new"><kbd>Alt</kbd>를 누른 채 끌면 파일 위에서도 상자가 그려집니다.</dd></dl>
+        </div>
+        <div class="it"><b>큰 아이콘 보기의 상자 선택</b>
+          <dl class="ba"><dt>기존</dt><dd>아이콘 사이 여백에서 끌어도 상자 선택이 아니라 파일 끌기로 처리됐습니다.</dd><dt class="new">개선</dt><dd class="new">아이콘과 이름 바깥의 여백에서 끌면 상자로 고릅니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">3.0.7</span><span class="d">2026.12.22</span><span class="t">빠른 검색 추가</span></summary>
-      <ul>
-        <li><b>색인 검색</b>: 뒤에서 만들어 둔 색인으로 글자를 치는 대로 바로 찾습니다.</li>
-        <li><b>초성·한영 오타 인식</b>: <b>ㅌㅅㅂㄱㅅ</b>이나 <b>xntla</b>처럼 쳐도 찾고, 띄어 쓴 여러 단어도 함께 찾습니다.</li>
-        <li><b>네트워크 드라이브·Google Drive 포함</b>: 로컬과 따로, 하루 한 번 다시 훑습니다.</li>
-        <li><b>불필요한 결과 제외</b>: 숨김 파일과 ~$ 임시 파일은 결과에서 뺍니다.</li>
-        <li><b>검색 메뉴 추가</b>: 맨 위 메뉴에 검색(Q)을 넣었고, 폴더 트리에서 고른 폴더 안에서만 찾을 수도 있습니다.</li>
-        <li><b>트리의 창 단추 통합</b>: 단추 하나를 누를 때마다 다음 창으로 넘어갑니다.</li>
-      </ul>
+      <summary><span class="v">3.0.7</span><span class="d">2026.12.22</span><span class="t">기다리지 않는 빠른 검색</span></summary>
+      <div class="in">
+        <div class="it"><b>검색 속도</b>
+          <dl class="ba"><dt>기존</dt><dd>검색할 때마다 폴더를 처음부터 하나씩 훑어서, 파일이 많으면 결과가 다 나올 때까지 기다려야 했습니다.</dd><dt class="new">개선</dt><dd class="new">디스크의 파일 목록을 뒤에서 미리 만들어 두고, 글자를 치는 대로 바로 결과를 보여 줍니다.</dd></dl>
+        </div>
+        <div class="it"><b>검색어 입력</b>
+          <dl class="ba"><dt>기존</dt><dd>파일 이름에 들어간 글자를 정확히 쳐야 찾을 수 있었습니다.</dd><dt class="new">개선</dt><dd class="new">초성(<b>ㅌㅅㅂㄱㅅ</b>)이나 한영 전환을 잊고 친 글자(<b>xntla</b>)로도 찾고, 띄어 쓴 여러 단어도 함께 찾습니다.</dd></dl>
+        </div>
+        <div class="it"><b>검색 결과 정리</b>
+          <dl class="ba"><dt>기존</dt><dd>숨김 파일과 ~$ 임시 파일이 결과에 섞여 나왔습니다.</dd><dt class="new">개선</dt><dd class="new">필요 없는 파일을 빼고 최근에 고친 파일부터 보여 줍니다. 네트워크 드라이브와 Google Drive도 함께 찾습니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">3.0.6</span><span class="d">2026.12.21</span><span class="t">끌어 놓을 위치 표시 추가</span></summary>
-      <ul>
-        <li><b>놓일 자리 강조</b>: 밖에서 파일을 끌어오면 놓일 창에 녹색 테두리가 생기고, 폴더 위에서는 그 줄이 강조됩니다.</li>
-      </ul>
+      <summary><span class="v">3.0.6</span><span class="d">2026.12.21</span><span class="t">끌어 놓을 위치 표시</span></summary>
+      <div class="in">
+        <div class="it"><b>놓일 자리 표시</b>
+          <dl class="ba"><dt>기존</dt><dd>밖에서 파일을 끌어올 때 어느 창, 어느 폴더에 들어갈지 놓기 전에는 알 수 없었습니다.</dd><dt class="new">개선</dt><dd class="new">놓일 창에 녹색 테두리가 생기고, 폴더 위에서는 그 줄이 강조됩니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">3.0.5</span><span class="d">2026.12.21</span><span class="t">메뉴의 키보드 조작 개선</span></summary>
-      <ul>
-        <li><b>방향키 이동</b>: ↑↓로 항목을, ←→로 옆 메뉴를 오갑니다.</li>
-        <li><b>실행과 하위 메뉴</b>: <kbd>Enter</kbd>로 실행하고, →로 하위 메뉴를 열고 ←로 돌아갑니다.</li>
-      </ul>
+      <summary><span class="v">3.0.5</span><span class="d">2026.12.21</span><span class="t">키보드 메뉴 조작 개선</span></summary>
+      <div class="in">
+        <div class="it"><b>메뉴 방향키 이동</b>
+          <dl class="ba"><dt>기존</dt><dd>방향키로 메뉴를 움직이면 선택 표시 두 개가 따로 움직여 무엇이 실행될지 헷갈렸습니다.</dd><dt class="new">개선</dt><dd class="new">선택 표시를 하나로 합쳤습니다. ↑↓로 고르고 <kbd>Enter</kbd>로 실행하며, ←→로 하위 메뉴와 옆 메뉴를 오갑니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">3.0.4</span><span class="d">2026.12.21</span><span class="t">끌어 놓기 개선과 순서 바꾸기 추가</span></summary>
-      <ul>
-        <li><b>끌어 놓기 위치 개선</b>: 밖에서 끌어온 파일을 놓은 자리의 창이나 폴더로 받고, 그 창이 활성 창이 됩니다.</li>
-        <li><b>끄는 중 자동 스크롤</b>: 목록 가장자리에서 저절로 스크롤되고 놓일 폴더가 표시됩니다.</li>
-        <li><b>복사·이동 표시 개선</b>: 끄는 동안의 표시가 실제 동작과 같습니다(<kbd>Ctrl</kbd> 복사, <kbd>Shift</kbd> 이동).</li>
-        <li><b>탭·즐겨찾기 순서 바꾸기</b>: 탭은 끌어서, 즐겨찾기는 구성 창에서 순서를 바꿉니다.</li>
-        <li><b>현재 상태 바로가기</b>: 지금 창 배치를 여는 바로가기를 바탕 화면에 만듭니다.</li>
-        <li><b>폴더 열기 개선</b>: 폴더 바로가기를 그 창에서 열고, 바탕화면·문서·다운로드는 OneDrive를 포함한 실제 위치로 엽니다.</li>
-        <li><b>마우스 옆 단추 지원</b>: 뒤로·앞으로 이동에 씁니다.</li>
-        <li><b>기타</b>: 폴더 트리를 처음부터 켠 채로 시작하고, Mac에서 속성(정보 가져오기) 창을 엽니다.</li>
-      </ul>
+      <summary><span class="v">3.0.4</span><span class="d">2026.12.21</span><span class="t">끌어 놓기 정확도 개선</span></summary>
+      <div class="in">
+        <div class="it"><b>놓은 자리로 받기</b>
+          <dl class="ba"><dt>기존</dt><dd>밖에서 끌어온 파일이 놓은 자리와 다른 창으로 들어가는 일이 있었고, 목록의 폴더 위에 놓아도 그 폴더로 들어가지 않았습니다.</dd><dt class="new">개선</dt><dd class="new">놓은 자리의 창이나 폴더로 정확히 들어갑니다. 끄는 동안 보이는 복사·이동 표시도 실제 동작과 같습니다.</dd></dl>
+        </div>
+        <div class="it"><b>먼 위치로 끌기</b>
+          <dl class="ba"><dt>기존</dt><dd>화면에 보이지 않는 아래쪽 폴더로는 끌어다 놓을 수 없었습니다.</dd><dt class="new">개선</dt><dd class="new">끄는 채로 목록 가장자리에 대면 저절로 스크롤됩니다.</dd></dl>
+        </div>
+        <div class="it"><b>바탕화면·문서 위치</b>
+          <dl class="ba"><dt>기존</dt><dd>OneDrive로 백업하는 PC에서는 바탕화면이나 문서를 눌렀을 때 실제와 다른 폴더가 열렸습니다.</dd><dt class="new">개선</dt><dd class="new">OneDrive로 옮겨진 실제 폴더를 엽니다.</dd></dl>
+        </div>
+        <div class="it"><b>순서 바꾸기</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">탭은 끌어서, 즐겨찾기는 구성 창에서 순서를 바꿀 수 있습니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">3.0.3</span><span class="d">2026.12.20</span><span class="t">메일 끌어 놓기 추가와 멈춤 현상 개선</span></summary>
-      <ul>
-        <li><b>메일 저장</b>: 메일의 첨부파일을 끌어다 놓아 저장하고, Outlook 메일은 msg 파일로 저장합니다.</li>
-        <li><b>네트워크 드라이브 멈춤 개선</b>: 네트워크 드라이브에서 화면이 멈추던 문제를 개선했습니다.</li>
-        <li><b>설치 실패 오류 수정</b>: 다른 프로그램이 열려 있을 때 설치가 실패하던 문제를 고쳤습니다.</li>
-        <li><b>이름 바꾸기 개선</b>: <kbd>F2</kbd>를 누르면 이름이 선택된 채로 시작합니다.</li>
-        <li><b>목록 새로 고침 개선</b>: 탭을 바꿀 때도 목록을 새로 고칩니다.</li>
-        <li><b>그림 열기 개선</b>: 인터넷에서 받은 그림을 경고 없이 엽니다.</li>
-      </ul>
+      <summary><span class="v">3.0.3</span><span class="d">2026.12.20</span><span class="t">멈춤 현상 개선과 메일 저장</span></summary>
+      <div class="in">
+        <div class="it"><b>네트워크 드라이브 멈춤</b>
+          <dl class="ba"><dt>기존</dt><dd>느리거나 끊긴 네트워크 드라이브가 있으면 응답을 기다리는 동안 화면이 멈췄습니다.</dd><dt class="new">개선</dt><dd class="new">드라이브 확인을 뒤에서 따로 처리해, 기다리는 동안에도 다른 작업을 계속할 수 있습니다.</dd></dl>
+        </div>
+        <div class="it"><b>새 버전 설치 실패</b>
+          <dl class="ba"><dt>기존</dt><dd>N-dir에서 연 프로그램이 켜져 있으면 새 버전 설치가 실패했습니다.</dd><dt class="new">개선</dt><dd class="new">다른 프로그램을 닫지 않아도 설치됩니다.</dd></dl>
+        </div>
+        <div class="it"><b>메일 끌어 놓기</b>
+          <dl class="ba"><dt>기존</dt><dd>메일 첨부파일은 다른 곳에 저장한 다음에야 옮길 수 있었습니다.</dd><dt class="new">개선</dt><dd class="new">첨부파일을 창에 바로 끌어다 놓아 저장합니다. Outlook 메일은 msg 파일로 저장됩니다.</dd></dl>
+        </div>
+        <div class="it"><b>이름 바꾸기</b>
+          <dl class="ba"><dt>기존</dt><dd><kbd>F2</kbd>를 누른 뒤 기존 이름을 직접 지우거나 선택해야 했습니다.</dd><dt class="new">개선</dt><dd class="new">이름이 선택된 채로 시작하므로 새 이름만 치면 됩니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">3.0.2</span><span class="d">2026.12.18</span><span class="t">Windows 우클릭 메뉴 연결</span></summary>
-      <ul>
-        <li><b>Windows 기본 메뉴</b>: 파일이나 폴더를 우클릭하면 바로 열리고, N-dir 기능은 메뉴 맨 위에 있습니다.</li>
-        <li><b>글자색 켜고 끄기</b>: 빈 곳 우클릭 메뉴에서 확장자별 글자색을 켜고 끕니다.</li>
-      </ul>
+      <summary><span class="v">3.0.2</span><span class="d">2026.12.18</span><span class="t">Windows 우클릭 메뉴 바로 열기</span></summary>
+      <div class="in">
+        <div class="it"><b>우클릭 메뉴</b>
+          <dl class="ba"><dt>기존</dt><dd>압축 프로그램 같은 Windows 기본 메뉴를 쓰려면 N-dir 메뉴를 거쳐 한 번 더 들어가야 했습니다.</dd><dt class="new">개선</dt><dd class="new">우클릭하면 Windows 기본 메뉴가 바로 열리고, N-dir 기능은 그 맨 위에 있습니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">3.0.1</span><span class="d">2026.12.18</span><span class="t">자동 새로 고침 추가와 속도 개선</span></summary>
-      <ul>
-        <li><b>자동 새로 고침</b>: 폴더 내용이 바뀌면 목록에 저절로 반영됩니다.</li>
-        <li><b>폴더 여는 속도 개선</b>: 폴더가 더 빨리 열립니다.</li>
-        <li><b>복사·이동 진행 창</b>: Windows 진행 창으로 진행 상황을 보여 줍니다.</li>
-        <li><b>주소창 전체 선택</b>: 주소창을 누르면 주소가 모두 선택됩니다.</li>
-        <li><b>Windows 연동</b>: 우클릭 메뉴에서 Windows 기본 메뉴를 열고, "설치된 앱"에서 제거할 수 있습니다.</li>
-      </ul>
+      <summary><span class="v">3.0.1</span><span class="d">2026.12.18</span><span class="t">자동 새로 고침과 폴더 열기 속도</span></summary>
+      <div class="in">
+        <div class="it"><b>목록 새로 고침</b>
+          <dl class="ba"><dt>기존</dt><dd>3.0에서는 다른 프로그램이 파일을 만들거나 지우면 <kbd>F5</kbd>를 눌러야 목록에 나타났습니다.</dd><dt class="new">개선</dt><dd class="new">바뀐 내용이 목록에 저절로 반영됩니다.</dd></dl>
+        </div>
+        <div class="it"><b>폴더 여는 속도</b>
+          <dl class="ba"><dt>기존</dt><dd>폴더를 열 때 파일마다 디스크에 정보를 다시 물어서, 파일이 많은 폴더와 네트워크 폴더가 느렸습니다.</dd><dt class="new">개선</dt><dd class="new">목록을 읽을 때 정보를 한꺼번에 받아 더 빨리 엽니다.</dd></dl>
+        </div>
+        <div class="it"><b>프로그램 제거</b>
+          <dl class="ba"><dt>기존</dt><dd>Windows 설정의 "설치된 앱"에 N-dir가 나오지 않았습니다.</dd><dt class="new">개선</dt><dd class="new">다른 프로그램처럼 "설치된 앱"에서 제거합니다.</dd></dl>
+        </div>
+      </div>
     </details>
-    <details>
-      <summary><span class="v">3.0</span><span class="d">2026.12.18</span><span class="t">프로그램 전면 재작성</span></summary>
-      <ul>
-        <li><b>가벼운 실행 파일</b>: 실행 파일 하나로 줄었고(설치 파일 약 10MB) 더 빨리 켜집니다.</li>
-        <li><b>보기 기능 추가</b>: 미리보기, ZIP 안 보기, 큰 아이콘 보기를 넣었습니다.</li>
-        <li><b>파일 관리 기능 추가</b>: 이름을 한꺼번에 바꾸고, 확장자별 글자색을 고릅니다.</li>
-        <li><b>창 조작 개선</b>: 맞닿은 구분선을 함께 조절하고, <kbd>Ctrl</kbd> + <kbd>B</kbd>로 창을 추가합니다.</li>
-      </ul>
+    <details open>
+      <summary><span class="v">3.0</span><span class="d">2026.12.18</span><span class="t">Rust 전환으로 가볍고 빠르게</span></summary>
+      <div class="in">
+        <p class="lead">프로그램을 만든 언어를 Python에서 <b>Rust</b>로 바꿔 처음부터 다시 만들었습니다. 2.x는 Python 실행 환경과 화면 라이브러리를 함께 설치하고 켤 때마다 불러와야 했습니다. Rust는 컴퓨터가 바로 실행하는 파일 하나로 만들어지므로 이 과정이 없어졌고, 그만큼 작고 빨리 켜집니다.</p>
+        <table class="cmp">
+          <thead><tr><th></th><th>2.5 (Python)</th><th>3.0 (Rust)</th></tr></thead>
+          <tbody>
+            <tr><td>설치 파일</td><td>약 55MB</td><td>약 10MB</td></tr>
+            <tr><td>프로그램 구성</td><td>파일 226개, 약 117MB</td><td>실행 파일 1개, 약 10MB</td></tr>
+            <tr><td>켜는 과정</td><td>Python 환경을 불러온 뒤 시작</td><td>바로 시작</td></tr>
+          </tbody>
+        </table>
+        <div class="it"><b>파일 내용 확인</b>
+          <dl class="ba"><dt>기존</dt><dd>내용을 보려면 파일을 하나씩 열어야 했고, ZIP은 압축을 풀어야 안을 볼 수 있었습니다.</dd><dt class="new">개선</dt><dd class="new">미리보기로 열지 않고 내용을 보고, ZIP은 폴더처럼 들어가 봅니다.</dd></dl>
+        </div>
+        <div class="it"><b>큰 아이콘 보기·이름 일괄 바꾸기</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">파일을 큰 아이콘으로 보고, 여러 파일의 이름을 한꺼번에 바꿉니다.</dd></dl>
+        </div>
+        <div class="it"><b>창 추가 단축키</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new"><kbd>Ctrl</kbd> + <kbd>B</kbd>를 누르고 방향키로 붙일 자리를 고릅니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
       <summary><span class="v">2.5</span><span class="d">2026.12.16</span><span class="t">탭 표시 개선</span></summary>
-      <ul>
-        <li><b>탭 폭 자동 조절</b>: 탭이 많아지면 폭을 줄여 한 줄에 모두 보여 줍니다.</li>
-        <li><b>Mac 설치 안내 수정</b>: 설치 안내문을 고쳤습니다.</li>
-      </ul>
+      <div class="in">
+        <div class="it"><b>탭이 많을 때</b>
+          <dl class="ba"><dt>기존</dt><dd>탭을 많이 열면 한 줄에 다 보이지 않았습니다.</dd><dt class="new">개선</dt><dd class="new">탭 폭을 자동으로 줄여 한 줄에 모두 보여 줍니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
       <summary><span class="v">2.4</span><span class="d">2026.12.16</span><span class="t">Mac용과 설치 파일 추가</span></summary>
-      <ul>
-        <li><b>Mac용 추가</b>: Mac에서도 쓸 수 있습니다.</li>
-        <li><b>설치 파일 제공</b>: Setup.exe로 설치합니다.</li>
-        <li><b>긴 창 만들기</b>: 창을 화면 끝으로 끌면 길게 붙습니다.</li>
-        <li><b>속도 개선과 오류 수정</b>: 동작이 빨라졌습니다.</li>
-        <li><b>오픈소스 라이선스 고지</b>: 사용한 오픈소스의 라이선스를 표시합니다.</li>
-      </ul>
+      <div class="in">
+        <div class="it"><b>Mac 지원</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">Mac에서도 N-dir를 쓸 수 있습니다.</dd></dl>
+        </div>
+        <div class="it"><b>설치 파일</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">Setup.exe를 실행해 설치합니다.</dd></dl>
+        </div>
+        <div class="it"><b>긴 창 만들기</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">창을 화면 끝으로 끌면 그쪽에 길게 붙습니다.</dd></dl>
+        </div>
+      </div>
     </details>
     <details>
-      <summary><span class="v">2.3</span><span class="d">2026.12.15</span><span class="t">기본 탐색기 연결</span></summary>
-      <ul>
-        <li><b>기본 탐색기 열기</b>: <kbd>Ctrl</kbd> + <kbd>Enter</kbd>로 기본 탐색기 창을 엽니다.</li>
-        <li><b>단축키 추가</b>: 쓸 수 있는 단축키가 늘었습니다.</li>
-        <li><b>바로가기 위치 선택</b>: 설치할 때 바로가기를 만들 곳을 고릅니다.</li>
-      </ul>
-    </details>
-    <details>
-      <summary><span class="v">2.2</span><span class="d">2026.12.15</span><span class="t">창 끌어 옮기기 추가</span></summary>
-      <ul>
-        <li><b>창 옮기기·자리 바꾸기</b>: 창을 끌어서 옮기거나 다른 창과 자리를 바꿉니다.</li>
-        <li><b>되돌리기</b>: <kbd>Ctrl</kbd> + <kbd>Z</kbd>로 되돌립니다.</li>
-        <li><b>탭 단축키</b>: <kbd>Ctrl</kbd> + <kbd>T</kbd>, <kbd>W</kbd>, <kbd>Tab</kbd>으로 탭을 다룹니다.</li>
-        <li><b>탭 닫기 단추 축소</b>: 단추 크기를 줄였습니다.</li>
-      </ul>
-    </details>
-    <details>
-      <summary><span class="v">2.1</span><span class="d">2026.12.15</span><span class="t">날짜 정렬 방식 추가</span></summary>
-      <ul>
-        <li><b>날짜 정렬 4단계</b>: 수정한 날짜 정렬 방식을 네 가지로 바꿉니다.</li>
-        <li><b>열 순서 변경</b>: 이름, 수정한 날짜, 종류, 크기 순으로 바꿨습니다.</li>
-        <li><b>오류 보고·개선 제안 메뉴</b>: 메뉴에서 바로 메일을 보냅니다.</li>
-      </ul>
+      <summary><span class="v">2.1 ~ 2.3</span><span class="d">2026.12.15</span><span class="t">창 옮기기와 단축키 추가</span></summary>
+      <div class="in">
+        <div class="it"><b>창 끌어 옮기기</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">창을 끌어서 옮기거나 다른 창과 자리를 바꾸고, <kbd>Ctrl</kbd> + <kbd>Z</kbd>로 되돌립니다. (2.2)</dd></dl>
+        </div>
+        <div class="it"><b>탭·탐색기 단축키</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new"><kbd>Ctrl</kbd> + <kbd>T</kbd>, <kbd>W</kbd>, <kbd>Tab</kbd>으로 탭을 다루고(2.2), <kbd>Ctrl</kbd> + <kbd>Enter</kbd>로 기본 탐색기 창을 엽니다(2.3).</dd></dl>
+        </div>
+        <div class="it"><b>날짜 정렬 방식</b>
+          <dl class="ba"><dt class="new">추가</dt><dd class="new">수정한 날짜로 정렬하는 방식을 네 가지로 바꿀 수 있습니다. (2.1)</dd></dl>
+        </div>
+      </div>
     </details>
   </div>
 </section>
@@ -332,6 +392,10 @@
 
 <script>
 (function () {
+  // 설치 방법을 숨겨 두면 다음에 열 때도 숨긴 채로
+  var ins = document.getElementById('install');
+  try { if (localStorage.getItem('ndir-install') === 'hide') ins.open = false; } catch (e) {}
+  ins.addEventListener('toggle', function () { try { localStorage.setItem('ndir-install', ins.open ? 'show' : 'hide'); } catch (e) {} });
   // 이 페이지가 올라간 저장소를 주소에서 알아냄 (예: https://소유자.github.io/저장소/)
   var owner = location.hostname.split('.')[0], repo = location.pathname.split('/')[1];
   if (!/\.github\.io$/.test(location.hostname) || !repo) { owner = 'Apdui-Creater'; repo = 'N-dir'; }
