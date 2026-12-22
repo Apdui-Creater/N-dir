@@ -63,6 +63,8 @@ impl App {
             ontop: false,
             start: -1,
             about: false,
+            about_was: false,
+            update: Default::default(),
             lic: false,
             sendto: None,
             title: String::new(),

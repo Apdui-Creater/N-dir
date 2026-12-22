@@ -23,9 +23,14 @@ impl App {
             });
             self.help = open;
         }
+        if self.about && !self.about_was {
+            self.update.open(ctx);
+        }
+        self.about_was = self.about;
         if self.about {
             let mut open = true;
-            subwin(ctx, "ndir-about", "N-dir 정보", [400.0, 190.0], &mut open, |ui| {
+            let state = self.update.state();
+            subwin(ctx, "ndir-about", "N-dir 정보", [420.0, 210.0], &mut open, |ui| {
                 ui.label(egui::RichText::new("N-dir").strong().size(17.0));
                 ui.horizontal(|ui| {
                     let kind = if VERSION.contains('-') { "시험판" } else { "정식판" };
@@ -34,14 +39,39 @@ impl App {
                         ui.ctx().copy_text(format!("N-dir {VERSION}"));
                     }
                 });
+                let (ok, new, gray) = (
+                    Color32::from_rgb(0, 110, 90),
+                    Color32::from_rgb(170, 60, 20),
+                    Color32::from_rgb(110, 110, 110),
+                );
+                let mut newer = None;
+                let (msg, ink) = match state {
+                    update::State::Asking => ("최신 버전을 확인하는 중…".to_string(), gray),
+                    update::State::Failed => ("최신 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.".to_string(), gray),
+                    update::State::Latest(v) => match update::compare(VERSION, &v) {
+                        std::cmp::Ordering::Less => {
+                            newer = Some(v.clone());
+                            (format!("새 버전 {v} 이(가) 나왔습니다."), new)
+                        }
+                        std::cmp::Ordering::Equal => ("최신 버전을 쓰고 있습니다.".to_string(), ok),
+                        std::cmp::Ordering::Greater => (format!("최신 정식 버전 {v} 보다 앞선 시험판입니다."), ok),
+                    },
+                };
+                ui.label(egui::RichText::new(msg).color(ink));
                 ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if let Some(v) = newer {
+                        if ui.button(format!("{v} 바로 내려받기")).clicked() {
+                            let _ = open::that_detached(update::file_url());
+                        }
+                    }
+                    if ui.button("다운로드 페이지 열기").clicked() {
+                        let _ = open::that_detached(update::PAGE);
+                    }
+                });
+                ui.add_space(6.0);
                 ui.label("탐색창을 원하는 만큼 이어 붙여 쓰는 파일 탐색 프로그램");
-                ui.add_space(4.0);
                 ui.label(format!("오류·개선 요청: {CONTACT}"));
-                ui.add_space(4.0);
-                if ui.button("최신 버전 확인 (다운로드 페이지 열기)").clicked() {
-                    let _ = open::that_detached("https://apdui-creater.github.io/N-dir/");
-                }
             });
             self.about = open;
         }

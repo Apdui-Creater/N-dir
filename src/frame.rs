@@ -37,6 +37,8 @@ impl eframe::App for App {
         self.icons.budget = 8;
         self.ops_done(&ctx);
         self.background();
+        self.update.auto(&ctx);
+        let newer = self.update.newer();
         self.auto_refresh(&ctx);
         let mut acts: Vec<Act> = vec![];
         self.keys(&ctx, &mut acts);
@@ -518,7 +520,17 @@ impl eframe::App for App {
                         if mi(ui, "단축키 보기", "F1") {
                             acts.push(Act::Help);
                         }
-                        if mi(ui, "N-dir 정보", &format!("버전 {VERSION}")) {
+                        let info = match &newer {
+                            Some(v) => format!("새 버전 {v}    "), // 뒤 빈칸은 주황색 점 자리
+                            None => format!("버전 {VERSION}"),
+                        };
+                        let top = ui.cursor().min.y;
+                        let hit = mi(ui, "N-dir 정보", &info);
+                        if newer.is_some() {
+                            let q = Pos2::new(ui.min_rect().max.x - 9.0, top + 10.5);
+                            ui.painter().circle_filled(q, 3.5, ORANGE);
+                        }
+                        if hit {
                             acts.push(Act::About);
                         }
                         if mi(ui, "오픈소스 라이선스", "") {
@@ -536,6 +548,10 @@ impl eframe::App for App {
                         }
                     })
                     .response;
+                if newer.is_some() {
+                    // 새 정식 버전이 나왔다는 표시
+                    ui.painter().circle_filled(mr.rect.right_top() + vec2(2.0, 5.0), 3.5, ORANGE);
+                }
                 self.menu_slot(ui, &mr, 'H', &mut bar);
             });
             self.menu_side_keys(ui.ctx(), &bar);

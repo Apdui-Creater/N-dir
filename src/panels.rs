@@ -382,9 +382,15 @@ impl App {
         let vr = Rect::from_min_max(Pos2::new(rect.max.x - ver.size().x - 16.0, rect.min.y + 1.0), rect.max);
         let vresp = ui
             .interact(vr, ui.scope_id().with("version"), Sense::click())
-            .on_hover_text("설치된 버전 (누르면 N-dir 정보)");
+            .on_hover_text(match self.update.newer() {
+                Some(v) => format!("새 버전 {v} 이(가) 나왔습니다 (누르면 내려받기)"),
+                None => "설치된 버전 (누르면 N-dir 정보)".to_string(),
+            });
         if vresp.hovered() {
             ui.painter().rect_filled(vr, 0.0, Color32::from_rgb(225, 236, 247));
+        }
+        if self.update.newer().is_some() {
+            ui.painter().circle_filled(vr.right_top() + vec2(-4.0, 5.0), 2.5, ORANGE);
         }
         if vresp.clicked() {
             self.about = true;

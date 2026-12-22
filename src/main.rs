@@ -13,6 +13,7 @@ mod panels;
 mod setup;
 mod state;
 mod tasks;
+mod update;
 mod widgets;
 #[cfg(windows)]
 mod win;
@@ -523,6 +524,8 @@ struct App {
     ontop: bool,
     start: i8, // 시작할 때 배치: -1 = 마지막 상태 그대로, 0~5 = 항상 그 배치
     about: bool,
+    about_was: bool, // 정보 창이 열려 있었는가 (열리는 순간에만 최신 버전을 확인)
+    update: update::Check,
     lic: bool,
     sendto: Option<(bool, String)>, // 폴더로 복사/이동 창 (이동인지, 입력한 경로)
     title: String,
