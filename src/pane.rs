@@ -781,7 +781,10 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                             select_name(ui.ctx(), resp.id, &rn.text, e.dir);
                         }
                         if rn.focus {
-                            resp.request_focus();
+                            // 이미 초점이 있으면 다시 주지 않는다: 다시 주면 입력 칸의 방향키 잠금이 풀려 초점을 잃는다
+                            if !resp.has_focus() {
+                                resp.request_focus();
+                            }
                             rn.focus = false;
                         } else if resp.lost_focus() {
                             if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -848,7 +851,10 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                                     select_name(ui.ctx(), resp.id, &rn.text, e.dir);
                                 }
                                 if rn.focus {
-                                    resp.request_focus();
+                                    // 이미 초점이 있으면 다시 주지 않는다: 다시 주면 입력 칸의 방향키 잠금이 풀려 초점을 잃는다
+                                    if !resp.has_focus() {
+                                        resp.request_focus();
+                                    }
                                     rn.focus = false;
                                 } else if resp.lost_focus() {
                                     if ui.input(|i| i.key_pressed(Key::Escape)) {

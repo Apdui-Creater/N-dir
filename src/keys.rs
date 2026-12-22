@@ -26,19 +26,9 @@ impl App {
                 acts.push(Act::NextPane(d));
             }
         }
-        // 이름을 바꾸는 중의 위·아래: 옆 파일의 이름으로. 여기서는 키만 받아 두고, 입력 칸이 이번에 들어온 글자(한글 입력기가
-        // 마저 넘긴 글자 등)까지 다 받은 뒤에 저장한다
-        if self.rename.is_some() && ctx.memory(|m| m.has_focus(rename_id())) {
-            ctx.input_mut(|i| {
-                if !i.modifiers.any() {
-                    for (k, d) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1)] {
-                        if i.consume_key(Modifiers::NONE, k) {
-                            acts.push(Act::RenameStep(d));
-                        }
-                    }
-                }
-            });
-        }
+        // 이름을 바꾸는 중의 위·아래: 옆 파일의 이름으로. 입력 칸이 이번에 들어온 글자(한글 입력기가 마저 넘긴 글자 등)까지
+        // 다 받은 뒤에 저장하도록, 동작은 화면을 다 그린 다음에 실행된다
+        acts.extend(std::mem::take(&mut self.steps_in).into_iter().map(Act::RenameStep));
         let typing = ctx.memory(|m| m.focused().is_some());
         let typing = typing || egui::Popup::is_any_open(ctx);
         if !typing && ctx.input(|i| i.key_pressed(Key::Escape) && i.viewport().fullscreen == Some(true)) {

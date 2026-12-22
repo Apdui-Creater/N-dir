@@ -14,7 +14,20 @@ impl eframe::App for App {
         }
         if raw.viewport_id == egui::ViewportId::ROOT {
             let tabs = &mut self.tabs_in;
+            // 이름을 바꾸는 중의 위·아래는 먼저 가로챈다 (egui 가 받으면 초점을 옆 단추 등으로 옮길 수 있다)
+            let (renaming, steps) = (self.rename.is_some(), &mut self.steps_in);
             raw.events.retain(|e| match e {
+                egui::Event::Key {
+                    key: k @ (Key::ArrowUp | Key::ArrowDown),
+                    pressed,
+                    modifiers,
+                    ..
+                } if renaming && !modifiers.any() => {
+                    if *pressed {
+                        steps.push(if *k == Key::ArrowUp { -1 } else { 1 });
+                    }
+                    false
+                }
                 egui::Event::Key {
                     key: Key::Tab,
                     pressed,
@@ -1052,6 +1065,14 @@ impl eframe::App for App {
         }
         self.windows_ui(&ctx, &mut acts);
         self.tools_ui(&ctx, &mut acts);
+        // 이름 칸이 초점을 잃은 채 남으면(보이지 않게 굴러갔거나 다른 곳이 초점을 가져감) 고친 이름을 저장하고 닫는다
+        if let Some(r) = self.rename.as_ref().filter(|r| !r.focus) {
+            if !ctx.memory(|m| m.has_focus(rename_id()))
+                && !acts.iter().any(|a| matches!(a, Act::CommitRename(..) | Act::RenameStep(_)))
+            {
+                acts.push(Act::CommitRename(r.path.clone(), r.text.clone()));
+            }
+        }
         if self.rename.is_none() {
             if let Some(d) = self.renamed.take() {
                 let now = self.selection(self.active).into_iter().next();

@@ -488,6 +488,7 @@ struct App {
     rx: Receiver<ScanMsg>,
     drag: Option<Vec<usize>>,                    // 끌고 있는 구분선 묶음
     pane_drag: Option<PaneId>,                   // 손잡이로 끌고 있는 창
+    steps_in: Vec<i32>, // 이름을 바꾸는 중에 가로챈 위(-1)·아래(1) 키
     tabs_in: Vec<(bool, bool)>,                  // 가로챈 Tab 키 (Shift, Ctrl)
     watcher: Option<notify::RecommendedWatcher>, // 열려 있는 폴더의 변경 감시 (자동 새로 고침)
     watch_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,

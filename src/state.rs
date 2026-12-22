@@ -24,6 +24,7 @@ impl App {
             ctls: vec![],
             drag: None,
             pane_drag: None,
+            steps_in: vec![],
             tabs_in: vec![],
             watcher: None,
             watch_rx: None,
