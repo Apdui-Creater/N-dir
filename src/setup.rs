@@ -335,7 +335,7 @@ impl eframe::App for Finish {
                         .size(15.0),
                 );
                 ui.label(
-                    egui::RichText::new(format!("설치된 버전: {}  (나중에 화면 맨 아래 오른쪽이나 정보(H) 메뉴에서 확인)", crate::VERSION))
+                    egui::RichText::new(format!("설치된 버전: {}", crate::VERSION))
                         .color(egui::Color32::from_rgb(14, 122, 100)),
                 );
                 ui.label("바로가기를 어디에 만들지 골라 주세요.");
