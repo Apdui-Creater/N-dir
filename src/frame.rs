@@ -568,16 +568,21 @@ impl eframe::App for App {
                 self.menu_slot(ui, &mr, 'H', &mut bar);
             });
             self.menu_side_keys(ui.ctx(), &bar);
+        }
+        // 진행 표시와 [취소]: 배치 단추 왼쪽에 (오른쪽부터 놓으므로 단추가 먼저)
+        {
+            let ui = &mut bar;
+            ui.add_space(8.0);
+            if self.notice.as_ref().is_some_and(|n| n.retry.is_some()) && ui.small_button("남은 것만 다시 시도").clicked()
+            {
+                acts.push(Act::Retry);
+            }
             if self.running > 0 {
                 let prog = self
                     .ctl
                     .as_ref()
                     .map(|c| (c.done.load(Ordering::Relaxed), c.total.load(Ordering::Relaxed)))
                     .filter(|p| p.1 > 0);
-                ui.label(match prog {
-                    Some((d, t)) => format!("작업 중… {d}/{t}"),
-                    None => "작업 중…".to_string(),
-                });
                 if self.ctl.is_some()
                     && ui
                         .small_button("취소")
@@ -586,12 +591,12 @@ impl eframe::App for App {
                 {
                     acts.push(Act::CancelOp);
                 }
+                ui.add_space(4.0);
+                ui.label(match prog {
+                    Some((d, t)) => format!("작업 중… {d}/{t}"),
+                    None => "작업 중…".to_string(),
+                });
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            }
-            if let Some(n) = &self.notice {
-                if n.retry.is_some() && ui.small_button("남은 것만 다시 시도").clicked() {
-                    acts.push(Act::Retry);
-                }
             }
         }
 

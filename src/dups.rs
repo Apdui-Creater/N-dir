@@ -98,6 +98,14 @@ pub fn system_dir(dir: &Path, name: &str) -> bool {
             .any(|s| name.eq_ignore_ascii_case(s)))
 }
 
+/// 고른 폴더 자신이 시스템·프로그램 폴더이거나 그 안에 있는가
+pub fn in_system(p: &Path) -> bool {
+    p.ancestors().any(|a| match (a.parent(), a.file_name()) {
+        (Some(d), Some(n)) => system_dir(d, &n.to_string_lossy()),
+        _ => false,
+    })
+}
+
 /// 같은 파일을 가리키는 이름(하드 링크)을 알아보기 위한 번호. 알 수 없으면 None
 #[cfg(unix)]
 pub fn file_id(p: &Path) -> Option<(u64, u64)> {
@@ -386,6 +394,10 @@ pub fn verify(jobs: &[(Vec<PathBuf>, Vec<PathBuf>)], cancel: &AtomicBool, prog: 
             }
         }
     }
+    // 도중에 멈췄으면 이미 확인한 것도 지우지 않는다
+    if cancel.load(Ordering::Relaxed) {
+        c.no.extend(c.ok.drain(..).map(|p| (p, "중지함".to_string())));
+    }
     c
 }
 
@@ -482,6 +494,12 @@ mod tests {
             "남은 다른 파일로 확인"
         );
         assert!(v(vec![], vec![p("same")]).ok.is_empty());
+        let jobs = [(vec![p("k")], vec![p("same")])];
+        let c = verify(&jobs, &AtomicBool::new(true), &Prog::default());
+        assert!(c.ok.is_empty() && c.no.len() == 1, "중지하면 하나도 지우지 않는다");
+        let top = Path::new(if cfg!(windows) { "C:\\" } else { "/" });
+        assert!(in_system(&top.join("Program Files/App")) && in_system(&top.join("WINDOWS")));
+        assert!(!in_system(&top.join("Users/Windows")) && !in_system(top));
         #[cfg(unix)]
         {
             std::fs::hard_link(p("k"), p("hard")).unwrap();

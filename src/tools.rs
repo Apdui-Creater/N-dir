@@ -57,6 +57,8 @@ pub(crate) struct DupWin {
     got: Option<dups::Found>,
     rows: Vec<(usize, Option<usize>)>,
     pub confirm: bool,
+    /// 확인 화면이 뜬 시각. 단추를 빠르게 두 번 눌러 확인을 건너뛰지 않도록 잠깐은 실행 단추를 막는다
+    since: Option<std::time::Instant>,
     check: Option<Job<dups::Checked, dups::Prog>>,
     /// 지우지 않고 찾기만 하는 까닭
     only: Arc<Mutex<Option<&'static str>>>,
@@ -72,6 +74,8 @@ pub(crate) struct CmpWin {
     of: (PathBuf, PathBuf),
     pub tab: diff::Kind,
     pub confirm: bool,
+    /// 확인 화면이 뜬 시각. 단추를 빠르게 두 번 눌러 확인을 건너뛰지 않도록 잠깐은 실행 단추를 막는다
+    since: Option<std::time::Instant>,
     copying: Option<(Arc<ops::Ctl>, Arc<AtomicBool>)>,
     room: Option<u64>,
 }
@@ -216,6 +220,8 @@ fn unread(ui: &mut egui::Ui, v: &[PathBuf], missed: usize) {
 fn real(p: Option<PathBuf>) -> Option<PathBuf> {
     p.filter(|d| d.as_path() != Path::new(fsx::PC))
 }
+const SYSTEM_ONLY: &str =
+    "Windows나 프로그램이 쓰는 폴더라 찾기만 합니다. 여기 있는 파일을 지우면 프로그램이 안 열릴 수 있습니다.";
 /// 이 폴더의 중복 파일을 지우지 않고 찾기만 하는 까닭 (지워도 되면 None)
 #[cfg(windows)]
 fn find_only(p: &Path) -> Option<&'static str> {
@@ -224,13 +230,15 @@ fn find_only(p: &Path) -> Option<&'static str> {
         Some("Google Drive의 파일은 내용을 확인하려면 모두 내려받아야 해서, 크기가 같은 파일만 보여 줍니다.")
     } else if win::is_remote(p) || win::is_remote(&full) || !win::is_fixed(p) || !win::is_fixed(&full) {
         Some("네트워크 드라이브와 USB 메모리에는 휴지통이 없어 찾기만 합니다.")
+    } else if dups::in_system(p) || dups::in_system(&full) {
+        Some(SYSTEM_ONLY)
     } else {
         None
     }
 }
 #[cfg(not(windows))]
-fn find_only(_p: &Path) -> Option<&'static str> {
-    None
+fn find_only(p: &Path) -> Option<&'static str> {
+    dups::in_system(p).then_some(SYSTEM_ONLY)
 }
 #[cfg(windows)]
 fn space(p: &Path) -> Option<(u64, u64)> {
@@ -239,6 +247,22 @@ fn space(p: &Path) -> Option<(u64, u64)> {
 #[cfg(not(windows))]
 fn space(_p: &Path) -> Option<(u64, u64)> {
     None
+}
+
+const HOLD: f32 = 0.7;
+/// 확인 화면이 뜬 때를 적어 두고, 단추가 풀릴 때 화면을 다시 그리게 한다
+fn hold(ctx: &egui::Context, on: bool, since: &mut Option<std::time::Instant>) {
+    if !on {
+        *since = None;
+    } else if since.is_none() {
+        *since = Some(std::time::Instant::now());
+    }
+    if on && !ready(*since) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+fn ready(since: Option<std::time::Instant>) -> bool {
+    since.is_some_and(|t| t.elapsed().as_secs_f32() >= HOLD)
 }
 
 impl UsageWin {
@@ -271,6 +295,7 @@ impl DupWin {
             got: None,
             rows: vec![],
             confirm: false,
+            since: None,
             check: None,
             only: Default::default(),
             msg: String::new(),
@@ -342,6 +367,7 @@ impl CmpWin {
             of: Default::default(),
             tab: diff::Kind::Left,
             confirm: false,
+            since: None,
             copying: None,
             room: None,
         }
@@ -478,7 +504,7 @@ impl App {
                         f.groups.retain(|g| g.items.len() > 1);
                     }
                     d.flatten();
-                    let s = format!("{}개({})를 휴지통으로 보냈습니다.", gone.len(), fsx::human(freed));
+                    let s = format!("{}개({})를 지웠습니다.", gone.len(), fsx::human(freed));
                     d.msg = if left > 0 {
                         format!("{s} {left}개는 지우지 못했거나 취소해 그대로 있습니다. {}", d.msg)
                     } else {
@@ -914,8 +940,14 @@ impl App {
             w.got = Some(f);
             w.flatten();
         }
-        if let Some(c) = take(&mut w.check) {
+        // 확인이 막 끝난 순간에 누른 [중지]도 놓치지 않는다
+        let halted = w.check.as_ref().is_some_and(|j| j.cancel.load(Ordering::Relaxed));
+        if let Some(mut c) = take(&mut w.check) {
+            if halted {
+                c.ok.clear();
+            }
             w.msg = match c.no.first() {
+                _ if halted => "중지해서 아무것도 지우지 않았습니다.".into(),
                 None => String::new(),
                 Some((p, why)) => format!(
                     "확인에 걸려 남겨 둔 파일 {}개 ({}: {why})",
@@ -927,6 +959,7 @@ impl App {
                 acts.push(Act::Tool(ToolAct::DupsDelete(c.ok)));
             }
         }
+        hold(ctx, w.confirm, &mut w.since);
         if w.job.is_some() || w.check.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -1129,6 +1162,7 @@ impl App {
             }
             w.got = Some(d);
         }
+        hold(ctx, w.confirm, &mut w.since);
         let mut start = false;
         if w.copying.as_ref().is_some_and(|c| c.1.load(Ordering::Relaxed)) {
             w.copying = None;
@@ -1425,7 +1459,7 @@ fn dups_confirm(ui: &mut egui::Ui, w: &mut DupWin, check: &mut bool) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         *check = ui
-            .add_enabled(!v.is_empty(), egui::Button::new("휴지통으로 보내기"))
+            .add_enabled(!v.is_empty() && ready(w.since), egui::Button::new("휴지통으로 보내기"))
             .clicked();
         if ui.button("돌아가기").clicked() {
             w.confirm = false;
@@ -1474,7 +1508,7 @@ fn cmp_confirm(ui: &mut egui::Ui, w: &mut CmpWin, acts: &mut Vec<Act>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(!v.is_empty() && sum <= room, egui::Button::new("복사 실행"))
+            .add_enabled(!v.is_empty() && sum <= room && ready(w.since), egui::Button::new("복사 실행"))
             .clicked()
         {
             acts.push(Act::Tool(ToolAct::CmpCopy));
@@ -1525,13 +1559,13 @@ impl App {
                 }
             }
             "cmp" => self.tool_act(ctx, ToolAct::CmpOpen),
-            "cmptab" | "cmpask" => {
+            "cmptab" | "cmpask" | "cmpmark" => {
                 if let Some(c) = &mut self.tools.cmp {
                     if op == "cmptab" {
                         c.tab = diff::KINDS[v.parse::<usize>().unwrap_or(0).min(4)];
                     } else {
                         c.mark(true);
-                        c.confirm = true;
+                        c.confirm = op == "cmpask";
                     }
                 }
             }
