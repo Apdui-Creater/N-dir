@@ -1556,12 +1556,17 @@ pub fn pdf_first_page(path: &Path) -> Result<Vec<u8>, String> {
 
 /// 창이 너무 작아 잡을 수 없거나(96dpi 로 200x140 미만) 어느 화면에도 걸치지 않으면 새로 놓을 자리(왼쪽, 위, 너비, 높이).
 /// r = 지금 창, area = 옮겨 놓을 화면의 작업 영역 (둘 다 왼쪽, 위, 오른쪽, 아래), k = 화면 배율
-fn rescue_rect(r: [i32; 4], area: [i32; 4], on_screen: bool, k: f32) -> Option<[i32; 4]> {
-    let (w, h) = ((r[2] - r[0]) as f32, (r[3] - r[1]) as f32);
-    let tiny = w < 200.0 * k || h < 140.0 * k;
+/// home = 최소화하기 전 자리로 Windows 가 기억하는 창 (화면 안에 있을 때만). 쓸 만하면 그 자리와 크기로 돌려놓는다
+fn rescue_rect(r: [i32; 4], home: Option<[i32; 4]>, area: [i32; 4], on_screen: bool, k: f32) -> Option<[i32; 4]> {
+    let small = |r: [i32; 4]| ((r[2] - r[0]) as f32) < 200.0 * k || ((r[3] - r[1]) as f32) < 140.0 * k;
+    let tiny = small(r);
     if !tiny && on_screen {
         return None;
     }
+    if let Some(m) = home.filter(|&m| !small(m)) {
+        return Some([m[0], m[1], m[2] - m[0], m[3] - m[1]]);
+    }
+    let (w, h) = ((r[2] - r[0]) as f32, (r[3] - r[1]) as f32);
     let (aw, ah) = (area[2] - area[0], area[3] - area[1]);
     // 작아진 창은 처음 여는 크기로, 화면 밖으로 나간 창은 크기를 그대로 두고 가운데로
     let (w, h) = if tiny { (1200.0 * k, 790.0 * k) } else { (w, h) };
@@ -1638,7 +1643,13 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                 }
                 let k = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
                 let a = mi.rcWork;
-                let Some(n) = rescue_rect([r.left, r.top, r.right, r.bottom], [a.left, a.top, a.right, a.bottom], on, k) else {
+                let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                let known = GetWindowPlacement(hwnd, &mut wp) != 0;
+                let m = wp.rcNormalPosition;
+                let m = (known && !MonitorFromRect(&m, MONITOR_DEFAULTTONULL).is_null())
+                    .then_some([m.left, m.top, m.right, m.bottom]);
+                let Some(n) = rescue_rect([r.left, r.top, r.right, r.bottom], m, [a.left, a.top, a.right, a.bottom], on, k) else {
                     bad = 0;
                     continue;
                 };
@@ -1671,13 +1682,17 @@ mod window_tests {
     fn rescues_only_unusable_windows() {
         let area = [0, 0, 1920, 1040];
         // 보통 창, 가장 작게 줄인 창은 그대로
-        assert_eq!(rescue_rect([10, 10, 1210, 800], area, true, 1.0), None);
-        assert_eq!(rescue_rect([10, 10, 446, 349], area, true, 1.0), None);
-        assert_eq!(rescue_rect([10, 10, 446, 349], area, true, 2.0), None);
+        assert_eq!(rescue_rect([10, 10, 1210, 800], None, area, true, 1.0), None);
+        assert_eq!(rescue_rect([10, 10, 446, 349], None, area, true, 1.0), None);
+        assert_eq!(rescue_rect([10, 10, 446, 349], None, area, true, 2.0), None);
         // 최소화된 크기로 남은 창은 처음 여는 크기로, 화면이 작으면 화면에 맞춰
-        assert_eq!(rescue_rect([-32000, -32000, -31840, -31972], area, false, 1.0), Some([360, 125, 1200, 790]));
-        assert_eq!(rescue_rect([0, 0, 160, 28], [0, 0, 1024, 728], true, 1.0), Some([0, 0, 1024, 728]));
+        assert_eq!(rescue_rect([-32000, -32000, -31840, -31972], None, area, false, 1.0), Some([360, 125, 1200, 790]));
+        assert_eq!(rescue_rect([0, 0, 160, 28], None, [0, 0, 1024, 728], true, 1.0), Some([0, 0, 1024, 728]));
+        // 최소화가 풀리는 도중이면 쓰던 자리와 크기로. 기억한 크기도 작으면 처음 여는 크기로
+        let away = [-32000, -32000, -31840, -31972];
+        assert_eq!(rescue_rect(away, Some([50, 60, 950, 760]), area, false, 1.0), Some([50, 60, 900, 700]));
+        assert_eq!(rescue_rect(away, Some([50, 60, 210, 88]), area, false, 1.0), Some([360, 125, 1200, 790]));
         // 화면 밖으로 나간 창은 크기를 지키고 가운데로
-        assert_eq!(rescue_rect([3000, 100, 3800, 700], area, false, 1.0), Some([560, 220, 800, 600]));
+        assert_eq!(rescue_rect([3000, 100, 3800, 700], None, area, false, 1.0), Some([560, 220, 800, 600]));
     }
 }
