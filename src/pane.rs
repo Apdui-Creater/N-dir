@@ -347,22 +347,18 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
             }
         }
         resp.context_menu(|ui| {
-            if ui.button("탭 복제").clicked() {
+            if menu_item(ui, "탭 복제", "") {
                 acts.push(Act::DupTab(pid, i));
-                ui.close();
             }
-            if ui.button("탭 닫기").clicked() {
+            if menu_item(ui, "탭 닫기", "") {
                 acts.push(Act::CloseTab(pid, i));
-                ui.close();
             }
-            if ui.button("다른 탭 모두 닫기").clicked() {
+            if menu_item(ui, "다른 탭 모두 닫기", "") {
                 acts.push(Act::CloseOthers(pid, i));
-                ui.close();
             }
-            if ui.button("닫은 탭 다시 열기").clicked() {
+            if menu_item(ui, "닫은 탭 다시 열기", "") {
                 acts.push(Act::Activate(pid));
                 acts.push(Act::ReopenTab(pid));
-                ui.close();
             }
         });
     }
@@ -954,7 +950,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                         ui.separator();
                         it(ui, "이름 바꾸기", "F2", Act::StartRename);
                         it(ui, "삭제(휴지통)", "Del", Act::Delete);
-                        ui.menu_button("새로 만들기", |ui| {
+                        submenu(ui, "새로 만들기", |ui| {
                             if menu_item(ui, "폴더", "Ctrl+Shift+N") {
                                 acts.push(Act::Activate(pid));
                                 acts.push(Act::NewFolder);

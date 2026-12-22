@@ -3,6 +3,22 @@ use super::*;
 
 /// 메뉴 한 줄: 왼쪽에 이름, 오른쪽에 단축키(회색). 누르면 메뉴를 닫고 true
 pub(crate) fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
+    let resp = menu_row(ui, label, key, false);
+    if resp.clicked() {
+        ui.close();
+    }
+    resp.clicked()
+}
+/// 하위 메뉴가 열리는 메뉴 한 줄. 일반 항목과 같은 자리·높이로 그리고 오른쪽에 화살표를 붙인다
+pub(crate) fn submenu(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let resp = menu_row(ui, label, "", true);
+    egui::containers::menu::SubMenu::new().show(ui, &resp, add);
+}
+/// 고를 것이 없을 때 메뉴에 보이는 회색 안내 (글자 시작 위치는 메뉴 항목과 같다)
+pub(crate) fn menu_note(ui: &mut egui::Ui, s: &str) {
+    ui.add_enabled_ui(false, |ui| menu_row(ui, s, "", false));
+}
+fn menu_row(ui: &mut egui::Ui, label: &str, key: &str, sub: bool) -> egui::Response {
     let font = FontId::proportional(FONT + 0.5);
     let (on, off) = (label.starts_with("✔ "), label.starts_with("    "));
     let body = if on { &label["✔ ".len()..] } else { label.trim_start() };
@@ -13,10 +29,22 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
             .layout_no_wrap(key.to_string(), font, Color32::from_rgb(120, 120, 120)),
     );
     // 메뉴마다 지난 화면에서 잰 (가장 넓은 항목 폭, 체크 항목이 있는지)를 기억해 모든 항목을 같은 폭·같은 들여쓰기로 그림
-    let mid = ui.scope_id().with("menu-metrics");
+    // (한 메뉴 안에서 흐리게 묶인 항목도 같은 폭을 쓰도록, 묶음이 아니라 메뉴 자체를 기준으로 기억)
+    let mid = if egui::containers::menu::is_in_menu(ui) {
+        egui::containers::menu::find_menu_root(ui).unique_id
+    } else {
+        ui.scope_id()
+    }
+    .with("menu-metrics");
     let (pw, pchk): (f32, bool) = ui.data(|d| d.get_temp(mid)).unwrap_or((0.0, false));
     let ind = if pchk || on || off { 18.0 } else { 0.0 };
-    let own = gl.size().x + ind + if key.is_empty() { 14.0 } else { gk.size().x + 36.0 };
+    let own = gl.size().x + ind + if sub {
+        36.0
+    } else if key.is_empty() {
+        14.0
+    } else {
+        gk.size().x + 36.0
+    };
     let w = own.max(pw).max(110.0);
     if own > pw + 0.5 || ((on || off) && !pchk) {
         ui.data_mut(|d| d.insert_temp(mid, (own.max(pw), pchk || on || off)));
@@ -26,7 +54,11 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
     // (예전에는 여기서 따로 커서를 관리했는데, egui 의 초점 이동과 겹쳐 둘이 따로 움직였다)
     let (r, resp) = ui.allocate_exact_size(vec2(w, 21.0), Sense::click());
     // (resp.has_focus() 는 프로그램 창이 활성일 때만 참이라, 초점 자체만 본다)
-    if resp.hovered() || ui.memory(|m| m.has_focus(resp.id)) {
+    let open = sub && {
+        use egui::containers::menu::{MenuState, SubMenu};
+        MenuState::from_ui(ui, |st, _| st.open_item == Some(SubMenu::id_from_widget_id(resp.id)))
+    };
+    if open || resp.hovered() || ui.memory(|m| m.has_focus(resp.id)) {
         ui.painter().rect_filled(r, 3.0, Color32::from_rgb(225, 236, 247));
     }
     if on {
@@ -45,10 +77,15 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, label: &str, key: &str) -> bool {
         gk,
         Color32::from_rgb(120, 120, 120),
     );
-    if resp.clicked() {
-        ui.close();
+    if sub {
+        let c = Pos2::new(r.max.x - 10.0, r.center().y);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![c + vec2(-2.0, -4.0), c + vec2(2.5, 0.0), c + vec2(-2.0, 4.0)],
+            Color32::from_rgb(70, 70, 70),
+            Stroke::NONE,
+        ));
     }
-    resp.clicked()
+    resp
 }
 /// 손 모양 커서 (펼친 손 / 끄는 동안은 움켜쥔 손). Windows 기본 커서에 없는 모양이라 화살표를 숨기고
 /// 도형(둥근 네모·굵은 선)으로 직접 그림 — 그림 파일이 아니라서 화면 배율이 달라도 깨지지 않음

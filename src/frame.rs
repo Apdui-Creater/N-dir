@@ -79,9 +79,9 @@ impl eframe::App for App {
                         if mi(ui, "창 복제 (N-dir 를 하나 더 열기)", "") {
                             acts.push(Act::Run(0));
                         }
-                        ui.menu_button("상태 열기 (*.ndir)", |ui| {
+                        submenu(ui, "상태 열기 (*.ndir)", |ui| {
                             if self.layouts.is_empty() {
-                                ui.label("저장한 상태가 없습니다");
+                                menu_note(ui, "저장한 상태가 없습니다");
                             }
                             for f in &self.layouts {
                                 if mi(ui, &f.file_stem().unwrap_or_default().to_string_lossy(), "") {
@@ -127,7 +127,7 @@ impl eframe::App for App {
                         ) {
                             acts.push(Act::OpenOutside);
                         }
-                        ui.menu_button("목록 내보내기", |ui| {
+                        submenu(ui, "목록 내보내기", |ui| {
                             for (k, l) in [(1u8, "CSV (엑셀용)"), (2, "HTML (인쇄용)"), (0, "TXT")] {
                                 if mi(ui, l, "") {
                                     acts.push(Act::ExportList(k));
@@ -253,9 +253,9 @@ impl eframe::App for App {
                         if mi(ui, "현재 배치 저장…", "") {
                             acts.push(Act::LayoutAsk);
                         }
-                        ui.menu_button("저장한 배치 불러오기", |ui| {
+                        submenu(ui, "저장한 배치 불러오기", |ui| {
                             if self.layouts.is_empty() {
-                                ui.label("저장한 배치가 없습니다");
+                                menu_note(ui, "저장한 배치가 없습니다");
                             }
                             for f in &self.layouts {
                                 if mi(ui, &f.file_stem().unwrap_or_default().to_string_lossy(), "") {
@@ -263,9 +263,9 @@ impl eframe::App for App {
                                 }
                             }
                         });
-                        ui.menu_button("저장한 배치 삭제", |ui| {
+                        submenu(ui, "저장한 배치 삭제", |ui| {
                             if self.layouts.is_empty() {
-                                ui.label("저장한 배치가 없습니다");
+                                menu_note(ui, "저장한 배치가 없습니다");
                             }
                             for f in &self.layouts {
                                 if mi(ui, &f.file_stem().unwrap_or_default().to_string_lossy(), "") {
@@ -282,7 +282,7 @@ impl eframe::App for App {
                             acts.push(Act::FavAdd);
                         }
                         ui.add_enabled_ui(!self.favorites.is_empty(), |ui| {
-                            ui.menu_button("즐겨찾기에서 빼기", |ui| {
+                            submenu(ui, "즐겨찾기에서 빼기", |ui| {
                                 for (i, f) in self.favorites.iter().enumerate() {
                                     if mi(ui, &f.to_string_lossy(), "") {
                                         acts.push(Act::FavDel(i));
@@ -326,10 +326,10 @@ impl eframe::App for App {
                             .get(&a)
                             .map(|pp| (pp.tabs[pp.cur.min(pp.tabs.len() - 1)].sort, pp.view));
                         if let Some((so, view)) = cur {
-                            ui.menu_button("       정렬 기준 (지금 쓰는 창)", |ui| {
+                            submenu(ui, "정렬 기준 (지금 쓰는 창)", |ui| {
                                 sort_menu(ui, a, so, &mut acts);
                             });
-                            ui.menu_button("       보기 방식 (지금 쓰는 창)", |ui| {
+                            submenu(ui, "보기 방식 (지금 쓰는 창)", |ui| {
                                 for (v, l) in [(0u8, "자세히"), (1, "큰 아이콘")] {
                                     if mi(ui, &chk(view == v, l), "") {
                                         acts.push(Act::ViewMode(a, v));
@@ -337,7 +337,7 @@ impl eframe::App for App {
                                 }
                             });
                         }
-                        ui.menu_button("       열 표시", |ui| {
+                        submenu(ui, "열 표시", |ui| {
                             for (k, l) in [(0, "수정한 날짜"), (2, "크기"), (1, "유형")] {
                                 if mi(ui, &chk(self.show_cols[k], l), "") {
                                     acts.push(Act::ToggleCol(k));
@@ -347,7 +347,7 @@ impl eframe::App for App {
                         if mi(ui, "폴더 크기 계산 (지금 쓰는 창)", "Ctrl+F9") {
                             acts.push(Act::FolderSizes);
                         }
-                        ui.menu_button("       필터", |ui| {
+                        submenu(ui, "필터", |ui| {
                             if mi(ui, &chk(self.keep_dirs, "필터를 걸어도 폴더는 보이기"), "") {
                                 acts.push(Act::ViewOpt(0));
                             }
@@ -369,7 +369,7 @@ impl eframe::App for App {
                                 }
                             }
                             if !self.filters.is_empty() {
-                                ui.menu_button("저장한 필터 지우기", |ui| {
+                                submenu(ui, "저장한 필터 지우기", |ui| {
                                     for (i, f) in self.filters.iter().enumerate() {
                                         if mi(ui, f, "") {
                                             acts.push(Act::FilterDel(i));
@@ -386,7 +386,7 @@ impl eframe::App for App {
                             acts.push(Act::Fullscreen);
                         }
                         ui.separator();
-                        ui.menu_button("       새로 만들기", |ui| {
+                        submenu(ui, "새로 만들기", |ui| {
                             if mi(ui, "폴더", "Ctrl+Shift+N") {
                                 acts.push(Act::NewFolder);
                             }
@@ -435,7 +435,7 @@ impl eframe::App for App {
                         if mi(ui, &chk(self.ontop, "N-dir 를 항상 위에"), "") {
                             acts.push(Act::OnTop);
                         }
-                        ui.menu_button("       시작할 때 창 배치", |ui| {
+                        submenu(ui, "시작할 때 창 배치", |ui| {
                             if mi(ui, &chk(self.start < 0, "마지막으로 쓰던 상태 그대로"), "") {
                                 acts.push(Act::StartMode(-1));
                             }
@@ -445,7 +445,7 @@ impl eframe::App for App {
                                 }
                             }
                         });
-                        ui.menu_button("       글자 크기", |ui| {
+                        submenu(ui, "글자 크기", |ui| {
                             if mi(ui, "크게", "Ctrl++") {
                                 acts.push(Act::Zoom(1));
                             }
