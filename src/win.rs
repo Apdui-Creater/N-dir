@@ -1576,7 +1576,9 @@ fn rescue_rect(r: [i32; 4], home: Option<[i32; 4]>, area: [i32; 4], on_screen: b
 /// 창을 되돌린 기록을 설정 폴더의 window.log 에 한 줄 남긴다 (왜 작아졌는지 나중에 찾으려고). 커지면 비우고 다시 쓴다
 fn log_rescue(line: &str) {
     use std::io::Write;
-    let p = crate::data_dir().join("window.log");
+    let dir = crate::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("window.log");
     let big = std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024);
     let mut o = std::fs::OpenOptions::new();
     if big {
@@ -1624,6 +1626,7 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                         opened = true;
                         ShowWindowAsync(hwnd, SW_RESTORE);
                         log_rescue(&format!("최소화된 채 열림: 보인 지 {}번째 확인", shown));
+                        std::thread::sleep(ms(1000));
                     }
                     bad = 0;
                     continue;
@@ -1646,7 +1649,17 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                 let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
                 wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
                 let known = GetWindowPlacement(hwnd, &mut wp) != 0;
-                let m = wp.rcNormalPosition;
+                let mut m = wp.rcNormalPosition;
+                // 이 좌표는 작업 영역 기준이라, 작업 표시줄이 위나 왼쪽에 있으면 그만큼 밀어야 화면 좌표가 된다
+                let mut hm: MONITORINFO = std::mem::zeroed();
+                hm.cbSize = mi.cbSize;
+                if GetMonitorInfoW(MonitorFromRect(&m, MONITOR_DEFAULTTONEAREST), &mut hm) != 0 {
+                    let (dx, dy) = (hm.rcWork.left - hm.rcMonitor.left, hm.rcWork.top - hm.rcMonitor.top);
+                    m.left += dx;
+                    m.right += dx;
+                    m.top += dy;
+                    m.bottom += dy;
+                }
                 let m = (known && !MonitorFromRect(&m, MONITOR_DEFAULTTONULL).is_null())
                     .then_some([m.left, m.top, m.right, m.bottom]);
                 let Some(n) = rescue_rect([r.left, r.top, r.right, r.bottom], m, [a.left, a.top, a.right, a.bottom], on, k) else {
@@ -1669,6 +1682,8 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                         n[1]
                     ));
                     SetWindowPos(hwnd, std::ptr::null_mut(), n[0], n[1], n[2], n[3], f);
+                    // 옮기기가 끝나기 전에 다시 재어 같은 기록을 또 남기지 않게 쉰다
+                    std::thread::sleep(ms(1000));
                 }
             }
         }
