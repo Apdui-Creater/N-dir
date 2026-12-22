@@ -1555,7 +1555,7 @@ pub fn pdf_first_page(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// 창이 너무 작아 잡을 수 없거나(96dpi 로 200x140 미만) 어느 화면에도 걸치지 않으면 새로 놓을 자리(왼쪽, 위, 너비, 높이).
-/// r = 지금 창, area = 가장 가까운 화면의 작업 영역 (둘 다 왼쪽, 위, 오른쪽, 아래), k = 화면 배율
+/// r = 지금 창, area = 옮겨 놓을 화면의 작업 영역 (둘 다 왼쪽, 위, 오른쪽, 아래), k = 화면 배율
 fn rescue_rect(r: [i32; 4], area: [i32; 4], on_screen: bool, k: f32) -> Option<[i32; 4]> {
     let (w, h) = ((r[2] - r[0]) as f32, (r[3] - r[1]) as f32);
     let tiny = w < 200.0 * k || h < 140.0 * k;
@@ -1568,12 +1568,32 @@ fn rescue_rect(r: [i32; 4], area: [i32; 4], on_screen: bool, k: f32) -> Option<[
     let (w, h) = ((w as i32).min(aw), (h as i32).min(ah));
     Some([area[0] + (aw - w) / 2, area[1] + (ah - h) / 2, w, h])
 }
+/// 창을 되돌린 기록을 설정 폴더의 window.log 에 한 줄 남긴다 (왜 작아졌는지 나중에 찾으려고). 커지면 비우고 다시 쓴다
+fn log_rescue(line: &str) {
+    use std::io::Write;
+    let p = crate::data_dir().join("window.log");
+    let big = std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024);
+    let mut o = std::fs::OpenOptions::new();
+    if big {
+        o.write(true).truncate(true);
+    } else {
+        o.append(true).create(true);
+    }
+    if let Ok(mut f) = o.open(&p) {
+        let _ = writeln!(
+            f,
+            "{} N-dir {} {line}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
 /// 창이 최소화된 채 열리거나, 최소화가 풀리면서 손댈 수 없게 작아지거나, 화면 밖에 놓이면 바로잡는다.
 /// 그런 창은 화면을 그리지 않을 수 있으므로 따로 도는 스레드에서 본다. 사용자가 최소화해 둔 창은 건드리지 않는다
 pub fn guard_window(cc: &eframe::CreationContext<'_>) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromRect,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) else {
@@ -1584,19 +1604,21 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
         let hwnd = h as windows_sys::Win32::Foundation::HWND;
         let ms = std::time::Duration::from_millis;
         let mut shown = 0; // 창이 보이기 시작한 뒤 지난 횟수 (0.1초마다)
+        let mut opened = false; // 최소화된 채 열린 창을 이미 한 번 폈는지
         let mut bad = 0; // 잇따라 잘못된 것으로 나온 횟수: 창이 움직이는 도중의 한순간은 넘긴다
         while unsafe { IsWindow(hwnd) } != 0 {
-            std::thread::sleep(ms(if shown < 10 { 100 } else { 1000 }));
+            std::thread::sleep(ms(if shown < 20 { 100 } else { 1000 }));
             unsafe {
                 if IsWindowVisible(hwnd) == 0 {
                     continue;
                 }
                 shown += 1;
                 if IsIconic(hwnd) != 0 {
-                    // 켜자마자 최소화돼 있으면 한 번만 편다
-                    if shown <= 5 {
+                    // 켠 뒤 2초 안에 최소화돼 있으면 한 번만 편다
+                    if shown <= 20 && !opened {
+                        opened = true;
                         ShowWindowAsync(hwnd, SW_RESTORE);
-                        shown = 6;
+                        log_rescue(&format!("최소화된 채 열림: 보인 지 {}번째 확인", shown));
                     }
                     bad = 0;
                     continue;
@@ -1609,7 +1631,9 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                 let on = !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null();
                 let mut mi: MONITORINFO = std::mem::zeroed();
                 mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-                if GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+                // 화면 밖에 있으면 가까운 화면(왼쪽 끝 모니터가 되기 쉬움) 대신 주 모니터로
+                let near = if on { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY };
+                if GetMonitorInfoW(MonitorFromRect(&r, near), &mut mi) == 0 {
                     continue;
                 }
                 let k = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
@@ -1622,6 +1646,17 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                 if bad >= 2 {
                     bad = 0;
                     let f = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED;
+                    log_rescue(&format!(
+                        "창 되돌림: {}x{} ({},{}) 화면 안={on} 배율={k} -> {}x{} ({},{})",
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        r.left,
+                        r.top,
+                        n[2],
+                        n[3],
+                        n[0],
+                        n[1]
+                    ));
                     SetWindowPos(hwnd, std::ptr::null_mut(), n[0], n[1], n[2], n[3], f);
                 }
             }
