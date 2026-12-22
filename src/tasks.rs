@@ -84,6 +84,25 @@ impl App {
         }
     }
 
+    /// 이름을 바꿀 항목이 목록에 보이지 않으면(필터에 가려진 새 폴더 등) 이름 바꾸기를 끝낸다.
+    /// 남겨 두면 입력 칸은 없는데 방향키와 자동 새로 고침이 막힌다. 폴더를 읽는 중에는 아직 모르므로 기다린다
+    pub(crate) fn drop_hidden_rename(&mut self) {
+        let Some(r) = &self.rename else { return };
+        let Some(pp) = self.panes.get(&self.active) else { return };
+        let t = &pp.tabs[pp.cur.min(pp.tabs.len() - 1)];
+        if t.pending.is_some() || t.shown.iter().any(|&i| t.entries[i].path == r.path) {
+            return;
+        }
+        if t.entries.iter().any(|e| e.path == r.path) {
+            let name = r.path.file_name().unwrap_or_default().to_string_lossy();
+            self.notice = Some(Notice {
+                text: format!("'{name}'은(는) 필터에 가려 보이지 않습니다. 필터를 지우면 나타납니다"),
+                bad: true,
+                retry: None,
+            });
+        }
+        self.rename = None;
+    }
     /// 이름 바꾸기가 됐으면 앞서 뜬 이름 바꾸기 실패 안내를 지운다
     pub(crate) fn rename_ok(&mut self) {
         if self

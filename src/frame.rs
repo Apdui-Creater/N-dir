@@ -47,6 +47,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive();
+        self.drop_hidden_rename();
         self.icons.budget = 8;
         self.ops_done(&ctx);
         self.background();
