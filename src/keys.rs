@@ -221,6 +221,14 @@ impl App {
                 if i.consume_key(Modifiers::NONE, Key::Enter) {
                     acts.push(Act::OpenSel);
                 }
+                // 목록에서 글자를 치면 그 글자로 시작하는 파일로 간다. 한/영 상태에 따라 글자(Text)나 입력기(Ime)로 온다
+                if !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && self.alt_menu.is_none() {
+                    for e in &i.events {
+                        if let egui::Event::Text(s) | egui::Event::Ime(egui::ImeEvent::Commit(s)) = e {
+                            acts.push(Act::Tool(ToolAct::Type(s.clone())));
+                        }
+                    }
+                }
                 // 복사·잘라내기·붙여넣기는 운영체제가 따로 이벤트로 알려 준다
                 let mut ev = vec![];
                 i.events.retain(|e| match e {

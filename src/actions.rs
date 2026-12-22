@@ -1145,6 +1145,7 @@ impl App {
                 ctx.set_zoom_factor(self.zoom);
             }
             // 찾기 창 열기. FindOpen = 디스크 전체에서, FindIn(폴더) = 그 폴더 아래에서만
+            Act::Tool(t) => self.tool_act(ctx, t),
             Act::FindOpen | Act::FindIn(_) => {
                 let (root, here) = match a {
                     Act::FindIn(p) => (p, true),

@@ -58,7 +58,7 @@ fn stopped() -> std::io::Error {
 /// 파일 하나 복사. 받는 자리를 '없을 때만 만들기'로 잡고, 그 열린 파일에 끝까지 직접 쓴다
 /// (이름 확인과 쓰기 사이에 다른 프로그램이 같은 이름을 만들어도 덮어쓰지 않고 실패). 조금씩 쓰면서 취소 신호를 확인하고,
 /// 취소·오류면 쓰다 만 파일을 지운다. 속성(수정 시각·읽기 전용·숨김)은 다 쓴 뒤에 맞춘다.
-fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
+pub fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
     use std::io::{Read, Write};
     let md = std::fs::metadata(src)?;
     let mut i = std::fs::File::open(src)?;

@@ -1180,14 +1180,14 @@ const KEYS: [(char, char); 33] = [
 ];
 
 /// 초성 낱자(ㄱ~ㅎ)인가
-fn is_cho(c: char) -> bool {
+pub(crate) fn is_cho(c: char) -> bool {
     ('ㄱ'..='ㅎ').contains(&c)
 }
 fn is_hangul(c: char) -> bool {
     ('가'..='힣').contains(&c) || ('ㄱ'..='ㅣ').contains(&c)
 }
 /// 한글 글자의 초성 (한글 글자가 아니면 None)
-fn cho_of(c: char) -> Option<char> {
+pub(crate) fn cho_of(c: char) -> Option<char> {
     ('가'..='힣').contains(&c).then(|| CHO[(c as u32 - 0xAC00) as usize / 588])
 }
 fn pair(a: char, b: char) -> Option<char> {

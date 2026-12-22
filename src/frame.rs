@@ -170,6 +170,9 @@ impl eframe::App for App {
                         if mi(ui, "선택 반전", "Ctrl+Shift+A") {
                             acts.push(Act::InvertSel);
                         }
+                        if mi(ui, "조건으로 선택…", "") {
+                            acts.push(Act::Tool(ToolAct::PickOpen));
+                        }
                         ui.separator();
                         if mi(ui, "잘라내기", "Ctrl+X") {
                             acts.push(Act::Copy(true));
@@ -434,6 +437,16 @@ impl eframe::App for App {
                 self.menu_slot(ui, &mr, 'Q', &mut bar);
                 let mr = ui
                     .menu_button("추가 기능(X)", |ui| {
+                        if mi(ui, "폴더 비교…", "") {
+                            acts.push(Act::Tool(ToolAct::CmpOpen));
+                        }
+                        if mi(ui, "중복 파일 찾기…", "") {
+                            acts.push(Act::Tool(ToolAct::DupsOpen));
+                        }
+                        if mi(ui, "저장 공간 분석…", "") {
+                            acts.push(Act::Tool(ToolAct::UsageOpen));
+                        }
+                        ui.separator();
                         if mi(ui, &chk(self.ontop, "N-dir 를 항상 위에"), "") {
                             acts.push(Act::OnTop);
                         }
@@ -1033,6 +1046,7 @@ impl eframe::App for App {
             self.take_in(&ctx, g, &drop_to);
         }
         self.windows_ui(&ctx, &mut acts);
+        self.tools_ui(&ctx, &mut acts);
         for a in acts {
             let a = match a {
                 Act::CloseTab(p, usize::MAX) => Act::CloseTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),
@@ -1134,6 +1148,10 @@ impl eframe::App for App {
                             f.here = false;
                         }
                     }
+                    // type <글자>: 목록에서 글자를 친 것처럼
+                    "type" => self.inject.push(egui::Event::Text(arg.to_string())),
+                    // tool <이름> [값]: 도구 창 시험
+                    "tool" => self.tool_test(&ctx, arg),
                     "reveal" => self.apply(&ctx, Act::Reveal(home().join(arg))),
                     "preview" => self.apply(&ctx, Act::TogglePreview),
                     "zip" => self.apply(&ctx, Act::Zip),

@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
 mod dialogs;
+mod diff;
+mod dups;
 mod extra;
 mod frame;
 mod fsx;
@@ -10,10 +12,14 @@ mod layout;
 mod ops;
 mod pane;
 mod panels;
+mod pick;
 mod setup;
 mod state;
 mod tasks;
+mod tools;
 mod update;
+mod usage;
+mod walk;
 mod widgets;
 #[cfg(windows)]
 mod win;
@@ -31,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use tools::ToolAct;
 use widgets::*;
 
 /// 쓰는 오픈소스 전체의 라이선스 종류와 고지 원문 (정보 → 오픈소스 라이선스 에서 열어 볼 수 있음). cargo metadata 로 만든 파일
@@ -63,7 +70,7 @@ struct Tab {
     pending: Option<(PathBuf, bool)>, // 읽는 중인 폴더, 방문 기록에 남길지
     loaded: bool,
     cursor: Option<usize>, // 키보드로 움직이는 현재 줄
-    to_top: bool, // 다른 폴더로 옮겼으니 다음에 그릴 때 스크롤을 맨 위·맨 왼쪽으로
+    to_top: bool,          // 다른 폴더로 옮겼으니 다음에 그릴 때 스크롤을 맨 위·맨 왼쪽으로
     want: Option<usize>,   // 화면에 보이게 스크롤할 줄
     scroll_off: f32,
     scroll_x: f32, // 좌우 스크롤 위치 (열이 창보다 넓을 때)
@@ -288,6 +295,7 @@ struct ScanMsg {
 }
 
 enum Act {
+    Tool(tools::ToolAct),
     ShellMenu(bool),
     FilterToggle,
     Run(u8),
@@ -489,6 +497,7 @@ struct App {
     tree_tx: Sender<(PathBuf, Vec<(String, PathBuf)>)>,
     tree_rx: Receiver<(PathBuf, Vec<(String, PathBuf)>)>,
     find: Option<Find>,
+    tools: tools::Tools,              // 조건 선택·저장 공간·중복 파일·폴더 비교 창
     index: Option<Arc<index::Index>>, // 파일 색인 (만들어지기 전에는 None)
     index_tx: Sender<Arc<index::Index>>,
     index_rx: Receiver<Arc<index::Index>>,
@@ -888,6 +897,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Shift+Enter", "새 탭으로 열기"),
     ("↑ ↓ Home End PgUp PgDn", "줄 이동 (Shift 와 함께 범위 선택)"),
     ("Ctrl+A", "모두 선택"),
+    ("글자 치기", "그 글자로 시작하는 파일로 이동 (한글은 초성도 됨)"),
     ("Ctrl+C / X / V", "복사 / 잘라내기 / 붙여넣기"),
     ("Del", "삭제 (휴지통)"),
     ("F2", "이름 바꾸기"),

@@ -5,6 +5,7 @@ impl App {
     /// 폴더 읽기를 다른 스레드에 맡김. 결과는 세대 번호가 맞을 때만 반영됨
     pub(crate) fn nav(&mut self, ctx: &egui::Context, pid: PaneId, path: PathBuf, record: bool) {
         let path = fsx::clean(&path);
+        self.tools.typed.clear();
         let Some(p) = self.panes.get_mut(&pid) else { return };
         p.err = None;
         let t = p.tab();

@@ -46,6 +46,7 @@ impl App {
             tree_tx,
             tree_rx,
             find: None,
+            tools: Default::default(),
             index: None,
             index_tx,
             index_rx,

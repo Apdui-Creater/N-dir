@@ -23,7 +23,14 @@ pub fn type_name(ext: &str) -> Option<String> {
         let mut info: SHFILEINFOW = zeroed();
         let w = wide(std::ffi::OsStr::new(&format!("x.{ext}")));
         let flags = SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES;
-        if SHGetFileInfoW(w.as_ptr(), FILE_ATTRIBUTE_NORMAL, &mut info, size_of::<SHFILEINFOW>() as u32, flags) == 0 {
+        if SHGetFileInfoW(
+            w.as_ptr(),
+            FILE_ATTRIBUTE_NORMAL,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        ) == 0
+        {
             return None;
         }
         let n = info.szTypeName.iter().position(|&x| x == 0).unwrap_or(info.szTypeName.len());
@@ -422,6 +429,9 @@ pub fn shift_down() -> bool {
 /// 탐색기와 같은 방식으로 삭제. to_trash 면 휴지통으로, 아니면 완전 삭제. 확인 창과 진행 표시는 Windows 가 띄움.
 /// 돌려주는 값: 끝까지 했으면 true (사용자가 "아니요"를 누르거나 실패하면 false)
 pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
+    delete_with(paths, if to_trash { 0x40 } else { 0 }) // FOF_ALLOWUNDO = 휴지통
+}
+fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
     use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];
@@ -434,7 +444,7 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
         op.hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from.as_ptr();
-        op.fFlags = if to_trash { 0x40 } else { 0 }; // FOF_ALLOWUNDO = 휴지통
+        op.fFlags = flags;
         SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
     }
 }
@@ -1439,6 +1449,29 @@ pub fn is_remote(p: &Path) -> bool {
     }
 }
 
+fn drive_root(p: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    match p.components().next() {
+        Some(Component::Prefix(pre)) => match pre.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(PathBuf::from(format!("{}:\\", d as char))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// 이 PC에 붙어 있는 디스크인가 (USB 메모리·네트워크·CD 가 아님). 휴지통이 있는 드라이브만 참
+pub fn is_fixed(p: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    drive_root(p).is_some_and(|r| unsafe { GetDriveTypeW(wide(r.as_os_str()).as_ptr()) == 3 }) // 3 = 고정 디스크
+}
+pub fn on_google_drive(p: &Path) -> bool {
+    drive_root(p).is_some_and(|r| volume_label(&r).to_lowercase().contains("google drive"))
+}
+/// 휴지통으로 보냄. 휴지통에 넣을 수 없어 완전히 지워질 파일이면 Windows 가 먼저 묻는다(FOF_WANTNUKEWARNING)
+pub fn trash_only(paths: &[PathBuf]) -> bool {
+    delete_with(paths, 0x40 | 0x4000)
+}
+
 /// (여유, 전체) 바이트
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -1640,7 +1673,11 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                 let mut mi: MONITORINFO = std::mem::zeroed();
                 mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                 // 화면 밖에 있으면 가까운 화면(왼쪽 끝 모니터가 되기 쉬움) 대신 주 모니터로
-                let near = if on { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY };
+                let near = if on {
+                    MONITOR_DEFAULTTONEAREST
+                } else {
+                    MONITOR_DEFAULTTOPRIMARY
+                };
                 if GetMonitorInfoW(MonitorFromRect(&r, near), &mut mi) == 0 {
                     continue;
                 }
@@ -1662,7 +1699,13 @@ pub fn guard_window(cc: &eframe::CreationContext<'_>) {
                 }
                 let m = (known && !MonitorFromRect(&m, MONITOR_DEFAULTTONULL).is_null())
                     .then_some([m.left, m.top, m.right, m.bottom]);
-                let Some(n) = rescue_rect([r.left, r.top, r.right, r.bottom], m, [a.left, a.top, a.right, a.bottom], on, k) else {
+                let Some(n) = rescue_rect(
+                    [r.left, r.top, r.right, r.bottom],
+                    m,
+                    [a.left, a.top, a.right, a.bottom],
+                    on,
+                    k,
+                ) else {
                     bad = 0;
                     continue;
                 };
@@ -1701,13 +1744,28 @@ mod window_tests {
         assert_eq!(rescue_rect([10, 10, 446, 349], None, area, true, 1.0), None);
         assert_eq!(rescue_rect([10, 10, 446, 349], None, area, true, 2.0), None);
         // 최소화된 크기로 남은 창은 처음 여는 크기로, 화면이 작으면 화면에 맞춰
-        assert_eq!(rescue_rect([-32000, -32000, -31840, -31972], None, area, false, 1.0), Some([360, 125, 1200, 790]));
-        assert_eq!(rescue_rect([0, 0, 160, 28], None, [0, 0, 1024, 728], true, 1.0), Some([0, 0, 1024, 728]));
+        assert_eq!(
+            rescue_rect([-32000, -32000, -31840, -31972], None, area, false, 1.0),
+            Some([360, 125, 1200, 790])
+        );
+        assert_eq!(
+            rescue_rect([0, 0, 160, 28], None, [0, 0, 1024, 728], true, 1.0),
+            Some([0, 0, 1024, 728])
+        );
         // 최소화가 풀리는 도중이면 쓰던 자리와 크기로. 기억한 크기도 작으면 처음 여는 크기로
         let away = [-32000, -32000, -31840, -31972];
-        assert_eq!(rescue_rect(away, Some([50, 60, 950, 760]), area, false, 1.0), Some([50, 60, 900, 700]));
-        assert_eq!(rescue_rect(away, Some([50, 60, 210, 88]), area, false, 1.0), Some([360, 125, 1200, 790]));
+        assert_eq!(
+            rescue_rect(away, Some([50, 60, 950, 760]), area, false, 1.0),
+            Some([50, 60, 900, 700])
+        );
+        assert_eq!(
+            rescue_rect(away, Some([50, 60, 210, 88]), area, false, 1.0),
+            Some([360, 125, 1200, 790])
+        );
         // 화면 밖으로 나간 창은 크기를 지키고 가운데로
-        assert_eq!(rescue_rect([3000, 100, 3800, 700], None, area, false, 1.0), Some([560, 220, 800, 600]));
+        assert_eq!(
+            rescue_rect([3000, 100, 3800, 700], None, area, false, 1.0),
+            Some([560, 220, 800, 600])
+        );
     }
 }
