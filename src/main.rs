@@ -498,6 +498,7 @@ struct App {
     watcher: Option<notify::RecommendedWatcher>, // 열려 있는 폴더의 변경 감시 (자동 새로 고침)
     watch_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
     watched: std::collections::HashSet<PathBuf>,
+    polled: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>, // 감시기 대신 가끔 읽어 보는 폴더 (USB 메모리)
     drive_rx: Option<std::sync::mpsc::Receiver<drives::Change>>, // 드라이브가 생기거나 빠졌다는 알림
     dirty: HashMap<PathBuf, (f64, f64)>, // 바뀐 폴더 → (처음 알림 시각, 마지막 알림 시각)
     alt_menu: Option<char>,              // Alt+글자로 열 메뉴
@@ -1018,6 +1019,8 @@ pub(crate) fn fonts(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::light());
 }
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    win::no_disk_popups();
     if setup::is_installer() {
         setup::install();
         return Ok(());

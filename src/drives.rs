@@ -36,6 +36,56 @@ fn diff(old: &Now, new: &Now) -> Option<Change> {
     })
 }
 
+/// 뺐다 꽂을 수 있는 드라이브의 폴더인가. 이런 폴더를 감시기로 지켜보면 폴더를 계속 열어 두게 되어
+/// Windows 의 '안전하게 제거'가 사용 중이라며 거절된다. 그래서 poll_dirs 로 살핀다
+#[cfg(windows)]
+pub(crate) fn polled(p: &Path) -> bool {
+    win::is_removable(p)
+}
+#[cfg(not(windows))]
+pub(crate) fn polled(_p: &Path) -> bool {
+    // 시험용
+    std::env::var_os("NDIR_SCRIPT").is_some() && std::env::var_os("NDIR_POLL").is_some()
+}
+/// 폴더 안의 이름·크기·수정 시각을 뭉친 값. 읽을 수 없으면 None
+/// (폴더 자신의 수정 시각은 USB 에 흔한 FAT·exFAT 에서 바뀌지 않으므로 쓰지 않는다)
+fn mark(dir: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        e.file_name().hash(&mut h);
+        if let Ok(m) = e.metadata() {
+            (m.len(), m.modified().ok()).hash(&mut h);
+        }
+    }
+    Some(h.finish())
+}
+/// dirs 의 폴더를 2초마다(읽는 데 오래 걸리면 그 10배 간격으로) 살펴, 달라지면 바뀐 폴더로 알린다
+pub(crate) fn poll_dirs(
+    dirs: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
+    tx: std::sync::mpsc::Sender<PathBuf>,
+    wake: impl Fn() + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let mut old: HashMap<PathBuf, u64> = HashMap::new();
+        loop {
+            let t = std::time::Instant::now();
+            let v = dirs.lock().map(|d| d.clone()).unwrap_or_default();
+            old.retain(|p, _| v.contains(p));
+            for p in v {
+                let Some(m) = mark(&p) else { continue };
+                if old.insert(p.clone(), m).is_some_and(|o| o != m) {
+                    if tx.send(p).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+            }
+            std::thread::sleep((t.elapsed() * 10).max(std::time::Duration::from_secs(2)));
+        }
+    });
+}
+
 impl App {
     /// 1초마다 드라이브 목록을 다른 스레드에서 살피고, 달라졌으면 내 PC·폴더 트리·그 드라이브를 연 탭을 고친다
     pub(crate) fn drives_changed(&mut self, ctx: &egui::Context) {
@@ -80,8 +130,12 @@ impl App {
             for (i, t) in pp.tabs.iter_mut().enumerate() {
                 if on(&c.gone, &t.path) {
                     // 자리는 그대로 두고 목록만 비운다: 절전에서 깨어나거나 다시 꽂으면 보던 폴더가 그대로 나오게
-                    t.seq += 1;
-                    t.pending = None;
+                    // 다른 드라이브의 폴더를 여는 중이었으면 그대로 열리게 둔다
+                    let leaving = t.pending.as_ref().is_some_and(|x| !on(&c.gone, &x.0));
+                    if !leaving {
+                        t.seq += 1;
+                        t.pending = None;
+                    }
                     t.entries.clear();
                     t.shown.clear();
                     t.sel.clear();
@@ -90,7 +144,7 @@ impl App {
                     t.unread = 0;
                     t.real = false;
                     t.loaded = i == cur;
-                    if i == cur {
+                    if i == cur && !leaving {
                         let why = "드라이브 연결 끊김, 다시 꽂으면 표시";
                         pp.err = Some((t.path.clone(), why.into()));
                     }
@@ -134,6 +188,20 @@ mod tests {
         assert_eq!(diff(&m(&[("D:", 7)]), &m(&[("D:", 8)])), c(&["D:"], &["D:"]));
         assert_eq!(diff(&base, &m(&[("C:", 1), ("E:", 0)])), c(&[], &[]));
         assert_eq!(diff(&m(&[("E:", 0)]), &m(&[("E:", 5)])), c(&[], &["E:"]));
+    }
+    #[test]
+    fn folder_mark_changes() {
+        let d = walk::temp("mark");
+        std::fs::write(d.join("a"), "1").unwrap();
+        let m = mark(&d);
+        assert!(m.is_some() && m == mark(&d));
+        std::fs::write(d.join("a"), "22").unwrap();
+        let n = mark(&d);
+        assert_ne!(m, n);
+        std::fs::rename(d.join("a"), d.join("b")).unwrap();
+        assert_ne!(n, mark(&d));
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(mark(&d), None);
     }
     #[cfg(windows)]
     #[test]

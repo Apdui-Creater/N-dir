@@ -1482,6 +1482,18 @@ fn drive_root(p: &Path) -> Option<PathBuf> {
         _ => None,
     }
 }
+/// USB 메모리·메모리 카드처럼 뺐다 꽂을 수 있는 드라이브 (외장 하드는 고정 디스크로 나오기도 한다)
+pub fn is_removable(p: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    drive_root(p).is_some_and(|r| unsafe { GetDriveTypeW(wide(r.as_os_str()).as_ptr()) == 2 })
+}
+/// 빈 카드 리더기 등에 물었을 때 Windows 가 "디스크가 없습니다" 창을 띄우지 않고 오류만 돌려주게 한다. 켤 때 한 번 부른다
+pub fn no_disk_popups() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode};
+    unsafe {
+        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+    }
+}
 /// 이 PC에 붙어 있는 디스크인가 (USB 메모리·네트워크·CD 가 아님). 휴지통이 있는 드라이브만 참
 pub fn is_fixed(p: &Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;

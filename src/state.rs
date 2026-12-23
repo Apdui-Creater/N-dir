@@ -30,6 +30,7 @@ impl App {
             watcher: None,
             watch_rx: None,
             watched: Default::default(),
+            polled: Default::default(),
             drive_rx: None,
             dirty: HashMap::new(),
             alt_menu: None,

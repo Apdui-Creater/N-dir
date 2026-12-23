@@ -271,6 +271,10 @@ impl App {
         if self.watcher.is_none() && self.watch_rx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel::<PathBuf>();
             let c2 = ctx.clone();
+            let c3 = ctx.clone();
+            drives::poll_dirs(self.polled.clone(), tx.clone(), move || {
+                c3.request_repaint_after(std::time::Duration::from_millis(420))
+            });
             self.watch_rx = Some(rx); // 감시기를 못 만들어도 다시 시도하지 않도록 먼저 채워 둠
             self.watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(ev) = res {
@@ -295,12 +299,20 @@ impl App {
             .map(|t| t.path.clone())
             .collect();
         for d in self.watched.difference(&want).cloned().collect::<Vec<_>>() {
-            let _ = w.unwatch(&d);
+            if !self.polled.lock().is_ok_and(|mut v| v.remove(&d)) {
+                let _ = w.unwatch(&d);
+            }
             self.watched.remove(&d);
             self.dirty.remove(&d);
         }
         for d in want.difference(&self.watched).cloned().collect::<Vec<_>>() {
-            let _ = w.watch(&d, notify::RecursiveMode::NonRecursive);
+            if drives::polled(&d) {
+                if let Ok(mut v) = self.polled.lock() {
+                    v.insert(d.clone());
+                }
+            } else {
+                let _ = w.watch(&d, notify::RecursiveMode::NonRecursive);
+            }
             self.watched.insert(d);
         } // 감시할 수 없는 곳(일부 네트워크 폴더)은 그냥 넘어감
         let now = ctx.input(|i| i.time);
