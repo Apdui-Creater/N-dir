@@ -195,6 +195,19 @@ pub struct Rename {
 }
 /// 파일마다 다른 아이콘의 보관 이름 앞에 붙임 (종류별 아이콘과 가르기 위해)
 const OWN: &str = "own|";
+/// 읽는 중인 아이콘 하나
+struct Reading {
+    key: String,
+    lane: (String, bool),
+    since: std::time::Instant,
+}
+/// 아이콘을 읽을 때 서는 줄: 드라이브(또는 네트워크 공유 폴더)와 바로 가기인지.
+/// 바로 가기는 내 디스크에 있어도 끊긴 네트워크를 가리키면 답이 늦으므로 실행 파일 같은 것과 줄을 나눈다
+fn lane(e: &Entry) -> (String, bool) {
+    let n = if cfg!(windows) { 1 } else { 2 }; // Windows 는 첫 칸이 C: 나 \\서버\공유. 그 밖에는 / 다음 칸까지
+    let root: PathBuf = e.path.components().take(n).collect();
+    (root.to_string_lossy().to_lowercase(), matches!(e.ext.as_str(), "lnk" | "url"))
+}
 /// 그림 하나: 가로, 세로, RGBA
 type Rgba = (usize, usize, Vec<u8>);
 #[cfg(windows)]
@@ -210,7 +223,7 @@ pub struct Icons {
     busy: usize,
     /// 파일마다 다른 아이콘을 읽는 함수. 파일을 직접 열어 느릴 수 있어 다른 스레드에서 부른다. None 이면 종류별 아이콘만 쓴다
     read: Option<fn(&Path, bool) -> Option<Rgba>>,
-    reading: Vec<(String, std::time::Instant)>, // 읽는 중인 것과 시작한 때
+    reading: Vec<Reading>,
     own: Option<(Sender<(String, Option<Rgba>)>, Receiver<(String, Option<Rgba>)>)>,
     chan: Option<(
         Sender<(PathBuf, Option<(usize, usize, Vec<u8>)>)>,
@@ -297,7 +310,7 @@ impl Icons {
     fn pick_own(&mut self, ctx: &egui::Context, e: &Entry, large: bool) -> Option<egui::TextureId> {
         let read = self.read?;
         while let Some((key, r)) = self.own.as_ref().and_then(|c| c.1.try_recv().ok()) {
-            self.reading.retain(|r| r.0 != key);
+            self.reading.retain(|r| r.key != key);
             let t = r.map(|(w, h, px)| {
                 let im = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
                 ctx.load_texture(&key, im, egui::TextureOptions::LINEAR)
@@ -315,18 +328,28 @@ impl Icons {
             return t.as_ref().map(|t| t.id());
         }
         // 쓰는 중인 USB 는 건드리지 않는다. 작업이 끝나면 화면을 다시 그리므로 그때 읽는다
-        if self.reading.iter().any(|r| r.0 == key) || (drives::busy() && drives::polled(&e.path)) {
+        if self.reading.iter().any(|r| r.key == key) || (drives::busy() && drives::polled(&e.path)) {
             return None; // 읽던 것이 끝나면 그 스레드가 화면을 다시 그리게 한다
         }
-        // 한 번에 3개씩. 끊긴 네트워크 드라이브에서 5초 넘게 답이 없는 것은 빼고 세어, 다른 파일의 아이콘까지 막지 않게 한다
-        let live = self.reading.iter().filter(|r| r.1.elapsed().as_secs() < 5).count();
-        if live >= 3 || self.reading.len() >= 12 {
+        // 줄마다 한 번에 3개씩. 5초 넘게 답이 없는 것은 빼고 세되, 스레드가 끝없이 늘지 않게 한 줄에 12개까지만 둔다.
+        // 줄이 드라이브마다 따로라서 끊긴 네트워크 드라이브의 줄이 꽉 차도 다른 드라이브의 아이콘은 나온다
+        let lane = lane(e);
+        let (mut live, mut all) = (0, 0);
+        for r in self.reading.iter().filter(|r| r.lane == lane) {
+            all += 1;
+            live += usize::from(r.since.elapsed().as_secs() < 5);
+        }
+        if live >= 3 || all >= 12 {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
             return None;
         }
         self.trim();
         self.map.insert(key.clone(), None);
-        self.reading.push((key.clone(), std::time::Instant::now()));
+        self.reading.push(Reading {
+            key: key.clone(),
+            lane,
+            since: std::time::Instant::now(),
+        });
         let (tx, p, c2) = (self.own.get_or_insert_with(channel).0.clone(), e.path.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = tx.send((key, read(&p, large)));
@@ -1179,8 +1202,10 @@ mod tests {
     /// 끊긴 네트워크 드라이브에서 답이 없는 아이콘이 다른 파일의 아이콘을 막지 않는다
     #[test]
     fn stuck_icons_do_not_block_others() {
+        const STUCK: &str = if cfg!(windows) { "Z:/a" } else { "/stuck" };
+        const OK: &str = if cfg!(windows) { "C:/a" } else { "/ok" };
         fn read(p: &Path, _: bool) -> Option<Rgba> {
-            if p.starts_with("/stuck") {
+            if p.starts_with(STUCK) || p.extension().is_some_and(|x| x == "lnk") {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
             Some((1, 1, vec![1, 2, 3, 255]))
@@ -1190,20 +1215,38 @@ mod tests {
             read: Some(read),
             ..Icons::default()
         };
-        for i in 0..3 {
-            assert!(ic.pick(&ctx, &exe(Path::new(&format!("/stuck/{i}.exe"))), false).is_none());
+        let stuck = |i: usize| exe(Path::new(&format!("{STUCK}/{i}.exe")));
+        let ok = |n: &str| exe(Path::new(&format!("{OK}/{n}.exe")));
+        // 5초가 지날 때마다 3개씩 더 읽으러 가다가 12개에서 멈춘다
+        for round in 1..=5 {
+            for i in 0..20 {
+                assert!(ic.pick(&ctx, &stuck(i), false).is_none());
+            }
+            assert_eq!(ic.reading.len(), (round * 3).min(12));
+            assert!(
+                until(&mut ic, &ctx, &ok(&round.to_string())),
+                "{round}번째: 다른 드라이브가 막힘"
+            );
+            for r in &mut ic.reading {
+                r.since -= std::time::Duration::from_secs(6);
+            }
         }
-        let ok = exe(Path::new("/ok/a.exe"));
-        assert!(ic.pick(&ctx, &ok, false).is_none());
-        assert_eq!(ic.reading.len(), 3, "한 번에 3개까지");
-        for r in &mut ic.reading {
-            r.1 -= std::time::Duration::from_secs(6);
-        }
-        assert!(until(&mut ic, &ctx, &ok));
-        // 새로 고침을 거듭해도 답이 없는 파일을 또 읽으러 가지 않는다
+        // 새로 고침을 거듭해도 답이 없는 파일을 또 읽으러 가지 않고, 다른 드라이브는 다시 나온다
         ic.forget_own();
-        assert!(ic.pick(&ctx, &exe(Path::new("/stuck/0.exe")), false).is_none());
-        assert_eq!(ic.reading.len(), 3);
+        assert!(ic.pick(&ctx, &stuck(0), false).is_none());
+        assert_eq!(ic.reading.len(), 12);
+        assert!(until(&mut ic, &ctx, &ok("1")));
+        // 내 디스크의 바로 가기가 끊긴 곳을 가리켜 줄이 꽉 차도, 같은 디스크의 실행 파일은 나온다
+        for i in 0..12 {
+            let mut l = exe(Path::new(&format!("{OK}/dead{i}.lnk")));
+            l.ext = "lnk".into();
+            assert!(ic.pick(&ctx, &l, false).is_none());
+            for r in &mut ic.reading {
+                r.since -= std::time::Duration::from_secs(6);
+            }
+        }
+        assert_eq!(ic.reading.len(), 24);
+        assert!(until(&mut ic, &ctx, &ok("새 파일")));
     }
 
     /// 실제 Windows 에서 다른 스레드로 읽은 아이콘이 나오는지
