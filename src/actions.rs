@@ -1560,6 +1560,7 @@ impl App {
                 }
             }
             Act::Reload(p) => {
+                self.icons.forget_own();
                 if let Some(pp) = self.panes.get_mut(&p) {
                     let path = pp.tab().path.clone();
                     self.nav(ctx, p, path, false);

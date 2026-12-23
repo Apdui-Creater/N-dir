@@ -1,6 +1,6 @@
 [package]
 name = "ndir"
-version = "3.1.0-beta.12"
+version = "3.1.0-beta.13"
 edition = "2024"
 description = "N-dir 파일 탐색기"
 build = "build.rs"

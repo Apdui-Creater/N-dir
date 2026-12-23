@@ -193,6 +193,8 @@ pub struct Rename {
     focus: bool, // 다음에 그릴 때 초점을 줌 (입력 칸이 뜨면 거짓이 됨)
     tab: u64,    // 이름을 바꾸기 시작한 탭. 다른 탭으로 옮기면 고친 이름을 저장하고 끝낸다
 }
+/// 파일마다 다른 아이콘의 보관 이름 앞에 붙임 (종류별 아이콘과 가르기 위해)
+const OWN: &str = "own|";
 /// 그림 하나: 가로, 세로, RGBA
 type Rgba = (usize, usize, Vec<u8>);
 #[cfg(windows)]
@@ -208,7 +210,7 @@ pub struct Icons {
     busy: usize,
     /// 파일마다 다른 아이콘을 읽는 함수. 파일을 직접 열어 느릴 수 있어 다른 스레드에서 부른다. None 이면 종류별 아이콘만 쓴다
     read: Option<fn(&Path, bool) -> Option<Rgba>>,
-    reading: usize,
+    reading: Vec<(String, std::time::Instant)>, // 읽는 중인 것과 시작한 때
     own: Option<(Sender<(String, Option<Rgba>)>, Receiver<(String, Option<Rgba>)>)>,
     chan: Option<(
         Sender<(PathBuf, Option<(usize, usize, Vec<u8>)>)>,
@@ -295,7 +297,7 @@ impl Icons {
     fn pick_own(&mut self, ctx: &egui::Context, e: &Entry, large: bool) -> Option<egui::TextureId> {
         let read = self.read?;
         while let Some((key, r)) = self.own.as_ref().and_then(|c| c.1.try_recv().ok()) {
-            self.reading = self.reading.saturating_sub(1);
+            self.reading.retain(|r| r.0 != key);
             let t = r.map(|(w, h, px)| {
                 let im = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
                 ctx.load_texture(&key, im, egui::TextureOptions::LINEAR)
@@ -303,7 +305,7 @@ impl Icons {
             self.map.insert(key, t);
         }
         let key = format!(
-            "{}|{:?}|{}|{}",
+            "{OWN}{}|{:?}|{}|{}",
             if large { "L" } else { "" },
             e.mtime,
             e.size,
@@ -313,18 +315,28 @@ impl Icons {
             return t.as_ref().map(|t| t.id());
         }
         // 쓰는 중인 USB 는 건드리지 않는다. 작업이 끝나면 화면을 다시 그리므로 그때 읽는다
-        if self.reading >= 3 || (drives::busy() && drives::polled(&e.path)) {
+        if self.reading.iter().any(|r| r.0 == key) || (drives::busy() && drives::polled(&e.path)) {
             return None; // 읽던 것이 끝나면 그 스레드가 화면을 다시 그리게 한다
+        }
+        // 한 번에 3개씩. 끊긴 네트워크 드라이브에서 5초 넘게 답이 없는 것은 빼고 세어, 다른 파일의 아이콘까지 막지 않게 한다
+        let live = self.reading.iter().filter(|r| r.1.elapsed().as_secs() < 5).count();
+        if live >= 3 || self.reading.len() >= 12 {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            return None;
         }
         self.trim();
         self.map.insert(key.clone(), None);
-        self.reading += 1;
+        self.reading.push((key.clone(), std::time::Instant::now()));
         let (tx, p, c2) = (self.own.get_or_insert_with(channel).0.clone(), e.path.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = tx.send((key, read(&p, large)));
             c2.request_repaint();
         });
         None
+    }
+    /// 새로 고침: 크기와 수정 시각이 똑같은 파일로 바뀌었어도 다시 읽게 한다
+    fn forget_own(&mut self) {
+        self.map.retain(|k, _| !k.starts_with(OWN));
     }
     fn trim(&mut self) {
         if self.map.len() > 4000 {
@@ -1151,11 +1163,47 @@ mod tests {
         assert!(t.elapsed().as_millis() < 200, "화면 스레드에서 읽음");
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(ic.pick(&ctx, &e, false).is_none(), "없는 파일");
-        assert_eq!(ic.reading, 0);
+        assert!(ic.reading.is_empty());
         std::fs::write(&p, b"MZ").unwrap();
         e.size = 2;
         assert!(until(&mut ic, &ctx, &e), "바뀐 파일을 다시 읽지 않음");
+        // 크기와 시각이 그대로면 보관한 것을 쓰고, 새로 고치면 다시 읽는다
         let _ = std::fs::remove_file(&p);
+        assert!(ic.pick(&ctx, &e, false).is_some());
+        ic.forget_own();
+        assert!(ic.pick(&ctx, &e, false).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(ic.pick(&ctx, &e, false).is_none(), "새로 고쳐도 옛 아이콘이 남음");
+    }
+
+    /// 끊긴 네트워크 드라이브에서 답이 없는 아이콘이 다른 파일의 아이콘을 막지 않는다
+    #[test]
+    fn stuck_icons_do_not_block_others() {
+        fn read(p: &Path, _: bool) -> Option<Rgba> {
+            if p.starts_with("/stuck") {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+            Some((1, 1, vec![1, 2, 3, 255]))
+        }
+        let ctx = egui::Context::default();
+        let mut ic = Icons {
+            read: Some(read),
+            ..Icons::default()
+        };
+        for i in 0..3 {
+            assert!(ic.pick(&ctx, &exe(Path::new(&format!("/stuck/{i}.exe"))), false).is_none());
+        }
+        let ok = exe(Path::new("/ok/a.exe"));
+        assert!(ic.pick(&ctx, &ok, false).is_none());
+        assert_eq!(ic.reading.len(), 3, "한 번에 3개까지");
+        for r in &mut ic.reading {
+            r.1 -= std::time::Duration::from_secs(6);
+        }
+        assert!(until(&mut ic, &ctx, &ok));
+        // 새로 고침을 거듭해도 답이 없는 파일을 또 읽으러 가지 않는다
+        ic.forget_own();
+        assert!(ic.pick(&ctx, &exe(Path::new("/stuck/0.exe")), false).is_none());
+        assert_eq!(ic.reading.len(), 3);
     }
 
     /// 실제 Windows 에서 다른 스레드로 읽은 아이콘이 나오는지
