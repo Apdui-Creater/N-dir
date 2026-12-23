@@ -179,6 +179,8 @@ impl App {
     pub(crate) fn ops_done(&mut self, ctx: &egui::Context) {
         while let Ok(d) = self.op_rx.try_recv() {
             self.running = self.running.saturating_sub(1);
+            drives::set_busy(self.running > 0);
+            ctx.request_repaint(); // 작업 중이라 미뤄 둔 아이콘과 여유 공간을 읽게
             // 잘라낸 목록은 "실제로 옮겨진 것"만 뺀다. 그 사이 사용자가 새로 복사했으면(번호가 다르면) 건드리지 않는다
             if let (Some(seq), Some(c)) = (d.cut, &mut self.clip) {
                 if c.cut && c.seq == seq {

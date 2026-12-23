@@ -193,6 +193,12 @@ pub struct Rename {
     focus: bool, // 다음에 그릴 때 초점을 줌 (입력 칸이 뜨면 거짓이 됨)
     tab: u64,    // 이름을 바꾸기 시작한 탭. 다른 탭으로 옮기면 고친 이름을 저장하고 끝낸다
 }
+/// 그림 하나: 가로, 세로, RGBA
+type Rgba = (usize, usize, Vec<u8>);
+#[cfg(windows)]
+fn own_icon(p: &Path, large: bool) -> Option<Rgba> {
+    win::own_icon(p, large)
+}
 /// 파일 아이콘 보관함. 폴더·확장자별로 한 번만 가져오고, 실행 파일·바로가기처럼 파일마다 다른 것은 경로별로 가져옴
 #[derive(Default)]
 pub struct Icons {
@@ -200,12 +206,23 @@ pub struct Icons {
     budget: usize,
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     busy: usize,
+    /// 파일마다 다른 아이콘을 읽는 함수. 파일을 직접 열어 느릴 수 있어 다른 스레드에서 부른다. None 이면 종류별 아이콘만 쓴다
+    read: Option<fn(&Path, bool) -> Option<Rgba>>,
+    reading: usize,
+    own: Option<(Sender<(String, Option<Rgba>)>, Receiver<(String, Option<Rgba>)>)>,
     chan: Option<(
         Sender<(PathBuf, Option<(usize, usize, Vec<u8>)>)>,
         Receiver<(PathBuf, Option<(usize, usize, Vec<u8>)>)>,
     )>,
 }
 impl Icons {
+    fn new() -> Self {
+        Self {
+            #[cfg(windows)]
+            read: Some(own_icon),
+            ..Self::default()
+        }
+    }
     /// 큰 아이콘 보기용: 그림 파일은 작은 미리보기 그림(다른 스레드에서 만듦), 그 밖에는 큰 아이콘
     fn tile(&mut self, ctx: &egui::Context, e: &Entry) -> Option<egui::TextureId> {
         let (tx, rx) = self.chan.get_or_insert_with(channel);
@@ -251,16 +268,13 @@ impl Icons {
     fn pick(&mut self, ctx: &egui::Context, e: &Entry, large: bool) -> Option<egui::TextureId> {
         let own = matches!(e.ext.as_str(), "exe" | "lnk" | "ico" | "url" | "msi" | "scr" | "cpl")
             || (e.dir && e.path.parent().is_none());
+        if own && let Some(id) = self.pick_own(ctx, e, large) {
+            return Some(id);
+        }
         let key = format!(
             "{}{}",
             if large { "L|" } else { "" },
-            if own {
-                e.path.to_string_lossy().into_owned()
-            } else if e.dir {
-                "<dir>".to_string()
-            } else {
-                format!(".{}", e.ext)
-            }
+            if e.dir { "<dir>".to_string() } else { format!(".{}", e.ext) }
         );
         if let Some(t) = self.map.get(&key) {
             return t.as_ref().map(|t| t.id());
@@ -270,25 +284,63 @@ impl Icons {
             return None;
         } // 한 화면에 몇 개씩만 가져와 멈춤을 막음
         self.budget -= 1;
-        if self.map.len() > 4000 {
-            self.map.clear();
-        }
-        let t = load_icon(ctx, &key, e, own, large);
+        self.trim();
+        let t = load_icon(ctx, &key, e, large);
         let id = t.as_ref().map(|t| t.id());
         self.map.insert(key, t);
         id
     }
+    /// 실행 파일·바로가기처럼 파일마다 다른 아이콘. 아직 읽는 중이거나 읽지 못했으면 None (그동안 종류별 아이콘을 보여 준다).
+    /// 크기나 수정 시각이 바뀌면 다시 읽는다: 복사 중이라 읽지 못한 파일도 다 써지면 제 아이콘이 나온다
+    fn pick_own(&mut self, ctx: &egui::Context, e: &Entry, large: bool) -> Option<egui::TextureId> {
+        let read = self.read?;
+        while let Some((key, r)) = self.own.as_ref().and_then(|c| c.1.try_recv().ok()) {
+            self.reading = self.reading.saturating_sub(1);
+            let t = r.map(|(w, h, px)| {
+                let im = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
+                ctx.load_texture(&key, im, egui::TextureOptions::LINEAR)
+            });
+            self.map.insert(key, t);
+        }
+        let key = format!(
+            "{}|{:?}|{}|{}",
+            if large { "L" } else { "" },
+            e.mtime,
+            e.size,
+            e.path.display()
+        );
+        if let Some(t) = self.map.get(&key) {
+            return t.as_ref().map(|t| t.id());
+        }
+        // 쓰는 중인 USB 는 건드리지 않는다. 작업이 끝나면 화면을 다시 그리므로 그때 읽는다
+        if self.reading >= 3 || (drives::busy() && drives::polled(&e.path)) {
+            return None; // 읽던 것이 끝나면 그 스레드가 화면을 다시 그리게 한다
+        }
+        self.trim();
+        self.map.insert(key.clone(), None);
+        self.reading += 1;
+        let (tx, p, c2) = (self.own.get_or_insert_with(channel).0.clone(), e.path.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send((key, read(&p, large)));
+            c2.request_repaint();
+        });
+        None
+    }
+    fn trim(&mut self) {
+        if self.map.len() > 4000 {
+            self.map.clear();
+        }
+    }
 }
+/// 폴더·확장자별 아이콘. 파일을 열어 보지 않는다
 #[cfg(windows)]
-fn load_icon(ctx: &egui::Context, key: &str, e: &Entry, own: bool, large: bool) -> Option<egui::TextureHandle> {
-    let target = if own {
-        e.path.clone()
-    } else if e.dir {
+fn load_icon(ctx: &egui::Context, key: &str, e: &Entry, large: bool) -> Option<egui::TextureHandle> {
+    let target = if e.dir {
         PathBuf::from("folder")
     } else {
         PathBuf::from(format!("x.{}", e.ext))
     };
-    let (w, h, px) = win::icon_rgba(&target, !own, e.dir, large)?;
+    let (w, h, px) = win::icon_rgba(&target, true, e.dir, large)?;
     Some(ctx.load_texture(
         key,
         egui::ColorImage::from_rgba_unmultiplied([w, h], &px),
@@ -296,7 +348,7 @@ fn load_icon(ctx: &egui::Context, key: &str, e: &Entry, own: bool, large: bool) 
     ))
 }
 #[cfg(not(windows))]
-fn load_icon(_ctx: &egui::Context, _key: &str, _e: &Entry, _own: bool, _large: bool) -> Option<egui::TextureHandle> {
+fn load_icon(_ctx: &egui::Context, _key: &str, _e: &Entry, _large: bool) -> Option<egui::TextureHandle> {
     None
 }
 
@@ -492,16 +544,16 @@ struct App {
     rx: Receiver<ScanMsg>,
     drag: Option<Vec<usize>>,                    // 끌고 있는 구분선 묶음
     pane_drag: Option<PaneId>,                   // 손잡이로 끌고 있는 창
-    held: Vec<egui::Event>, // 이름을 바꾸는 중에 다음 화면으로 미룬 키 입력 (keys::split_rename_keys)
-    steps_in: Vec<i32>, // 이름을 바꾸는 중에 가로챈 위(-1)·아래(1) 키
+    held: Vec<egui::Event>,                      // 이름을 바꾸는 중에 다음 화면으로 미룬 키 입력 (keys::split_rename_keys)
+    steps_in: Vec<i32>,                          // 이름을 바꾸는 중에 가로챈 위(-1)·아래(1) 키
     tabs_in: Vec<(bool, bool)>,                  // 가로챈 Tab 키 (Shift, Ctrl)
     watcher: Option<notify::RecommendedWatcher>, // 열려 있는 폴더의 변경 감시 (자동 새로 고침)
     watch_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
     watched: std::collections::HashSet<PathBuf>,
     polled: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>, // 감시기 대신 가끔 읽어 보는 폴더 (USB 메모리)
-    drive_rx: Option<std::sync::mpsc::Receiver<drives::Change>>, // 드라이브가 생기거나 빠졌다는 알림
-    dirty: HashMap<PathBuf, (f64, f64)>, // 바뀐 폴더 → (처음 알림 시각, 마지막 알림 시각)
-    alt_menu: Option<char>,              // Alt+글자로 열 메뉴
+    drive_rx: Option<std::sync::mpsc::Receiver<drives::Change>>,       // 드라이브가 생기거나 빠졌다는 알림
+    dirty: HashMap<PathBuf, (f64, f64)>,                               // 바뀐 폴더 → (처음 알림 시각, 마지막 알림 시각)
+    alt_menu: Option<char>,                                            // Alt+글자로 열 메뉴
     menu_side: (Option<char>, bool), // 메뉴의 ←→ 이동: (→ 를 누른 메뉴 — 한 화면 뒤에 넘어감, 지난 화면에 하위 메뉴가 열려 있었는지)
     icons: Icons,
     favorites: Vec<PathBuf>,
@@ -581,7 +633,7 @@ struct App {
     running: usize,
     notice: Option<Notice>,
     rename: Option<Rename>,
-    renamed: Option<PathBuf>, // 이어서 이름을 바꾼 폴더: 이름 바꾸기가 끝나면 다시 읽어 차례를 맞춘다
+    renamed: Option<PathBuf>,   // 이어서 이름을 바꾼 폴더: 이름 바꾸기가 끝나면 다시 읽어 차례를 맞춘다
     inject: Vec<egui::Event>,   // 시험용: 가짜 마우스 입력
     fake_hover: Option<Pos2>,   // 시험용: 밖에서 끌어온 것이 머무는 자리 흉내
     script: Vec<(f32, String)>, // 시험용: 정해진 시각에 실행할 명령
@@ -1056,4 +1108,69 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new()))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn until(ic: &mut Icons, ctx: &egui::Context, e: &Entry) -> bool {
+        (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            ic.pick(ctx, e, false).is_some()
+        })
+    }
+    fn exe(p: &Path) -> Entry {
+        Entry {
+            name: "a.exe".into(),
+            path: p.to_path_buf(),
+            dir: false,
+            size: 1,
+            mtime: None,
+            ext: "exe".into(),
+            hidden: false,
+        }
+    }
+
+    /// 느린 USB 의 실행 파일 아이콘을 읽는 동안 화면이 멈추지 않고, 읽지 못한 파일도 다 써지면 다시 읽는다
+    #[test]
+    fn own_icons_are_read_off_the_screen_thread() {
+        fn slow(p: &Path, _: bool) -> Option<Rgba> {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::read(p).ok().map(|_| (1, 1, vec![1, 2, 3, 255]))
+        }
+        let ctx = egui::Context::default();
+        let p = std::env::temp_dir().join(format!("ndir-icon-{}.exe", std::process::id()));
+        let mut ic = Icons {
+            read: Some(slow),
+            ..Icons::default()
+        };
+        let mut e = exe(&p);
+        let t = std::time::Instant::now();
+        assert!(ic.pick(&ctx, &e, false).is_none());
+        assert!(t.elapsed().as_millis() < 200, "화면 스레드에서 읽음");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(ic.pick(&ctx, &e, false).is_none(), "없는 파일");
+        assert_eq!(ic.reading, 0);
+        std::fs::write(&p, b"MZ").unwrap();
+        e.size = 2;
+        assert!(until(&mut ic, &ctx, &e), "바뀐 파일을 다시 읽지 않음");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// 실제 Windows 에서 다른 스레드로 읽은 아이콘이 나오는지
+    #[cfg(windows)]
+    #[test]
+    fn windows_gives_own_icon() {
+        let ctx = egui::Context::default();
+        let mut ic = Icons::new();
+        let p = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        let r = own_icon(&p, false).expect("아이콘을 읽지 못함");
+        assert_eq!(r.2.len(), r.0 * r.1 * 4);
+        assert!(ic.pick_own(&ctx, &exe(&p), false).is_none());
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            ic.pick_own(&ctx, &exe(&p), false).is_some()
+        }));
+    }
 }

@@ -331,7 +331,7 @@ impl App {
             && self
                 .disk
                 .as_ref()
-                .map_or(true, |d| d.0 != root || d.1.elapsed().as_secs() > 5)
+                .map_or(true, |d| d.0 != root || (d.1.elapsed().as_secs() > 5 && !drives::busy()))
         {
             // 느리거나 끊긴 네트워크 드라이브에서 화면이 멈추지 않도록 다른 스레드에서 묻고, 답이 오면 아래에서 받아 적음
             let keep = self.disk.as_ref().filter(|d| d.0 == root).and_then(|d| d.2);

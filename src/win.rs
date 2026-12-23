@@ -62,6 +62,17 @@ pub fn icon_rgba(target: &Path, by_name: bool, dir: bool, large: bool) -> Option
     }
 }
 
+/// 파일을 열어 그 파일만의 아이콘을 읽음. 느린 디스크에서 오래 걸릴 수 있으므로 화면 스레드에서 부르지 말 것
+pub fn own_icon(p: &Path, large: bool) -> Option<(usize, usize, Vec<u8>)> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let out = icon_rgba(p, false, false, large);
+    if co.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    out
+}
+
 unsafe fn hicon_rgba(h: HICON) -> Option<(usize, usize, Vec<u8>)> {
     unsafe {
         let mut ii: ICONINFO = zeroed();
@@ -459,6 +470,7 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
     delete_with(paths, if to_trash { 0x40 } else { 0 }) // FOF_ALLOWUNDO = 휴지통
 }
 fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
+    let _quiet = crate::drives::Quiet::new();
     use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];

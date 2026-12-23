@@ -16,11 +16,31 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 pub(crate) fn set_busy(on: bool) {
     BUSY.store(on, Ordering::Relaxed);
 }
+/// running 에 잡히지 않고 곧바로 하는 삭제용: 이것이 살아 있는 동안도 작업 중으로 친다
+#[cfg(windows)]
+pub(crate) struct Quiet(());
+#[cfg(windows)]
+impl Quiet {
+    pub(crate) fn new() -> Self {
+        QUIET.fetch_add(1, Ordering::Relaxed);
+        Quiet(())
+    }
+}
+#[cfg(windows)]
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        QUIET.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+static QUIET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) fn busy() -> bool {
+    BUSY.load(Ordering::Relaxed) || QUIET.load(Ordering::Relaxed) > 0
+}
 
 /// 작업 중에는 디스크에 묻지 않고 드라이브 글자만 본다(빠진 것은 그래도 안다). 그때 번호는 old 의 것을 쓴다
 #[cfg(windows)]
 fn now(old: &Now) -> Now {
-    let ask = !BUSY.load(Ordering::Relaxed);
+    let ask = !busy();
     win::drive_marks(|p| if ask { None } else { old.get(p).copied() })
         .into_iter()
         .collect()
@@ -85,7 +105,7 @@ pub(crate) fn poll_dirs(
             old.retain(|p, _| v.contains(p));
             for p in v {
                 // 하던 작업이 끝날 때까지 쉰다
-                while BUSY.load(Ordering::Relaxed) {
+                while busy() {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                 }
                 let t = std::time::Instant::now();
