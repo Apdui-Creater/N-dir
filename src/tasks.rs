@@ -157,6 +157,7 @@ impl App {
     ) {
         let (tx, ctx) = (self.op_tx.clone(), ctx.clone());
         self.running += 1;
+        drives::set_busy(true);
         let ctl = Arc::new(ops::Ctl::default());
         self.ctl = Some(ctl.clone());
         self.ctls.push(ctl.clone());

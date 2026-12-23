@@ -10,12 +10,23 @@ pub(crate) struct Change {
     came: Vec<PathBuf>,
 }
 
+/// N-dir 가 복사·이동·삭제를 하는 중인가. 그동안은 USB 에 말을 걸지 않는다: 느린 USB 메모리는 쓰는 중에
+/// 목록을 읽거나 디스크를 확인하면 더 느려질 수 있다. 끝나면 받는 폴더를 다시 읽으므로(ops_done) 놓치는 것은 없다
+static BUSY: AtomicBool = AtomicBool::new(false);
+pub(crate) fn set_busy(on: bool) {
+    BUSY.store(on, Ordering::Relaxed);
+}
+
+/// 작업 중에는 디스크에 묻지 않고 드라이브 글자만 본다(빠진 것은 그래도 안다). 그때 번호는 old 의 것을 쓴다
 #[cfg(windows)]
-fn now() -> Now {
-    win::drive_marks().into_iter().collect()
+fn now(old: &Now) -> Now {
+    let ask = !BUSY.load(Ordering::Relaxed);
+    win::drive_marks(|p| if ask { None } else { old.get(p).copied() })
+        .into_iter()
+        .collect()
 }
 #[cfg(not(windows))]
-fn now() -> Now {
+fn now(_old: &Now) -> Now {
     ["/Volumes", "/mnt", "/media"]
         .iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
@@ -69,11 +80,18 @@ pub(crate) fn poll_dirs(
     std::thread::spawn(move || {
         let mut old: HashMap<PathBuf, u64> = HashMap::new();
         loop {
-            let t = std::time::Instant::now();
+            let mut spent = std::time::Duration::ZERO;
             let v = dirs.lock().map(|d| d.clone()).unwrap_or_default();
             old.retain(|p, _| v.contains(p));
             for p in v {
-                let Some(m) = mark(&p) else { continue };
+                // 하던 작업이 끝날 때까지 쉰다
+                while BUSY.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                let t = std::time::Instant::now();
+                let m = mark(&p);
+                spent += t.elapsed();
+                let Some(m) = m else { continue };
                 // 처음 보는 폴더도 한 번 알린다: 목록을 읽은 뒤 여기서 처음 볼 때까지 바뀐 것을 놓치지 않게
                 if old.insert(p.clone(), m) != Some(m) {
                     if tx.send(p).is_err() {
@@ -82,7 +100,7 @@ pub(crate) fn poll_dirs(
                     wake();
                 }
             }
-            std::thread::sleep((t.elapsed() * 10).max(std::time::Duration::from_secs(2)));
+            std::thread::sleep((spent * 10).max(std::time::Duration::from_secs(2)));
         }
     });
 }
@@ -94,10 +112,10 @@ impl App {
             let (tx, rx) = std::sync::mpsc::channel();
             let c = ctx.clone();
             std::thread::spawn(move || {
-                let mut old = now();
+                let mut old = now(&Now::new());
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(1));
-                    let new = now();
+                    let new = now(&old);
                     if let Some(d) = diff(&old, &new) {
                         if tx.send(d).is_err() {
                             return;
@@ -208,7 +226,7 @@ mod tests {
     #[test]
     fn finds_system_drive() {
         let c = std::env::var("SystemDrive").unwrap() + "\\";
-        let old = now();
+        let old = now(&Now::new());
         assert!(old.get(Path::new(&c)).is_some_and(|n| *n != 0));
         // 쓰지 않는 글자에 폴더를 드라이브로 붙였다 떼어, 생기고 빠진 것을 알아보는지
         let d = (b'E'..=b'Z')
@@ -218,9 +236,9 @@ mod tests {
         let subst = |a: &str| assert!(std::process::Command::new("subst").args([&d, a]).status().unwrap().success());
         let root = vec![PathBuf::from(format!("{d}\\"))];
         subst(&std::env::temp_dir().to_string_lossy());
-        let new = now();
+        let new = now(&old);
         subst("/D");
         assert_eq!(diff(&old, &new).map(|c| c.came), Some(root.clone()));
-        assert_eq!(diff(&new, &now()).map(|c| c.gone), Some(root));
+        assert_eq!(diff(&new, &now(&new)).map(|c| c.gone), Some(root));
     }
 }

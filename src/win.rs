@@ -152,13 +152,17 @@ pub fn drives() -> Vec<(String, PathBuf)> {
 
 /// 드라이브마다 안에 든 디스크를 가리는 번호. 뺐다 꽂을 수 있는 드라이브만 디스크에 물어보고(빈 카드 슬롯이면 0), 나머지는 1.
 /// 이름을 묻지 않으므로 잠든 디스크나 끊긴 네트워크 드라이브를 깨우지 않는다
-pub fn drive_marks() -> Vec<(PathBuf, u32)> {
+/// known 이 번호를 알려 주면 디스크에 묻지 않고 그것을 쓴다
+pub fn drive_marks(known: impl Fn(&Path) -> Option<u32>) -> Vec<(PathBuf, u32)> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
     let mask = unsafe { GetLogicalDrives() };
     (0..26u32)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| {
             let root = format!("{}:\\", (b'A' + i as u8) as char);
+            if let Some(n) = known(Path::new(&root)) {
+                return (PathBuf::from(root), n);
+            }
             let w = wide(std::ffi::OsStr::new(&root));
             let mut serial = 1u32;
             // 2 = 뺐다 꽂을 수 있는 드라이브

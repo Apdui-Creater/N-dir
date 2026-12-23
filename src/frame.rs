@@ -80,6 +80,7 @@ impl eframe::App for App {
         self.background();
         self.update.auto(&ctx);
         let newer = self.update.newer();
+        drives::set_busy(self.running > 0);
         self.drives_changed(&ctx);
         self.auto_refresh(&ctx);
         let mut acts: Vec<Act> = vec![];
