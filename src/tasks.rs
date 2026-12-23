@@ -371,7 +371,10 @@ impl App {
                         continue;
                     }
                     if i == cur {
-                        go = Some(t.path.clone());
+                        // 다른 폴더를 여는 중이면 다시 읽지 않는다: 읽으면 그 이동이 취소된다
+                        if t.pending.as_ref().is_none_or(|x| x.0 == t.path) {
+                            go = Some(t.path.clone());
+                        }
                         if active && !select.is_empty() {
                             t.sel = select.iter().cloned().collect();
                         }
