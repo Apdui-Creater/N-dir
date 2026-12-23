@@ -25,8 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Mac 은 ARM 기계에서 Intel 용으로 만든다: Intel 기계(macos-15-intel)는 배정되지 않아 배포가 막힐 때가 있다
-        os: [windows-latest, macos-15]
+        # Mac 기계는 배정되지 않을 때가 있다(2026-12: macos-15·macos-15-intel). 그때는 다른 이름으로 바꾼다. ARM 기계여도 Intel 용으로 만들어진다
+        os: [windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -36,7 +36,7 @@ jobs:
         run: |
           rustup target add x86_64-apple-darwin
           echo CARGO_BUILD_TARGET=x86_64-apple-darwin >> "$GITHUB_ENV"
-          # 시험(Intel 용 실행 파일)을 돌리는 데 Rosetta 가 필요하다
+          # ARM 기계에서는 시험(Intel 용 실행 파일)을 돌리는 데 Rosetta 가 필요하다
           arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
       - name: Build
         run: cargo build --release
