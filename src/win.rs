@@ -150,6 +150,29 @@ pub fn drives() -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// 드라이브마다 안에 든 디스크를 가리는 번호. 뺐다 꽂을 수 있는 드라이브만 디스크에 물어보고(빈 카드 슬롯이면 0), 나머지는 1.
+/// 이름을 묻지 않으므로 잠든 디스크나 끊긴 네트워크 드라이브를 깨우지 않는다
+pub fn drive_marks() -> Vec<(PathBuf, u32)> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| {
+            let root = format!("{}:\\", (b'A' + i as u8) as char);
+            let w = wide(std::ffi::OsStr::new(&root));
+            let mut serial = 1u32;
+            // 2 = 뺐다 꽂을 수 있는 드라이브
+            if unsafe { GetDriveTypeW(w.as_ptr()) } == 2 {
+                let ok = unsafe {
+                    GetVolumeInformationW(w.as_ptr(), null_mut(), 0, &mut serial, null_mut(), null_mut(), null_mut(), 0)
+                };
+                serial = if ok == 0 { 0 } else { serial.max(1) };
+            }
+            (PathBuf::from(root), serial)
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------- 클립보드 (탐색기와 파일 복사·붙여넣기 주고받기)
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,

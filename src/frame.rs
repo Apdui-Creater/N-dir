@@ -80,6 +80,7 @@ impl eframe::App for App {
         self.background();
         self.update.auto(&ctx);
         let newer = self.update.newer();
+        self.drives_changed(&ctx);
         self.auto_refresh(&ctx);
         let mut acts: Vec<Act> = vec![];
         self.keys(&ctx, &mut acts);
@@ -1152,6 +1153,7 @@ impl eframe::App for App {
                         self.apply(&ctx, Act::SelTab(a, i));
                     }
                     "reopen" => self.apply(&ctx, Act::ReopenTab(a)),
+                    "nav" if arg == fsx::PC => self.apply(&ctx, Act::Nav(a, arg.into())),
                     "nav" => self.apply(&ctx, Act::Nav(a, home().join(arg))),
                     "active" => {
                         let v = self.tree.pane_list();

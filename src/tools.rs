@@ -442,21 +442,26 @@ pub(crate) enum ToolAct {
     Type(String),
 }
 
+impl Tools {
+    /// 드라이브 목록은 느릴 수 있어(끊긴 네트워크 드라이브) 다른 스레드에서 읽는다
+    pub(crate) fn read_drives(&self, ctx: &egui::Context) {
+        let (d, c) = (self.drives.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let v = crate::tasks::all_drives();
+            if let Ok(mut g) = d.lock() {
+                *g = v;
+            }
+            c.request_repaint();
+        });
+    }
+}
 impl App {
     /// 도구 창의 단추와 메뉴가 부르는 동작
     pub(crate) fn tool_act(&mut self, ctx: &egui::Context, a: ToolAct) {
         let here = real(self.cur_dir(self.active));
         let front = |id: &str| ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(id), egui::ViewportCommand::Focus);
         if matches!(a, ToolAct::UsageOpen | ToolAct::DupsOpen) {
-            // 드라이브 목록은 느릴 수 있어(끊긴 네트워크 드라이브) 다른 스레드에서 읽는다
-            let (d, c) = (self.tools.drives.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let v = crate::tasks::all_drives();
-                if let Ok(mut g) = d.lock() {
-                    *g = v;
-                }
-                c.request_repaint();
-            });
+            self.tools.read_drives(ctx);
         }
         match a {
             ToolAct::PickOpen => {

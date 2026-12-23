@@ -341,7 +341,8 @@ impl App {
             .panes
             .get(&pid)
             .map(|pp| &pp.tabs[pp.cur.min(pp.tabs.len() - 1)])
-            .filter(|t| t.loaded && t.real)
+            // 빈 목록은 드라이브가 빠져 비운 것일 수 있으므로 다시 읽어 본다
+            .filter(|t| t.loaded && (t.real || t.entries.is_empty()))
             .map(|t| t.path.clone());
         if let Some(d) = d {
             self.reload_dirs(ctx, &[d], &[]);
@@ -393,6 +394,10 @@ impl App {
         if self.tree_kids.contains_key(&p) || !self.tree_wait.insert(p.clone()) {
             return;
         }
+        self.tree_read(ctx, p);
+    }
+    /// 트리의 한 폴더를 다시 읽는다. 읽는 동안에는 전에 읽어 둔 것이 그대로 보인다
+    pub(crate) fn tree_read(&self, ctx: &egui::Context, p: PathBuf) {
         let (tx, c2) = (self.tree_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let mut v: Vec<(String, PathBuf)> = fsx::scan(&p)
