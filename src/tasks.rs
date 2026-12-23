@@ -374,6 +374,9 @@ impl App {
                         // 다른 폴더를 여는 중이면 다시 읽지 않는다: 읽으면 그 이동이 취소된다
                         if t.pending.as_ref().is_none_or(|x| x.0 == t.path) {
                             go = Some(t.path.clone());
+                        } else if self.watched.contains(&t.path) {
+                            // 그 이동이 실패해 여기 남으면 자동 새로 고침이 다시 읽는다 (옮겨 가면 감시가 풀리며 지워진다)
+                            self.dirty.insert(t.path.clone(), (0.0, 0.0));
                         }
                         if active && !select.is_empty() {
                             t.sel = select.iter().cloned().collect();
