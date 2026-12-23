@@ -1204,7 +1204,8 @@ impl App {
         if check {
             w.check(ctx);
         }
-        if !open {
+        if !open && w.del.is_none() {
+            // 휴지통으로 보내는 중에는 닫지 않는다: 몇 개를 지웠는지 알려야 한다
             for c in [w.job.as_ref().map(|j| &j.cancel), w.check.as_ref().map(|j| &j.cancel)]
                 .into_iter()
                 .flatten()

@@ -44,7 +44,15 @@ pub struct Diff {
 
 /// 양쪽에서 같은 자리의 파일을 찾을 때 쓰는 이름. fold 면 대소문자를 가리지 않는다
 fn key(rel: &Path, fold: bool) -> PathBuf {
-    if fold {
+    key_as(rel, fold, cfg!(target_os = "macos"))
+}
+/// join: 자모가 나뉜 한글 이름을 모은 이름과 같게 본다. Mac 은 어느 꼴로 적어도 같은 파일로 연다
+fn key_as(rel: &Path, fold: bool, join: bool) -> PathBuf {
+    if join {
+        let s = rel.to_string_lossy();
+        let s = crate::index::nfc_hangul(&s);
+        PathBuf::from(if fold { s.to_lowercase() } else { s.into_owned() })
+    } else if fold {
         PathBuf::from(rel.to_string_lossy().to_lowercase())
     } else {
         rel.to_path_buf()
@@ -440,6 +448,11 @@ mod tests {
             std::fs::create_dir_all(a.join("docs")).unwrap();
             assert!(cannot(&a.join("Docs"), &a.join("docs")).is_none());
         }
+        // Mac: 자모가 나뉜 한글(ᄒ+ᅡ+ᆫ)과 모은 한글은 같은 이름
+        let (nfd, nfc) = (Path::new("\u{1112}\u{1161}\u{11ab}/A.txt"), Path::new("한/A.txt"));
+        assert_eq!(key_as(nfd, false, true), nfc);
+        assert_eq!(key_as(nfd, true, true), Path::new("한/a.txt"));
+        assert_ne!(key_as(nfd, true, false), key_as(nfc, true, false));
         // 하나씩만 있으면 대소문자가 달라도 같은 파일로 본다
         let (e, f) = (d.join("E"), d.join("F"));
         put(&e.join("Sub/One.txt"), "1", 1000);
