@@ -1,0 +1,16 @@
+name: Mac runner probe
+# 어느 Mac 기계가 배정되는지만 본다 (배포와 무관)
+on:
+  push:
+    branches: [claude/mac-probe]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 3
+    steps:
+      - run: uname -m; arch -x86_64 /usr/bin/true && echo rosetta-ok; xcodebuild -version
