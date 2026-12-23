@@ -28,7 +28,7 @@ jobs:
         # Mac 기계는 배정되지 않을 때가 있다(2026-12: macos-15·macos-15-intel). 그때는 다른 이름으로 바꾼다. ARM 기계여도 Intel 용으로 만들어진다
         os: [windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Target (Mac)
