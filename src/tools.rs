@@ -60,6 +60,7 @@ pub(crate) struct DupWin {
     /// 확인 화면이 뜬 시각. 단추를 빠르게 두 번 눌러 확인을 건너뛰지 않도록 잠깐은 실행 단추를 막는다
     since: Option<std::time::Instant>,
     check: Option<Job<dups::Checked, dups::Prog>>,
+    del: Option<Job<Vec<PathBuf>, ()>>, // 휴지통으로 보내는 중 (Windows 는 Windows 가 진행 창을 띄움)
     /// 지우지 않고 찾기만 하는 까닭
     only: Arc<Mutex<Option<&'static str>>>,
     msg: String,
@@ -220,6 +221,10 @@ fn unread(ui: &mut egui::Ui, v: &[PathBuf], missed: usize) {
 fn real(p: Option<PathBuf>) -> Option<PathBuf> {
     p.filter(|d| d.as_path() != Path::new(fsx::PC))
 }
+#[cfg(target_os = "macos")]
+const SYSTEM_ONLY: &str =
+    "macOS나 앱이 쓰는 폴더(앱, 사진 보관함 등)라 찾기만 합니다. 여기 있는 파일을 지우면 앱이나 보관함이 안 열릴 수 있습니다.";
+#[cfg(not(target_os = "macos"))]
 const SYSTEM_ONLY: &str =
     "Windows나 프로그램이 쓰는 폴더라 찾기만 합니다. 여기 있는 파일을 지우면 프로그램이 안 열릴 수 있습니다.";
 /// 이 폴더의 중복 파일을 지우지 않고 찾기만 하는 까닭 (지워도 되면 None)
@@ -236,7 +241,32 @@ fn find_only(p: &Path) -> Option<&'static str> {
         None
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn find_only(p: &Path) -> Option<&'static str> {
+    let full = std::fs::canonicalize(p).unwrap_or(p.to_path_buf());
+    let has = |s: &str| full.components().any(|c| c.as_os_str() == s);
+    if has("CloudStorage") || has("Mobile Documents") {
+        // 앞이 Google 이면 start() 가 내용을 읽지 않는다
+        Some("Google Drive·iCloud 같은 클라우드의 파일은 내용을 확인하려면 모두 내려받아야 해서, 크기가 같은 파일만 보여 줍니다.")
+    } else if full.starts_with("/Volumes") || !on_local_disk(&full) {
+        Some("네트워크 드라이브와 외장 디스크·USB 메모리에서는 휴지통으로 가지 않고 바로 지워질 수 있어 찾기만 합니다.")
+    } else if dups::in_system(p) || dups::in_system(&full) {
+        Some(SYSTEM_ONLY)
+    } else {
+        None
+    }
+}
+/// 네트워크로 연결한 폴더가 아닌가 (알 수 없으면 아니라고 본다)
+#[cfg(target_os = "macos")]
+fn on_local_disk(p: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    unsafe { libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_flags & libc::MNT_LOCAL as u32 != 0 }
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn find_only(p: &Path) -> Option<&'static str> {
     dups::in_system(p).then_some(SYSTEM_ONLY)
 }
@@ -297,6 +327,7 @@ impl DupWin {
             confirm: false,
             since: None,
             check: None,
+            del: None,
             only: Default::default(),
             msg: String::new(),
         }
@@ -405,6 +436,7 @@ pub(crate) enum ToolAct {
     UsageOpen,
     DupsOpen,
     DupsDelete(Vec<PathBuf>),
+    DupsGone(Vec<PathBuf>), // 휴지통으로 보내기가 끝남 (보내려던 파일)
     CmpOpen,
     CmpCopy,
     Type(String),
@@ -487,9 +519,29 @@ impl App {
             ToolAct::DupsDelete(v) => {
                 // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
                 #[cfg(windows)]
-                win::trash_only(&v);
+                {
+                    win::trash_only(&v);
+                    self.tool_act(ctx, ToolAct::DupsGone(v));
+                }
                 #[cfg(not(windows))]
-                ops::to_trash(&v);
+                if let Some(d) = &mut self.tools.dups {
+                    d.del = Some(Job::start(ctx, move |_, _: &()| {
+                        // 고른 폴더 안에 따로 연결해 둔 네트워크 폴더 등이 있을 수 있으므로 파일이 있는 폴더마다 한 번 더 본다
+                        let mut seen = std::collections::HashMap::new();
+                        let ok: Vec<PathBuf> = v
+                            .iter()
+                            .filter(|f| {
+                                let d = f.parent().unwrap_or(f);
+                                *seen.entry(d.to_path_buf()).or_insert_with(|| find_only(d).is_none())
+                            })
+                            .cloned()
+                            .collect();
+                        ops::to_trash_all(&ok);
+                        v
+                    }));
+                }
+            }
+            ToolAct::DupsGone(v) => {
                 let gone: std::collections::HashSet<PathBuf> =
                     v.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned().collect();
                 let left = v.len() - gone.len();
@@ -959,12 +1011,15 @@ impl App {
                 acts.push(Act::Tool(ToolAct::DupsDelete(c.ok)));
             }
         }
+        if let Some(v) = take(&mut w.del) {
+            acts.push(Act::Tool(ToolAct::DupsGone(v)));
+        }
         hold(ctx, w.confirm, &mut w.since);
         if w.job.is_some() || w.check.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let only = w.only.lock().ok().and_then(|o| *o);
-        let busy = w.job.is_some() || w.check.is_some();
+        let busy = w.job.is_some() || w.check.is_some() || w.del.is_some();
         let (mut open, mut start, mut check) = (true, false, false);
         subwin(ctx, "ndir-dups", "중복 파일 찾기", [860.0, 560.0], &mut open, |ui| {
             if w.confirm {
@@ -998,6 +1053,10 @@ impl App {
                     });
                     ui.checkbox(&mut w.opt.same_name, "이름도 같은 것만");
                 });
+                if w.del.is_some() {
+                    ui.spinner();
+                    ui.label("휴지통으로 보내는 중…");
+                }
                 let j = w.job.as_ref().map(|j| (&j.cancel, &j.prog));
                 if let Some((stop, p)) = j.or(w.check.as_ref().map(|j| (&j.cancel, &j.prog))) {
                     if ui.button("중지").clicked() {
@@ -1024,7 +1083,14 @@ impl App {
             let Some(f) = &mut w.got else {
                 if !busy {
                     note(ui, "내용이 똑같은 파일을 찾아 묶음으로 보여 줍니다. 이름이 달라도 찾습니다.");
-                    note(ui, "숨김 파일과 Windows·Program Files 같은 시스템 폴더는 찾지 않습니다.");
+                    note(
+                        ui,
+                        if cfg!(target_os = "macos") {
+                            "숨김 파일, 앱·사진 보관함, Library 같은 시스템 폴더는 찾지 않습니다."
+                        } else {
+                            "숨김 파일과 Windows·Program Files 같은 시스템 폴더는 찾지 않습니다."
+                        },
+                    );
                 }
                 return;
             };
@@ -1235,7 +1301,7 @@ impl App {
                 } else {
                     note(
                         ui,
-                        "크기와 수정한 날짜로 비교합니다. 비교할 폴더는 N-dir에 열려 있는 탭에서 고릅니다.",
+                        "크기와 수정한 날짜만 비교하고 내용은 보지 않습니다. 비교할 폴더는 N-dir에 열려 있는 탭에서 고릅니다.",
                     );
                 }
             });

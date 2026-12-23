@@ -309,6 +309,18 @@ pub fn to_trash(paths: &[PathBuf]) -> Outcome {
     o
 }
 
+/// 여러 파일을 한 번에 휴지통으로 (파일마다 따로 보내면 Mac 에서는 하나씩 Finder 를 불러 매우 느리다).
+/// 한꺼번에 보내다 실패하면 남은 것만 하나씩 보낸다. 지워졌는지는 부른 쪽이 파일이 남았는지로 확인한다
+#[cfg(not(windows))]
+pub fn to_trash_all(paths: &[PathBuf]) {
+    for v in paths.chunks(200) {
+        if trash::delete_all(v).is_err() {
+            let left: Vec<PathBuf> = v.iter().filter(|p| p.symlink_metadata().is_ok()).cloned().collect();
+            to_trash(&left);
+        }
+    }
+}
+
 /// 휴지통을 거치지 않고 바로 지움 (되돌릴 수 없음)
 pub fn purge(paths: &[PathBuf]) -> Outcome {
     let mut o = Outcome::default();

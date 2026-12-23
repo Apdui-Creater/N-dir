@@ -81,8 +81,12 @@ pub struct Prog {
 
 const HEAD: usize = 16 * 1024;
 
-/// 드라이브 맨 위의 시스템·프로그램 폴더. 여기 있는 같은 파일은 지우면 프로그램이 망가지므로 찾지 않는다
+/// 시스템·프로그램 폴더. 여기 있는 같은 파일은 지우면 프로그램이 망가지므로 찾지 않는다
 pub fn system_dir(dir: &Path, name: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if mac_system_dir(dir, name) {
+        return true;
+    }
     dir.parent().is_none()
         && (name.starts_with('$')
             || [
@@ -96,6 +100,63 @@ pub fn system_dir(dir: &Path, name: &str) -> bool {
             ]
             .iter()
             .any(|s| name.eq_ignore_ascii_case(s)))
+}
+
+/// Mac: 맨 위의 시스템 폴더, 사용자마다의 Library, 그리고 겉으로는 파일 하나로 보이는 묶음 폴더(앱, 사진 보관함 등)
+#[cfg(any(target_os = "macos", test))]
+fn mac_system_dir(dir: &Path, name: &str) -> bool {
+    let any = |v: &[&str], s: &str| v.iter().any(|x| s.eq_ignore_ascii_case(x));
+    let top = [
+        "Applications",
+        "Library",
+        "System",
+        "Network",
+        "Volumes",
+        "private",
+        "usr",
+        "bin",
+        "sbin",
+        "opt",
+        "etc",
+        "var",
+        "tmp",
+        "dev",
+        "cores",
+    ];
+    let bundle = [
+        "app",
+        "appex",
+        "framework",
+        "bundle",
+        "plugin",
+        "kext",
+        "xpc",
+        "pkg",
+        "photoslibrary",
+        "photolibrary",
+        "aplibrary",
+        "musiclibrary",
+        "tvlibrary",
+        "imovielibrary",
+        "theater",
+        "fcpbundle",
+        "logicx",
+        "band",
+        "pages",
+        "numbers",
+        "key",
+        "rtfd",
+        "xcodeproj",
+        "xcworkspace",
+        "xcarchive",
+        "sparsebundle",
+        "backupbundle",
+    ];
+    (dir.parent().is_none() && any(&top, name))
+        || (dir.parent() == Some(Path::new("/Users")) && any(&["Library", "Applications"], name))
+        || Path::new(name)
+            .extension()
+            .is_some_and(|e| any(&bundle, &e.to_string_lossy()))
 }
 
 /// 고른 폴더 자신이 시스템·프로그램 폴더이거나 그 안에 있는가
@@ -114,9 +175,16 @@ pub fn file_id(p: &Path) -> Option<(u64, u64)> {
 }
 #[cfg(windows)]
 pub fn file_id(p: &Path) -> Option<(u64, u64)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-    let f = std::fs::File::open(p).ok()?;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
+    };
+    // 폴더도 열 수 있게 하고, 내용은 읽지 않는다
+    let f = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(p)
+        .ok()?;
     unsafe {
         let mut i: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
         (GetFileInformationByHandle(f.as_raw_handle() as _, &mut i) != 0).then(|| {
@@ -500,6 +568,29 @@ mod tests {
         let top = Path::new(if cfg!(windows) { "C:\\" } else { "/" });
         assert!(in_system(&top.join("Program Files/App")) && in_system(&top.join("WINDOWS")));
         assert!(!in_system(&top.join("Users/Windows")) && !in_system(top));
+        let mac = |p: &str| mac_system_dir(Path::new(p).parent().unwrap(), p.rsplit('/').next().unwrap());
+        for p in [
+            "/Applications",
+            "/library",
+            "/System",
+            "/Volumes",
+            "/Users/a/Library",
+            "/Users/a/문서/A.app",
+            "/Users/a/Pictures/사진 보관함.photoslibrary",
+        ] {
+            assert!(mac(p), "{p}");
+        }
+        for p in [
+            "/Users",
+            "/Users/a",
+            "/Users/a/Documents",
+            "/Users/a/Documents/Library",
+            "/Users/a/v1.2",
+        ] {
+            assert!(!mac(p), "{p}");
+        }
+        #[cfg(target_os = "macos")]
+        assert!(in_system(Path::new("/Applications/A.app/Contents")) && in_system(Path::new("/Users/a/Library/Mail")));
         #[cfg(unix)]
         {
             std::fs::hard_link(p("k"), p("hard")).unwrap();

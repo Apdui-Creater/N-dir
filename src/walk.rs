@@ -47,7 +47,13 @@ pub fn is_cloud(m: &std::fs::Metadata) -> bool {
     // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
     m.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0
 }
-#[cfg(not(windows))]
+/// Mac: iCloud 등에만 있고 내려받지 않은 파일 (SF_DATALESS)
+#[cfg(target_os = "macos")]
+pub fn is_cloud(m: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    m.st_flags() & 0x4000_0000 != 0
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn is_cloud(_m: &std::fs::Metadata) -> bool {
     false
 }
