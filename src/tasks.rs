@@ -387,7 +387,12 @@ impl App {
                 }
             }
             if let Some(path) = go {
+                // 다른 폴더를 열지 못했다는 안내는 새로 고침으로 지우지 않는다
+                let err = self.panes.get_mut(&id).and_then(|p| p.err.take()).filter(|e| e.0 != path);
                 self.nav(ctx, id, path, false);
+                if let (Some(e), Some(p)) = (err, self.panes.get_mut(&id)) {
+                    p.err = Some(e);
+                }
             }
         }
     }
