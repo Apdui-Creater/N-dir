@@ -74,7 +74,8 @@ pub(crate) fn poll_dirs(
             old.retain(|p, _| v.contains(p));
             for p in v {
                 let Some(m) = mark(&p) else { continue };
-                if old.insert(p.clone(), m).is_some_and(|o| o != m) {
+                // 처음 보는 폴더도 한 번 알린다: 목록을 읽은 뒤 여기서 처음 볼 때까지 바뀐 것을 놓치지 않게
+                if old.insert(p.clone(), m) != Some(m) {
                     if tx.send(p).is_err() {
                         return;
                     }
