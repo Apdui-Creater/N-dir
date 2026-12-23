@@ -1,5 +1,5 @@
 name: Mac runner probe
-# Mac 시험만 먼저 돌린다 (배포와 무관)
+# 어떤 Mac 기계가 배정되는지만 본다 (배포와 무관)
 on:
   push:
     branches: [claude/mac-probe]
@@ -7,17 +7,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: macos-26-intel
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - run: sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; uptime
-      - name: Test
-        run: time cargo test --locked
-      - name: Case-sensitive APFS
-        run: |
-          hdiutil create -size 64m -fs "Case-sensitive APFS" -volname NDIRCS -type SPARSE "$RUNNER_TEMP/cs.sparseimage"
-          hdiutil attach "$RUNNER_TEMP/cs.sparseimage" -mountpoint /Volumes/NDIRCS
-          mkdir -p /Volumes/NDIRCS/tmp
-          NDIR_EXPECT_CASE_SENSITIVE=1 TMPDIR=/Volumes/NDIRCS/tmp cargo test --locked case_ -- --nocapture
-          hdiutil detach /Volumes/NDIRCS
+      - run: sysctl -n machdep.cpu.brand_string hw.ncpu; arch -x86_64 /usr/bin/true && echo rosetta ok
