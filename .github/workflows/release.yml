@@ -14,6 +14,10 @@ on:
         description: '이미 만들어 둔 파일을 게시할 때: 그 실행(run) 번호'
         type: string
         default: ''
+      windows_only:
+        description: '시험판만: Mac 기계가 배정되지 않을 때 Windows 용을 먼저 게시'
+        type: boolean
+        default: false
   push:
     tags: ['v3*']
 permissions:
@@ -26,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         # Mac 기계는 배정되지 않을 때가 있다(2026-12: macos-15·macos-15-intel). 그때는 다른 이름으로 바꾼다. ARM 기계여도 Intel 용으로 만들어진다
-        os: [windows-latest, macos-26-intel]
+        os: ${{ fromJSON(inputs.windows_only && '["windows-latest"]' || '["windows-latest", "macos-26-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -115,11 +119,15 @@ jobs:
       - name: Publish
         env:
           SHA: ${{ steps.src.outputs.sha }}
+          WINDOWS_ONLY: ${{ inputs.windows_only }}
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           ls -la out || true
-          for f in N-dir_Setup.exe N-dir_windows.zip N-dir_mac_intel.dmg; do
+          NEED="N-dir_Setup.exe N-dir_windows.zip N-dir_mac_intel.dmg"
+          # 정식판은 언제나 세 파일이 다 있어야 한다
+          case "$WINDOWS_ONLY:$VER" in true:*alpha*|true:*beta*) NEED="N-dir_Setup.exe N-dir_windows.zip";; esac
+          for f in $NEED; do
             if [ ! -s "out/$f" ]; then echo "배포 파일이 빠졌습니다: $f — 게시하지 않습니다"; exit 1; fi
           done
           case "$VER" in *alpha*|*beta*) PRE="--prerelease --latest=false"; KIND="시험판(미리보기)";; *) PRE="--latest"; KIND="정식";; esac
