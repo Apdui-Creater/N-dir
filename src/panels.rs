@@ -566,7 +566,7 @@ impl App {
                 pu.label("읽는 중…");
             }
             PvBody::Later => {
-                pu.label("복사가 끝나면 보여 줍니다.");
+                pu.label("작업이 끝나면 보여 줍니다.");
             }
             PvBody::Error(e) => {
                 pu.colored_label(Color32::from_rgb(170, 50, 0), format!("미리 볼 수 없습니다: {e}"));
