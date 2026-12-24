@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// 이보다 오래 걸리면 멈춘 것으로 적는다
-const SLOW: Duration = Duration::from_millis(250);
+const SLOW: Duration = Duration::from_millis(60);
 
 /// 화면 스레드가 지금 하는 일과 시작한 때, 이번 화면에서 가장 오래 걸린 일
 struct Now {
@@ -115,6 +115,7 @@ impl Job {
                 ),
             };
         }
+        write(format!("늦은 응답 모두: {:?}", s.stalls));
         write(t);
     }
 }
