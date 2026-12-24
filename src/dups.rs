@@ -737,8 +737,8 @@ fn verify_some(jobs: &[(Vec<PathBuf>, Vec<PathBuf>)], cancel: &AtomicBool, prog:
     c
 }
 /// 확인이 끝난 파일을 조금씩 나눠 휴지통으로 보낸다. 한꺼번에 넘기면 수만 개일 때 Windows 가 준비만 하다 멈춘 듯이 보인다.
-/// 묶음을 보내기 직전에 그사이 바뀐 파일은 뺀다. send 는 한 묶음을 보내고, 사용자가 그만두게 했으면 거짓을 돌려준다. → 실제로 없어진 파일
-pub fn trash(v: &[Stamp], cancel: &AtomicBool, prog: &Prog, send: impl Fn(&[PathBuf]) -> bool) -> HashSet<PathBuf> {
+/// 묶음을 보내기 직전에 그사이 바뀐 파일은 뺀다. send 는 한 묶음을 보낸다. → 실제로 없어진 파일
+pub fn trash(v: &[Stamp], cancel: &AtomicBool, prog: &Prog, send: impl Fn(&[PathBuf])) -> HashSet<PathBuf> {
     prog.begin();
     let mut gone = HashSet::new();
     for all in v.chunks(100) {
@@ -746,12 +746,11 @@ pub fn trash(v: &[Stamp], cancel: &AtomicBool, prog: &Prog, send: impl Fn(&[Path
             break;
         }
         let part: Vec<PathBuf> = all.iter().filter(|s| s.same()).map(|s| s.path.clone()).collect();
-        let go = part.is_empty() || send(&part);
+        if !part.is_empty() {
+            send(&part);
+        }
         gone.extend(part.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()));
         prog.files.fetch_add(all.len(), Ordering::Relaxed);
-        if !go {
-            break;
-        }
     }
     gone
 }
@@ -914,18 +913,11 @@ mod tests {
         let (no, prog) = (AtomicBool::new(false), Prog::default());
         let all = trash(&fresh(), &no, &prog, |x| {
             del(x);
-            true
         });
         assert_eq!((all.len(), prog.files.load(Ordering::Relaxed)), (250, 250));
-        let some = trash(&fresh(), &no, &prog, |x| {
-            del(x);
-            false
-        });
-        assert_eq!(some.len(), 100, "그만두면 다음 묶음은 보내지 않는다");
         let stop = trash(&fresh(), &no, &prog, |x| {
             del(x);
             no.store(true, Ordering::Relaxed);
-            true
         });
         assert_eq!(stop.len(), 100);
         no.store(false, Ordering::Relaxed);
@@ -933,7 +925,6 @@ mod tests {
         std::fs::write(&v[7], "바뀜").unwrap();
         let some = trash(&old, &no, &prog, |x| {
             del(x);
-            true
         });
         assert!(some.len() == 249 && v[7].exists(), "그사이 바뀐 파일은 보내지 않는다");
         let _ = std::fs::remove_dir_all(&d);

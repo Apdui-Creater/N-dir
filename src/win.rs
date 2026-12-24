@@ -479,13 +479,6 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
 }
 fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
     let _quiet = crate::drives::Quiet::new();
-    delete_raw(paths, flags, active()) == (0, false)
-}
-fn active() -> isize {
-    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize }
-}
-/// → (Windows 가 돌려준 값(0 이면 끝까지 함), 사용자가 그만두거나 건너뜀). owner = 묻는 창을 앞에 띄울 창
-fn delete_raw(paths: &[PathBuf], flags: u16, owner: isize) -> (i32, bool) {
     use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];
@@ -495,12 +488,11 @@ fn delete_raw(paths: &[PathBuf], flags: u16, owner: isize) -> (i32, bool) {
         }
         from.push(0);
         let mut op: SHFILEOPSTRUCTW = zeroed();
-        op.hwnd = owner as _;
+        op.hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from.as_ptr();
         op.fFlags = flags;
-        let rc = SHFileOperationW(&mut op);
-        (rc, op.fAnyOperationsAborted != 0)
+        SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
     }
 }
 
@@ -1633,38 +1625,108 @@ pub fn is_fixed(p: &Path) -> bool {
 pub fn on_google_drive(p: &Path) -> bool {
     drive_root(p).is_some_and(|r| volume_label(&r).to_lowercase().contains("google drive"))
 }
-/// 휴지통으로 보냄. 휴지통에 넣을 수 없어 완전히 지워질 파일이면 Windows 가 먼저 묻는다(FOF_WANTNUKEWARNING)
-/// N-dir 의 확인 화면을 거친 뒤 조금씩 나눠 부르므로 Windows 의 진행 창·되묻기·오류 창은 띄우지 않는다.
-/// 작업 스레드에서 부른다. owner = own_window(). → 거짓이면 사용자가 그만두게 함
-pub fn trash_only(paths: &[PathBuf], owner: isize) -> bool {
+/// 여러 파일을 묻지 않고 휴지통으로 보냄. 휴지통에 들어가지 못하고 완전히 지워질 파일(휴지통을 끈 드라이브, 네트워크, 너무 큰 파일)은
+/// 지우지 않고 그대로 둔다. SHFileOperationW 는 조용히 부르면 그런 파일을 경고 없이 완전히 지우므로 쓰지 않는다(실제로 시험함).
+/// N-dir 의 확인 화면을 거친 뒤 작업 스레드에서 조금씩 나눠 부른다. 무엇이 남았는지는 부른 쪽이 확인한다
+pub fn trash_only(paths: &[PathBuf]) {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     let _quiet = crate::drives::Quiet::new();
     let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let quit = |r: (i32, bool)| r.1 && r.0 == 0 || r.0 == 1223;
-    let mut go = !quit(delete_raw(paths, TRASH, owner));
-    // 쓰는 중인 파일 하나 때문에 묶음이 통째로 멈췄을 수 있으므로, 남은 것은 하나씩 다시 보낸다
-    if go && paths.len() > 1 {
+    let _ = recycle(paths);
+    // 쓰는 중이거나 휴지통에 못 넣는 파일 하나 때문에 묶음이 통째로 멈췄을 수 있으므로, 남은 것은 하나씩 다시 보낸다
+    if paths.len() > 1 {
         for p in paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()) {
-            go = !quit(delete_raw(std::slice::from_ref(p), TRASH, owner));
-            if !go {
-                break;
-            }
+            let _ = recycle(std::slice::from_ref(p));
         }
     }
     if co.is_ok() {
         unsafe { CoUninitialize() };
     }
-    go
 }
-/// 휴지통으로 | 완전히 지울 때는 물음 | 되묻지 않음 | 진행 창 없음 | 오류 창 없음
-const TRASH: u16 = 0x40 | 0x4000 | 0x10 | 0x4 | 0x400;
-/// Windows 의 지우기 기능이 다루지 못하는 긴 경로인가 (260자)
-pub fn too_long(p: &Path) -> bool {
-    p.as_os_str().encode_wide().count() >= 259
+fn recycle(paths: &[PathBuf]) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    use windows::Win32::UI::Shell::{
+        FOF_ALLOWUNDO, FOF_NO_UI, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem,
+        SHCreateItemFromParsingName,
+    };
+    unsafe {
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NO_UI | FOFX_RECYCLEONDELETE)?;
+        let guard: IFileOperationProgressSink = bin_only::Guard.into();
+        op.Advise(&guard)?;
+        for p in paths {
+            let w = wide(p.as_os_str());
+            if let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem>(windows::core::PCWSTR(w.as_ptr()), None) {
+                op.DeleteItem(&i, None)?;
+            }
+        }
+        op.PerformOperations()
+    }
 }
-/// 지금 앞에 있는 N-dir 창. 없으면 0
-pub fn own_window() -> isize {
-    active()
+/// 휴지통으로 가지 않는 삭제를 막는 감시자
+mod bin_only {
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::UI::Shell::{
+        IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    };
+    use windows::core::{HRESULT, PCWSTR, Ref, Result, implement};
+    #[implement(IFileOperationProgressSink)]
+    pub struct Guard;
+    type Item<'a> = Ref<'a, IShellItem>;
+    impl IFileOperationProgressSink_Impl for Guard_Impl {
+        // 휴지통에 넣을 수 있는 파일에만 이 표시가 붙어 온다. 표시가 없으면 완전 삭제이므로 멈춘다
+        fn PreDeleteItem(&self, flags: u32, _: Item) -> Result<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                return Err(E_ABORT.into());
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(&self, _: u32, _: Item, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn StartOperations(&self) -> Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(&self, _: u32, _: Item, _: &PCWSTR, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(&self, _: u32, _: Item, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> Result<()> {
+            Ok(())
+        }
+    }
 }
 
 /// (여유, 전체) 바이트
