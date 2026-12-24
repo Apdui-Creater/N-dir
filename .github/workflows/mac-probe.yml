@@ -18,5 +18,6 @@ jobs:
           $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$id"
           "WARN 키 $k 있음 $(Test-Path $k) 값 $((Get-ItemProperty $k -ErrorAction Ignore).MaxCapacity)"
           New-Item $k -Force | Out-Null
+          Clear-RecycleBin -DriveLetter C -Force -ErrorAction Ignore
           Set-ItemProperty $k MaxCapacity 5 -Type DWord; Set-ItemProperty $k NukeOnDelete 0 -Type DWord
           cargo test --locked trash_big -- --ignored --nocapture --test-threads 1

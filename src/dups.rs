@@ -121,7 +121,7 @@ impl Prog {
         left_text(since.map_or(0.0, |t| t.elapsed().as_secs_f64()), done, all)
     }
 }
-fn left_text(took: f64, done: u64, all: u64) -> String {
+pub fn left_text(took: f64, done: u64, all: u64) -> String {
     if took < 1.0 || done == 0 || done >= all || done * 100 < all {
         return String::new();
     }
@@ -736,6 +736,29 @@ fn verify_some(jobs: &[(Vec<PathBuf>, Vec<PathBuf>)], cancel: &AtomicBool, prog:
     }
     c
 }
+/// 휴지통 한도를 넘기면 그 파일이나 먼저 버린 파일이 Windows 의 물음 없이 완전히 지워진다(실제로 시험함). 남은 자리에 드는 것만 남긴다.
+/// limit(휴지통에 남은 자리)는 드라이브마다 한 번 묻는다 → (보낼 파일, 자리가 모자라서 뺀 수)
+pub fn within(v: Vec<Stamp>, limit: impl Fn(&Path) -> u64) -> (Vec<Stamp>, usize) {
+    let mut room = std::collections::HashMap::new();
+    let all = v.len();
+    let ok: Vec<Stamp> = v
+        .into_iter()
+        .filter(|s| {
+            let top = match s.path.components().next() {
+                Some(std::path::Component::Prefix(d)) => Some(d.as_os_str().to_owned()),
+                _ => None,
+            };
+            let left = room.entry(top).or_insert_with(|| limit(&s.path));
+            let fits = s.size <= *left;
+            if fits {
+                *left -= s.size;
+            }
+            fits
+        })
+        .collect();
+    let over = all - ok.len();
+    (ok, over)
+}
 /// 확인이 끝난 파일을 조금씩 나눠 휴지통으로 보낸다. 한꺼번에 넘기면 수만 개일 때 Windows 가 준비만 하다 멈춘 듯이 보인다.
 /// 묶음을 보내기 직전에 그사이 바뀐 파일은 뺀다. send 는 한 묶음을 보낸다. → 실제로 없어진 파일
 pub fn trash(v: &[Stamp], cancel: &AtomicBool, prog: &Prog, send: impl Fn(&[PathBuf])) -> HashSet<PathBuf> {
@@ -897,6 +920,17 @@ mod tests {
         assert_eq!(left_text(10.0, 50, 100), ", 약 10초 남음");
         assert_eq!(left_text(10.0, 10, 100), ", 약 2분 남음");
         assert_eq!(left_text(100.0, 1, 61), ", 약 1시간 40분 남음");
+    }
+    #[test]
+    fn stays_within_bin() {
+        let f = |p: &str, size| Stamp {
+            path: p.into(),
+            size,
+            mtime: 1,
+        };
+        let (ok, over) = within(vec![f("a", 20), f("b", 3), f("c", 2), f("d", 1)], |_| 5);
+        let names: Vec<_> = ok.iter().map(|s| s.path.to_string_lossy()).collect();
+        assert_eq!((names.join(""), over), ("bc".to_string(), 2), "{names:?}");
     }
     #[test]
     fn trash_goes_in_small_parts() {
