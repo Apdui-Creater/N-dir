@@ -404,7 +404,9 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
             .map(|(n, w)| format!(" {w} {n}개는 그대로 두었습니다."));
         let mut why: String = why.collect();
         if big > 0 {
-            why += &format!(" 휴지통에 남은 자리가 모자라 {big}개는 그대로 두었습니다. 휴지통을 비우고 다시 해 주세요.");
+            why += &format!(
+                " 휴지통에 남은 자리가 모자라 {big}개는 그대로 두었습니다. 휴지통을 비우고 다시 해 보고, 그래도 남으면 파일창에서 직접 지워 주세요."
+            );
         }
         (gone, why)
     })
