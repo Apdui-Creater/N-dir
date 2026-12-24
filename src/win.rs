@@ -1663,6 +1663,39 @@ fn recycle(paths: &[PathBuf]) -> windows::core::Result<()> {
         op.PerformOperations()
     }
 }
+/// 이 파일이 있는 드라이브의 휴지통 한도(바이트). 이보다 큰 파일은 휴지통에 들어가지 못하고 완전히 지워질 수 있다.
+/// 사용자가 정한 값이 없으면 Windows 가 기본으로 쓰는 값보다 조금 작게 드라이브의 5%로 본다. 알 수 없으면 0
+pub fn bin_limit(p: &Path) -> u64 {
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    unsafe {
+        let (mut top, mut vol) = ([0u16; 300], [0u16; 60]);
+        if GetVolumePathNameW(wide(p.as_os_str()).as_ptr(), top.as_mut_ptr(), 300) == 0
+            || GetVolumeNameForVolumeMountPointW(top.as_ptr(), vol.as_mut_ptr(), 60) == 0
+        {
+            return 0;
+        }
+        let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
+        // \\?\Volume{...}\ 에서 {...}
+        let id = text(&vol);
+        let id = id.split_once("Volume").map_or("", |x| x.1).trim_end_matches('\\');
+        let key = format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{id}");
+        let (mut mb, mut size) = (0u32, 4u32);
+        let got = RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(std::ffi::OsStr::new(&key)).as_ptr(),
+            wide(std::ffi::OsStr::new("MaxCapacity")).as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut mb as *mut u32 as _,
+            &mut size,
+        );
+        if got == 0 {
+            return (mb as u64) << 20;
+        }
+        disk_free(Path::new(&text(&top))).map_or(0, |(_, all)| all / 20)
+    }
+}
 /// 휴지통으로 가지 않는 삭제를 막는 감시자
 mod bin_only {
     use windows::Win32::Foundation::E_ABORT;

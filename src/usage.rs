@@ -174,7 +174,7 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
             sum += x.size;
             n += 1;
             let name = x.name.to_string_lossy();
-            let z = zone::file(dir, &d.path, &name, x.system);
+            let z = zone::file(dir, near[i], &d.path, &name, x.system);
             a.zones[z as usize].0 += x.size;
             a.zones[z as usize].1 += 1;
             // 고치거나 이 PC에 생긴 때 가운데 나중 것부터 센다. 어느 하나라도 모르면 권하지 않는다
@@ -342,7 +342,7 @@ mod tests {
         w("a/1.pdf", 100);
         w("a/b/2.PDF", 300);
         w("c/3.mp4", 50);
-        w("4", 7);
+        w("4.txt", 7);
         for i in 0..120 {
             w(&format!("c/s{i}.txt"), 1);
         }
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!((k0.path.clone(), k0.size), (d.join("a"), 400), "큰 폴더가 먼저");
         assert_eq!(u.big.len(), TOP);
         assert_eq!(u.big[0].path, d.join("a/b/2.PDF"));
-        assert_eq!((u.kinds[0].name, u.kinds[0].size), ("문서", 520));
+        assert_eq!((u.kinds[0].name, u.kinds[0].size), ("문서", 527));
         assert_eq!(u.kinds[0].exts[0], ("pdf".to_string(), 400), "대문자 확장자도 함께 센다");
         assert_eq!((u.old[0].0, u.old[1].0, u.old[2].0), (1, 1, 0));
         assert!(u.unread.is_empty() && !u.nodes[0].bad);
@@ -393,6 +393,13 @@ mod tests {
             "App3/a.exe",
             "App3/a.dll",
             "App3/data/three.mp4",
+            "Game4/game.exe",
+            "Game4/data/four.pak",
+            "Game4/video/끝.mp4",
+            "Riot/live/V.exe",
+            "Riot/SG/Binaries/Win64/S.exe",
+            "Riot/SG/Binaries/Win64/x.dll",
+            "Riot/SG/Content/Movies/m.mp4",
             "Downloads/package.json",
             "Downloads/setup.exe",
             "Downloads/x.dll",
@@ -411,10 +418,13 @@ mod tests {
             v.sort();
             v
         };
-        assert_eq!(go(&d), ["package.json", "setup.exe", "x.dll", "글.pdf"]);
-        for p in ["Game1/data", "App2/data", "App3/data"] {
+        assert_eq!(go(&d), ["package.json", "setup.exe", "x.dll", "글.pdf", "끝.mp4"]);
+        for p in ["Game1/data", "App2/data", "App3/data", "Game4/data", "Riot/SG/Content/Movies"] {
             assert!(go(&d.join(p)).is_empty(), "{p} 만 골라도 프로그램 폴더로 본다");
         }
+        let r = d.join("Game4/video");
+        let (_, near) = zone::settle(&r, &[0], &[Default::default()]);
+        assert!(near[0], "위쪽 실행 파일도 본다");
         assert_eq!(go(&d.join("Downloads/자료")), ["글.pdf"]);
         let _ = std::fs::remove_dir_all(&d);
     }

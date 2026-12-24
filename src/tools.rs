@@ -51,6 +51,7 @@ pub(crate) struct UsageWin {
     job: Option<Job<(usage::Usage, Option<&'static str>), usage::Prog>>,
     got: Option<usage::Usage>,
     space: Option<(u64, u64)>,
+    began: std::time::Instant,
     /// 휴지통으로 보낼 수 없는 자리면 그 까닭
     only: Option<&'static str>,
     /// 삭제 추천에서 보고 있는 까닭과 고른 파일
@@ -316,6 +317,7 @@ impl UsageWin {
             job: None,
             got: None,
             space: None,
+            began: std::time::Instant::now(),
             only: None,
             why: None,
             pick: Default::default(),
@@ -334,6 +336,8 @@ impl UsageWin {
         (self.why, self.confirm) = (None, false);
         self.pick.clear();
         self.msg.clear();
+        self.began = std::time::Instant::now();
+        self.space = r.parent().is_none().then(|| space(&r)).flatten();
         self.job = Some(Job::start(ctx, move |c, p| {
             let u = usage::measure(&r, index::now(), c, p);
             (u, find_only(&r))
@@ -379,6 +383,10 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
             }
         }
         #[cfg(windows)]
+        let (ok, big) = dups::within(ok, win::bin_limit);
+        #[cfg(not(windows))]
+        let (ok, big) = dups::within(ok, |_| u64::MAX);
+        #[cfg(windows)]
         let send = win::trash_only;
         #[cfg(not(windows))]
         let send = |v: &[PathBuf]| {
@@ -389,6 +397,7 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
         let why = [
             (left, "쓰는 중이거나, 그사이 바뀌었거나, 휴지통에 넣을 수 없거나, 중지해서"),
             (nobin, "휴지통이 없는 곳에 있어서"),
+            (big, "휴지통 한도를 넘어서"),
         ];
         let why = why
             .iter()
@@ -919,10 +928,17 @@ impl App {
                         j.stop();
                     }
                     ui.spinner();
+                    let done = j.prog.bytes.load(Ordering::Relaxed);
+                    // 드라이브 전체를 볼 때는 쓴 공간을 알고 있어 얼마나 남았는지 어림할 수 있다
+                    let rest = w.space.map_or(String::new(), |(free, all)| {
+                        let used = all.saturating_sub(free);
+                        let left = dups::left_text(w.began.elapsed().as_secs_f64(), done, used);
+                        format!(" / {}{left}", fsx::human(used))
+                    });
                     ui.label(format!(
-                        "읽는 중… 파일 {}개, {}",
+                        "읽는 중… 파일 {}개, {}{rest}",
                         j.prog.files.load(Ordering::Relaxed),
-                        fsx::human(j.prog.bytes.load(Ordering::Relaxed))
+                        fsx::human(done)
                     ));
                     return;
                 }
