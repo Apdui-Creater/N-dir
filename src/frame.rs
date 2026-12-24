@@ -1129,7 +1129,7 @@ impl eframe::App for App {
                 Act::DupTab(p, usize::MAX) => Act::DupTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),
                 x => x,
             };
-            lag::at(if matches!(a, Act::DragOut(_)) { "창 밖으로 끌기" } else { "명령 실행" });
+            lag::at(if matches!(a, Act::DragOut(_)) { lag::DRAG } else { "명령 실행" });
             self.apply(&ctx, a);
         }
 

@@ -8,25 +8,75 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// 이보다 오래 걸리면 멈춘 것으로 적는다
-const SLOW: Duration = Duration::from_millis(60);
+const SLOW: Duration = Duration::from_millis(100);
 
 /// 화면 스레드가 지금 하는 일과 시작한 때, 이번 화면에서 가장 오래 걸린 일
 struct Now {
     what: &'static str,
     since: Option<Instant>,
     worst: (Duration, &'static str),
+    last: Option<Instant>, // 앞 화면을 그리기 시작한 때
+    sum: Frames,
+}
+/// 화면을 몇 장 그렸고 얼마나 걸렸는지. 복사하기 전과 복사하는 동안을 견주려고 센다
+#[derive(Clone, Copy, Default)]
+struct Frames {
+    count: u32,
+    spent: Duration,
+    slow: u32,
+    longest: (Duration, &'static str),
+    gap: Duration, // 화면과 화면 사이가 가장 길었던 것 (작업 중에는 0.2초마다 그린다)
+}
+impl Frames {
+    fn text(&self) -> String {
+        if self.count == 0 {
+            return "그린 화면 없음".into();
+        }
+        let mut t = format!(
+            "화면 {}장, 평균 {:.1}ms, 가장 길게 {}ms",
+            self.count,
+            self.spent.as_secs_f64() * 1000.0 / f64::from(self.count),
+            self.longest.0.as_millis()
+        );
+        if self.slow > 0 {
+            t += &format!(" ({}), 100ms 넘은 것 {}번", self.longest.1, self.slow);
+        }
+        t
+    }
 }
 static NOW: Mutex<Now> = Mutex::new(Now {
     what: "",
     since: None,
     worst: (Duration::ZERO, ""),
+    last: None,
+    sum: Frames {
+        count: 0,
+        spent: Duration::ZERO,
+        slow: 0,
+        longest: (Duration::ZERO, ""),
+        gap: Duration::ZERO,
+    },
 });
+/// 지금까지 센 것을 돌려주고 처음부터 다시 센다
+fn take_frames() -> Frames {
+    NOW.lock()
+        .map(|mut n| {
+            n.last = None;
+            std::mem::take(&mut n.sum)
+        })
+        .unwrap_or_default()
+}
 
+pub(crate) const DRAG: &str = "창 밖으로 끌기";
 /// 화면 한 장을 그리는 동안 살아 있는다. 오래 걸렸으면 무엇 때문이었는지 적는다
 pub(crate) struct Frame(Instant);
 pub(crate) fn frame() -> Frame {
     at("결과 받기");
     if let Ok(mut n) = NOW.lock() {
+        let t = Instant::now();
+        if let Some(l) = n.last.replace(t) {
+            n.sum.gap = n.sum.gap.max(t - l);
+        }
         n.worst = (Duration::ZERO, ""); // 앞 화면과 이 화면 사이에 쉰 시간은 치지 않는다
     }
     Frame(Instant::now())
@@ -46,10 +96,20 @@ impl Drop for Frame {
     fn drop(&mut self) {
         at("화면 밖");
         let took = self.0.elapsed();
-        if took < SLOW {
+        let Ok(mut n) = NOW.lock() else { return };
+        let what = n.worst.1;
+        let s = &mut n.sum;
+        s.count += 1;
+        s.spent += took;
+        s.slow += u32::from(took >= SLOW);
+        if took > s.longest.0 {
+            s.longest = (took, what);
+        }
+        drop(n);
+        // 끌기는 놓을 때까지 기다리는 것이 정상이다
+        if took < Duration::from_millis(250) || what == DRAG {
             return;
         }
-        let what = NOW.lock().map_or("", |n| n.worst.1);
         write(format!("화면 멈춤 {:.1}초 ({what})", took.as_secs_f32()));
     }
 }
@@ -80,6 +140,7 @@ impl Job {
             mb(bytes),
             disk(dest)
         ));
+        write(format!("시작하기 전: {}", take_frames().text()));
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
         Job {
@@ -117,6 +178,12 @@ impl Job {
         }
         write(format!("늦은 응답 모두: {:?}", s.stalls));
         write(t);
+        let f = take_frames();
+        write(format!(
+            "복사하는 동안: {}, 화면 사이 가장 긴 틈 {}ms",
+            f.text(),
+            f.gap.as_millis()
+        ));
     }
 }
 fn mb(n: u64) -> f64 {

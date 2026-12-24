@@ -8,9 +8,16 @@ permissions:
 jobs:
   copy:
     runs-on: windows-latest
+    env:
+      RUST_BACKTRACE: 1
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: probe-${{ github.sha }}
+          restore-keys: probe-
       - run: cargo build --release --locked
       - name: Copy to a slow volume
         shell: pwsh
@@ -18,7 +25,7 @@ jobs:
           Install-WindowsFeature FS-SMBBW | Out-Null
           mkdir C:\slow, C:\src, shots | Out-Null
           New-SmbShare -Name slow -Path C:\slow -FullAccess Everyone | Out-Null
-          Set-SmbBandwidthLimit -Category Default -BytesPerSecond 6MB -Force; Get-SmbBandwidthLimit
+          Set-SmbBandwidthLimit -Category Default -BytesPerSecond 6MB; Get-SmbBandwidthLimit
           net use V: \\localhost\slow
           Copy-Item target\release\ndir.exe C:\src\big.exe
           $f = [IO.File]::OpenWrite('C:\src\big.exe'); $f.Seek(0, 'End') | Out-Null
@@ -33,13 +40,14 @@ jobs:
           }
           mkdir V:\dst | Out-Null
           foreach ($try in 1..2) {
+            if ($try -eq 2) { $env:NDIR_APART = '1' }
             Remove-Item V:\dst\* -Force -ErrorAction SilentlyContinue
             $env:NDIR_DATA = "$pwd\data$try"
             $env:NDIR_SCRIPT = '1 kind 1|2 active 0|2.5 nav C:\src|4 sel big.exe|5 copy|5.5 active 1|6 nav V:\dst|8 paste|50 show'
             $p = Start-Process target\release\ndir.exe -PassThru
             Start-Sleep 7; $p.Refresh()
             $slow = 0; $n = 0
-            foreach ($i in 1..60) { Start-Sleep -m 400; $p.Refresh(); $n++; if (-not $p.Responding) { $slow++ }; if ($try -eq 1 -and $i -in 5, 20, 45) { Shot $i } }
+            foreach ($i in 1..60) { Start-Sleep -m 400; $p.Refresh(); $n++; if (-not $p.Responding) { $slow++ }; if ($i -in 5, 20, 45) { Shot "$try-$i" } }
             "응답 없음 $slow / $n, CPU $($p.CPU)"
             if (-not $p.WaitForExit(40000)) { $p.Kill() }
             Get-ChildItem V:\dst | Format-Table Name, Length
