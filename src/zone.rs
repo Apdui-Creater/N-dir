@@ -39,6 +39,10 @@ const MB: u64 = 1 << 20;
 
 /// 드라이브(맨 위 폴더) 아래의 이름들. 모두 소문자
 fn parts(p: &Path) -> Vec<String> {
+    #[cfg(test)]
+    if let Some(p) = in_temp(p) {
+        return names(p);
+    }
     // 리눅스에서 화면을 시험할 때 이 폴더를 드라이브로 본다
     #[cfg(debug_assertions)]
     if let Some(d) = std::env::var_os("NDIR_SYSROOT") {
@@ -47,6 +51,11 @@ fn parts(p: &Path) -> Vec<String> {
         }
     }
     names(p)
+}
+/// 시험용 임시 폴더는 Windows 에서는 AppData, Mac 에서는 시스템 폴더 안에 있으므로, 시험할 때는 그곳을 드라이브 맨 위로 본다
+#[cfg(test)]
+fn in_temp(p: &Path) -> Option<&Path> {
+    p.strip_prefix(std::env::temp_dir()).ok()
 }
 fn names(p: &Path) -> Vec<String> {
     p.components()
@@ -118,6 +127,10 @@ fn by_place(v: &[String]) -> Zone {
 }
 #[cfg(target_os = "macos")]
 fn mac_place(p: &Path) -> Option<Zone> {
+    #[cfg(test)]
+    if in_temp(p).is_some() {
+        return None;
+    }
     if p.components()
         .any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes")
     {
