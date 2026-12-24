@@ -193,35 +193,51 @@ fn part_name(n: &str) -> bool {
     ];
     NAMES.contains(&n) || n.starts_with(|c: char| c.is_ascii_digit()) && n.contains('.')
 }
-/// 고른 폴더의 위쪽 폴더 p 가 프로그램 폴더인가 (훑는 범위 밖이라 여기서 읽어 본다)
-fn above(p: &Path) -> Option<Zone> {
-    let look = |p: &Path| {
-        let (mut files, mut subs): (Vec<String>, Vec<String>) = (vec![], vec![]);
-        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            match e.file_type() {
-                Ok(t) if t.is_dir() => subs.push(n),
-                _ => files.push(n),
-            }
+/// 폴더를 하나 읽어 본다 (훑는 범위 밖의 위쪽 폴더용)
+fn look(p: &Path) -> (Fact, Vec<String>) {
+    let (mut files, mut subs): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => subs.push(n),
+            _ => files.push(n),
         }
-        let f: Vec<&str> = files.iter().map(String::as_str).collect();
-        let s: Vec<&str> = subs.iter().map(String::as_str).collect();
-        (fact(p, &f, &s), subs)
-    };
-    let (f, subs) = look(p);
-    if f.place != Zone::Mine {
-        return Some(f.place);
     }
-    if f.dev {
-        return Some(Zone::Dev);
+    let f: Vec<&str> = files.iter().map(String::as_str).collect();
+    let s: Vec<&str> = subs.iter().map(String::as_str).collect();
+    (fact(p, &f, &s), subs)
+}
+/// 바로 아래(실행 파일이 옆에 있을 때)나 bin 같은 이름의 폴더 안에 부품(dll)이 있는가
+fn parts_below(p: &Path, f: &Fact, subs: &[String], deep: usize) -> bool {
+    subs.iter().take(200).any(|s| {
+        if !f.exe && !part_name(&s.to_lowercase()) {
+            return false;
+        }
+        let q = p.join(s);
+        let (g, more) = look(&q);
+        g.place == Zone::Mine && !g.loose && (g.dll || deep > 0 && parts_below(&q, &g, &more, deep - 1))
+    })
+}
+/// 고른 폴더의 위쪽을 보고 정한다 → (프로그램·개발 폴더 안이면 그 구분, 가까운 위 폴더에 실행 파일이 있으면 4에서 한 단계마다 1씩 줄인 값)
+fn above(root: &Path) -> (Option<Zone>, u8) {
+    let (mut zone, mut near) = (None, 0);
+    for (k, p) in root.ancestors().skip(1).enumerate() {
+        let (f, subs) = look(p);
+        if f.place != Zone::Mine {
+            zone = zone.or(Some(f.place));
+        } else if f.dev {
+            zone = zone.or(Some(Zone::Dev));
+        } else if !f.loose && (f.dll || parts_below(p, &f, &subs, 2)) {
+            zone = zone.or(Some(Zone::Program));
+        }
+        if f.loose || zone.is_some() {
+            break;
+        }
+        if f.exe && near == 0 {
+            near = 4u8.saturating_sub(k as u8);
+        }
     }
-    let below = || {
-        subs.iter().take(200).any(|s| {
-            let (g, _) = look(&p.join(s));
-            g.dll && g.place == Zone::Mine && (f.exe || g.bin)
-        })
-    };
-    (!f.loose && (f.dll || below())).then_some(Zone::Program)
+    (zone, near)
 }
 /// 폴더마다 드는 곳을 정한다. 번호는 위 폴더가 언제나 더 작다.
 /// → (드는 곳, 자기나 가까운 위 폴더에 실행 파일이 있는가)
@@ -244,8 +260,9 @@ pub fn settle(root: &Path, up: &[usize], f: &[Fact]) -> (Vec<Zone>, Vec<bool>) {
             prog[k] = true;
         }
     }
-    let first = root.ancestors().skip(1).find_map(above);
-    let (mut z, mut near) = (vec![Zone::Mine; n], vec![false; n]);
+    let (first, by) = above(root);
+    // 실행 파일이 있는 폴더에서 세 단계 아래까지를 가깝다고 본다
+    let (mut z, mut near) = (vec![Zone::Mine; n], vec![0u8; n]);
     for i in 0..n {
         let top = if i == 0 { first } else { Some(z[up[i]]) };
         z[i] = match (f[i].place, top) {
@@ -254,9 +271,14 @@ pub fn settle(root: &Path, up: &[usize], f: &[Fact]) -> (Vec<Zone>, Vec<bool>) {
             (Zone::Mine, _) if f[i].dev => Zone::Dev,
             (p, _) => p,
         };
-        near[i] = !f[i].loose && (f[i].exe || i != 0 && near[up[i]]);
+        let from = if i == 0 { by } else { near[up[i]] };
+        near[i] = match (f[i].loose, f[i].exe) {
+            (true, _) => 0,
+            (_, true) => 4,
+            _ => from.saturating_sub(1),
+        };
     }
-    (z, near)
+    (z, near.into_iter().map(|x| x > 0).collect())
 }
 
 /// 사람이 만들거나 받아 두는 종류의 파일인가. ts 는 영상이 아니라 코드로 본다
@@ -264,7 +286,8 @@ fn personal(ext: &str) -> bool {
     ext != "ts" && ["문서", "사진·그림", "동영상", "음악·녹음", "압축 파일"].contains(&usage::kind_of(ext))
 }
 /// 파일이 어디에 드는가. dir = 그 파일이 있는 폴더, system = 시스템 속성이 붙어 있음
-pub fn file(dir: Zone, at: &Path, name: &str, system: bool) -> Zone {
+/// near = 가까운 위 폴더에 실행 파일이 있음
+pub fn file(dir: Zone, near: bool, at: &Path, name: &str, system: bool) -> Zone {
     let low = name.to_lowercase();
     let ext = low.rsplit_once('.').map_or("", |x| x.1);
     match dir {
@@ -280,6 +303,8 @@ pub fn file(dir: Zone, at: &Path, name: &str, system: bool) -> Zone {
                 || top && (low.starts_with("dumpstack.log") || low == "bootmgr" || low == "bootnxt")
             {
                 Zone::System
+            } else if near && !personal(ext) {
+                Zone::Program // 실행 파일 가까이에 있는, 무엇인지 모르는 파일은 그 프로그램의 자료로 본다
             } else {
                 Zone::Mine
             }
@@ -367,14 +392,19 @@ mod tests {
     #[test]
     fn files() {
         let root = Path::new("/");
-        assert_eq!(file(Zone::Mine, root, "hiberfil.sys", true), Zone::Memory);
-        assert_eq!(file(Zone::Mine, root, "보고서.hwp", false), Zone::Mine);
-        assert_eq!(file(Zone::Mine, root, "NTUSER.DAT", false), Zone::System);
-        assert_eq!(file(Zone::Mine, root, "비밀.bin", true), Zone::System);
-        assert_eq!(file(Zone::Dev, Path::new("/일/앱"), "발표.mp4", false), Zone::Mine);
-        assert_eq!(file(Zone::Dev, Path::new("/일/앱"), "main.ts", false), Zone::Dev);
-        assert_eq!(file(Zone::Dev, Path::new("/일/앱/node_modules/a"), "a.zip", false), Zone::Dev);
-        assert_eq!(file(Zone::Program, root, "설명.pdf", false), Zone::Program);
+        assert_eq!(file(Zone::Mine, false, root, "hiberfil.sys", true), Zone::Memory);
+        assert_eq!(file(Zone::Mine, false, root, "보고서.hwp", false), Zone::Mine);
+        assert_eq!(file(Zone::Mine, false, root, "NTUSER.DAT", false), Zone::System);
+        assert_eq!(file(Zone::Mine, false, root, "비밀.bin", true), Zone::System);
+        assert_eq!(file(Zone::Dev, false, Path::new("/일/앱"), "발표.mp4", false), Zone::Mine);
+        assert_eq!(file(Zone::Dev, false, Path::new("/일/앱"), "main.ts", false), Zone::Dev);
+        assert_eq!(
+            file(Zone::Dev, false, Path::new("/일/앱/node_modules/a"), "a.zip", false),
+            Zone::Dev
+        );
+        assert_eq!(file(Zone::Mine, true, root, "four.pak", false), Zone::Program);
+        assert_eq!(file(Zone::Mine, true, root, "휴가.mp4", false), Zone::Mine);
+        assert_eq!(file(Zone::Program, false, root, "설명.pdf", false), Zone::Program);
     }
     #[test]
     fn advice() {

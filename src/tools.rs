@@ -370,10 +370,27 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
             let d = f.parent().unwrap_or(f);
             *seen.entry(d.to_path_buf()).or_insert_with(|| find_only(d).is_none())
         };
-        let (mut ok, mut nobin) = (vec![], 0);
+        let (mut ok, mut nobin, mut big) = (vec![], 0, 0);
+        // 휴지통 한도를 넘기면 그 파일이나 먼저 버린 파일이 완전히 지워진다. 한도 안에서만 보낸다
+        #[cfg(windows)]
+        let mut room = std::collections::HashMap::new();
+        #[cfg(windows)]
+        let mut fits = |s: &dups::Stamp| {
+            let top = s.path.components().next().map(|c| c.as_os_str().to_owned());
+            let left = room.entry(top).or_insert_with(|| win::bin_limit(&s.path));
+            let ok = s.size <= *left;
+            if ok {
+                *left -= s.size;
+            }
+            ok
+        };
+        #[cfg(not(windows))]
+        let mut fits = |_: &dups::Stamp| true;
         for s in &v {
             if !place(&s.path) {
                 nobin += 1;
+            } else if !fits(s) {
+                big += 1;
             } else {
                 ok.push(s.clone());
             }
@@ -389,6 +406,7 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
         let why = [
             (left, "쓰는 중이거나, 그사이 바뀌었거나, 휴지통에 넣을 수 없거나, 중지해서"),
             (nobin, "휴지통이 없는 곳에 있어서"),
+            (big, "휴지통 한도를 넘어서"),
         ];
         let why = why
             .iter()

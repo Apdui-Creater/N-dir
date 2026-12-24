@@ -6,28 +6,17 @@ on:
 permissions:
   contents: read
 jobs:
-  shots:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: target
-          key: probe-${{ github.sha }}
-          restore-keys: probe-
-      - run: cargo build --release --locked
-      - shell: pwsh
-        run: ./shots.ps1
   trash:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --locked trash_warns -- --ignored --nocapture --test-threads 1
-      - run: cargo test --locked trash_speed -- --ignored --nocapture --test-threads 1
-        timeout-minutes: 8
-      - run: |
-          reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket" /v NukeOnDelete /t REG_DWORD /d 1 /f
-          reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v NoRecycleFiles /t REG_DWORD /d 1 /f
-          cargo test --locked trash_off -- --ignored --nocapture --test-threads 1
+      - shell: pwsh
+        run: |
+          cargo test --locked trash_big -- --ignored --nocapture --test-threads 1
+          $id = (mountvol C: /L).Trim() -replace '.*Volume', '' -replace '\\$', ''
+          $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$id"
+          "WARN 키 $k 있음 $(Test-Path $k) 값 $((Get-ItemProperty $k -ErrorAction Ignore).MaxCapacity)"
+          New-Item $k -Force | Out-Null
+          Set-ItemProperty $k MaxCapacity 5 -Type DWord; Set-ItemProperty $k NukeOnDelete 0 -Type DWord
+          cargo test --locked trash_big -- --ignored --nocapture --test-threads 1
