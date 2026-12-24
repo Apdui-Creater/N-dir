@@ -25,6 +25,7 @@ mod walk;
 mod widgets;
 #[cfg(windows)]
 mod win;
+mod zone;
 
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, vec2,

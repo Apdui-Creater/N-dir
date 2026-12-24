@@ -479,6 +479,14 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
 }
 fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
     let _quiet = crate::drives::Quiet::new();
+    delete_raw(paths, flags) == (true, false)
+}
+/// 사용자가 도중에 그만두게 했는가
+fn delete_stopped(paths: &[PathBuf], flags: u16) -> bool {
+    delete_raw(paths, flags).1
+}
+/// → (끝까지 함, 사용자가 그만두거나 건너뜀)
+fn delete_raw(paths: &[PathBuf], flags: u16) -> (bool, bool) {
     use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];
@@ -492,7 +500,8 @@ fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from.as_ptr();
         op.fFlags = flags;
-        SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
+        let rc = SHFileOperationW(&mut op);
+        (rc == 0, op.fAnyOperationsAborted != 0)
     }
 }
 
@@ -1626,8 +1635,17 @@ pub fn on_google_drive(p: &Path) -> bool {
     drive_root(p).is_some_and(|r| volume_label(&r).to_lowercase().contains("google drive"))
 }
 /// 휴지통으로 보냄. 휴지통에 넣을 수 없어 완전히 지워질 파일이면 Windows 가 먼저 묻는다(FOF_WANTNUKEWARNING)
+/// N-dir 의 확인 화면을 거친 뒤 조금씩 나눠 부르므로 Windows 의 진행 창(0x4)과 되묻기(0x10)는 띄우지 않는다.
+/// 작업 스레드에서 부른다. → 거짓이면 사용자가 그만두게 함
 pub fn trash_only(paths: &[PathBuf]) -> bool {
-    delete_with(paths, 0x40 | 0x4000)
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    let _quiet = crate::drives::Quiet::new();
+    let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let ok = !delete_stopped(paths, 0x40 | 0x4000 | 0x10 | 0x4);
+    if co.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    ok
 }
 
 /// (여유, 전체) 바이트

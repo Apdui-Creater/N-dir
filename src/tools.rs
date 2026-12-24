@@ -1,5 +1,7 @@
 //! 도구 창 넷: 조건으로 선택, 저장 공간 분석, 중복 파일 찾기, 폴더 비교. 오래 걸리는 일은 다른 스레드에서 한다
 use super::*;
+use crate::zone::{Why, Zone};
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 /// 다른 스레드에서 도는 일 하나
@@ -49,6 +51,13 @@ pub(crate) struct UsageWin {
     job: Option<Job<usage::Usage, usage::Prog>>,
     got: Option<usage::Usage>,
     space: Option<(u64, u64)>,
+    /// 삭제 추천에서 보고 있는 까닭과 고른 파일
+    why: Option<Why>,
+    pick: HashSet<PathBuf>,
+    confirm: bool,
+    since: Option<std::time::Instant>,
+    del: Option<Job<(HashSet<PathBuf>, usize), dups::Prog>>,
+    msg: String,
 }
 pub(crate) struct DupWin {
     pub root: Option<PathBuf>,
@@ -60,7 +69,7 @@ pub(crate) struct DupWin {
     /// 확인 화면이 뜬 시각. 단추를 빠르게 두 번 눌러 확인을 건너뛰지 않도록 잠깐은 실행 단추를 막는다
     since: Option<std::time::Instant>,
     check: Option<Job<dups::Checked, dups::Prog>>,
-    del: Option<Job<Vec<PathBuf>, ()>>, // 휴지통으로 보내는 중 (Windows 는 Windows 가 진행 창을 띄움)
+    del: Option<Job<(HashSet<PathBuf>, usize), dups::Prog>>, // 휴지통으로 보내는 중 → (없어진 파일, 그대로 남은 수)
     /// 지우지 않고 찾기만 하는 까닭
     only: Arc<Mutex<Option<&'static str>>>,
     msg: String,
@@ -299,12 +308,18 @@ impl UsageWin {
     fn new(root: Option<PathBuf>) -> Self {
         UsageWin {
             root,
-            tab: 0,
+            tab: SUM,
             at: 0,
             old: 0,
             job: None,
             got: None,
             space: None,
+            why: None,
+            pick: Default::default(),
+            confirm: false,
+            since: None,
+            del: None,
+            msg: String::new(),
         }
     }
     fn start(&mut self, ctx: &egui::Context) {
@@ -313,14 +328,77 @@ impl UsageWin {
         }
         let Some(r) = self.root.clone() else { return };
         (self.got, self.at) = (None, 0);
+        (self.why, self.confirm) = (None, false);
+        self.pick.clear();
+        self.msg.clear();
         self.job = Some(Job::start(ctx, move |c, p| usage::measure(&r, index::now(), c, p)));
     }
 }
+impl UsageWin {
+    /// 고른 파일 (경로, 크기, 수정 시각)
+    fn picked(&self) -> Vec<(PathBuf, u64, i64)> {
+        let v = self.got.iter().flat_map(|u| &u.tips).flat_map(|t| &t.items);
+        v.filter(|x| self.pick.contains(&x.path))
+            .map(|x| (x.path.clone(), x.size, x.mtime))
+            .collect()
+    }
+    /// 고른 파일을 휴지통으로 보내기 시작한다
+    fn send(&mut self, ctx: &egui::Context) {
+        let v = self.picked();
+        self.confirm = false;
+        self.msg.clear();
+        self.del = Some(Job::start(ctx, move |stop, p: &dups::Prog| {
+            p.heads.store(v.len(), Ordering::Relaxed);
+            send_to_bin(&usage::same_now(&v), v.len(), stop, p)
+        }));
+    }
+}
+/// 휴지통이 있는 자리의 파일만 휴지통으로 보낸다 → (없어진 파일, 그대로 남은 수)
+fn send_to_bin(v: &[PathBuf], asked: usize, stop: &AtomicBool, p: &dups::Prog) -> (HashSet<PathBuf>, usize) {
+    // 고른 폴더 안에 따로 연결해 둔 네트워크 폴더 등이 있을 수 있으므로 파일이 있는 폴더마다 한 번 더 본다
+    let mut seen = std::collections::HashMap::new();
+    let ok: Vec<PathBuf> = v
+        .iter()
+        .filter(|f| {
+            let d = f.parent().unwrap_or(f);
+            *seen.entry(d.to_path_buf()).or_insert_with(|| find_only(d).is_none())
+        })
+        .cloned()
+        .collect();
+    // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
+    #[cfg(windows)]
+    let send = win::trash_only;
+    #[cfg(not(windows))]
+    let send = |v: &[PathBuf]| {
+        ops::to_trash_all(v);
+        true
+    };
+    let gone = dups::trash(&ok, stop, p, send);
+    let left = asked - gone.len();
+    (gone, left)
+}
+/// 휴지통이나 Windows 저장소 설정을 연다
+fn open_place(what: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(what).spawn();
+    #[cfg(target_os = "macos")]
+    if let Some(h) = std::env::var_os("HOME") {
+        let _ = what;
+        let _ = std::process::Command::new("open").arg(Path::new(&h).join(".Trash")).spawn();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = what;
+}
+
 impl DupWin {
     fn new(root: Option<PathBuf>) -> Self {
         DupWin {
             root,
-            opt: Default::default(),
+            // 작은 파일은 수가 많아 오래 걸리고, 지워도 자리가 거의 나지 않는다
+            opt: dups::Opt {
+                min: 100 << 10,
+                ..Default::default()
+            },
             job: None,
             got: None,
             rows: vec![],
@@ -332,7 +410,7 @@ impl DupWin {
             msg: String::new(),
         }
     }
-    pub(crate) fn start(&mut self, ctx: &egui::Context) {
+    pub(crate) fn start(&mut self, ctx: &egui::Context, ix: Option<Arc<index::Index>>) {
         let Some(r) = self.root.clone() else { return };
         self.got = None;
         self.rows.clear();
@@ -348,7 +426,7 @@ impl DupWin {
                 all_cloud: opt.all_cloud || why.is_some_and(|w| w.starts_with("Google")),
                 ..opt
             };
-            dups::find(&r, &opt, c, p)
+            dups::find(&r, &opt, ix.as_deref(), c, p)
         }));
     }
     fn flatten(&mut self) {
@@ -434,9 +512,10 @@ pub(crate) enum ToolAct {
     PickOpen,
     PickGo,
     UsageOpen,
+    UsageGone(HashSet<PathBuf>, usize),
     DupsOpen,
     DupsDelete(Vec<PathBuf>),
-    DupsGone(Vec<PathBuf>), // 휴지통으로 보내기가 끝남 (보내려던 파일)
+    DupsGone(HashSet<PathBuf>, usize), // 휴지통으로 보내기가 끝남 (없어진 파일, 그대로 남은 수)
     CmpOpen,
     CmpCopy,
     Type(String),
@@ -456,6 +535,12 @@ impl Tools {
     }
 }
 impl App {
+    /// 없어진 파일이 있던 폴더를 다시 읽는다
+    fn reload_parents(&mut self, ctx: &egui::Context, gone: &HashSet<PathBuf>) {
+        let dirs = gone.iter().filter_map(|f| f.parent().map(Path::to_path_buf));
+        let dirs: Vec<PathBuf> = dirs.collect::<BTreeSet<_>>().into_iter().collect();
+        self.reload_dirs(ctx, &dirs, &[]);
+    }
     /// 도구 창의 단추와 메뉴가 부르는 동작
     pub(crate) fn tool_act(&mut self, ctx: &egui::Context, a: ToolAct) {
         let here = real(self.cur_dir(self.active));
@@ -522,34 +607,29 @@ impl App {
                 front("ndir-dups");
             }
             ToolAct::DupsDelete(v) => {
-                // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
-                #[cfg(windows)]
-                {
-                    win::trash_only(&v);
-                    self.tool_act(ctx, ToolAct::DupsGone(v));
-                }
-                #[cfg(not(windows))]
                 if let Some(d) = &mut self.tools.dups {
-                    d.del = Some(Job::start(ctx, move |_, _: &()| {
-                        // 고른 폴더 안에 따로 연결해 둔 네트워크 폴더 등이 있을 수 있으므로 파일이 있는 폴더마다 한 번 더 본다
-                        let mut seen = std::collections::HashMap::new();
-                        let ok: Vec<PathBuf> = v
-                            .iter()
-                            .filter(|f| {
-                                let d = f.parent().unwrap_or(f);
-                                *seen.entry(d.to_path_buf()).or_insert_with(|| find_only(d).is_none())
-                            })
-                            .cloned()
-                            .collect();
-                        ops::to_trash_all(&ok);
-                        v
+                    d.del = Some(Job::start(ctx, move |stop, p: &dups::Prog| {
+                        p.heads.store(v.len(), Ordering::Relaxed);
+                        send_to_bin(&v, v.len(), stop, p)
                     }));
                 }
             }
-            ToolAct::DupsGone(v) => {
-                let gone: std::collections::HashSet<PathBuf> =
-                    v.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned().collect();
-                let left = v.len() - gone.len();
+            ToolAct::UsageGone(gone, left) => {
+                if let Some(w) = &mut self.tools.usage {
+                    let size = w.got.as_mut().map_or(0, |u| u.moved(&gone));
+                    w.pick.retain(|p| !gone.contains(p));
+                    w.msg = format!(
+                        "{}개({})를 휴지통으로 옮겼습니다. 휴지통을 비우면 남은 공간이 늘어납니다.",
+                        gone.len(),
+                        fsx::human(size)
+                    );
+                    if left > 0 {
+                        w.msg += &format!(" {left}개는 쓰는 중이거나 그사이 바뀌어 그대로 두었습니다.");
+                    }
+                }
+                self.reload_parents(ctx, &gone);
+            }
+            ToolAct::DupsGone(gone, left) => {
                 if let Some(d) = &mut self.tools.dups {
                     let mut freed = 0;
                     if let Some(f) = &mut d.got {
@@ -568,13 +648,7 @@ impl App {
                         format!("{s} {}", d.msg)
                     };
                 }
-                let dirs: Vec<PathBuf> = gone
-                    .iter()
-                    .filter_map(|f| f.parent().map(Path::to_path_buf))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                self.reload_dirs(ctx, &dirs, &[]);
+                self.reload_parents(ctx, &gone);
             }
             ToolAct::CmpOpen => {
                 if self.tools.cmp.is_none() {
@@ -810,12 +884,20 @@ impl App {
             w.space = u.root.parent().is_none().then(|| space(&u.root)).flatten();
             w.got = Some(u);
         }
-        if w.job.is_some() {
+        if let Some((gone, left)) = take(&mut w.del) {
+            acts.push(Act::Tool(ToolAct::UsageGone(gone, left)));
+        }
+        hold(ctx, w.confirm, &mut w.since);
+        if w.job.is_some() || w.del.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
-        let (mut open, mut start) = (true, false);
+        let (mut open, mut start, mut send) = (true, false, false);
         subwin(ctx, "ndir-usage", "저장 공간 분석", [820.0, 540.0], &mut open, |ui| {
-            if let Some(p) = place(ui, &w.root, &here, &drives, true) {
+            if w.confirm {
+                usage_confirm(ui, w, &mut send);
+                return;
+            }
+            if let Some(p) = place(ui, &w.root, &here, &drives, w.del.is_none()) {
                 w.root = Some(p);
                 start = true;
             }
@@ -832,7 +914,10 @@ impl App {
                     ));
                     return;
                 }
-                if ui.add_enabled(w.root.is_some(), egui::Button::new("다시 계산")).clicked() {
+                if ui
+                    .add_enabled(w.root.is_some() && w.del.is_none(), egui::Button::new("다시 계산"))
+                    .clicked()
+                {
                     start = true;
                 }
                 if let Some(u) = &w.got {
@@ -852,7 +937,14 @@ impl App {
             ui.separator();
             let Some(u) = &w.got else { return };
             ui.horizontal(|ui| {
-                for (k, l) in [(0, "폴더별 용량"), (1, "큰 파일"), (2, "유형별 비중"), (3, "오래된 파일")] {
+                for (k, l) in [
+                    (SUM, "요약"),
+                    (TIP, "삭제 추천"),
+                    (1, "내 큰 파일"),
+                    (3, "오래된 파일"),
+                    (2, "유형별 비중"),
+                    (0, "폴더별 용량"),
+                ] {
                     ui.selectable_value(&mut w.tab, k, l);
                 }
             });
@@ -865,6 +957,14 @@ impl App {
             };
             let part = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f32 / b as f32 };
             match w.tab {
+                SUM => {
+                    let mut to = None;
+                    usage_sum(ui, u, w.space, &mut to);
+                    if let Some(t) = to {
+                        w.tab = t;
+                    }
+                }
+                TIP => usage_tips(ui, u, &mut w.why, &mut w.pick, &mut w.confirm, &w.del, &w.msg, acts),
                 0 => {
                     let n = &u.nodes[w.at.min(u.nodes.len() - 1)];
                     let mut to = None;
@@ -881,13 +981,16 @@ impl App {
                     let extra = (n.own_files > 0) as usize;
                     list(ui, "usage-dirs", n.kids.len() + extra, 22.0, |ui, i| {
                         let (r, resp) = row(ui);
-                        let (name, size, files, bad) = match n.kids.get(i) {
+                        let (name, size, files, bad, col) = match n.kids.get(i) {
                             Some(&k) => {
                                 let c = &u.nodes[k];
                                 let name = c.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                                (name, c.size, c.files, c.bad)
+                                match zone_name(c.zone) {
+                                    Some(z) => (format!("{name}  ({z})"), c.size, c.files, c.bad, GRAY),
+                                    None => (name, c.size, c.files, c.bad, INK),
+                                }
                             }
-                            None => ("(이 폴더 바로 아래 파일)".to_string(), n.own, n.own_files, false),
+                            None => ("(이 폴더 바로 아래 파일)".to_string(), n.own, n.own_files, false, GRAY),
                         };
                         let p = part(size, n.size);
                         let x = r.width() - 330.0;
@@ -895,7 +998,7 @@ impl App {
                         cells(
                             ui,
                             Rect::from_min_max(r.min, Pos2::new(r.min.x + x, r.max.y)),
-                            &[(0.0, Align::Min, &name, if i < n.kids.len() { INK } else { GRAY })],
+                            &[(0.0, Align::Min, &name, col)],
                         );
                         cells(
                             ui,
@@ -929,7 +1032,7 @@ impl App {
                     list(ui, "usage-kinds", u.kinds.len(), 22.0, |ui, i| {
                         let k = &u.kinds[i];
                         let (r, resp) = row(ui);
-                        let p = part(k.size, u.nodes[0].size);
+                        let p = part(k.size, u.of(Zone::Mine));
                         bar(ui, r, 90.0, p);
                         let ex = |n: usize| {
                             k.exts
@@ -951,11 +1054,14 @@ impl App {
                         );
                         resp.on_hover_text(ex(30).join("\n"));
                     });
-                    note(ui, "줄에 마우스를 올리면 확장자별 크기를 볼 수 있습니다.");
+                    note(
+                        ui,
+                        "내 파일만 센 값입니다. 줄에 마우스를 올리면 확장자별 크기를 볼 수 있습니다.",
+                    );
                 }
                 t => {
                     let v = if t == 1 {
-                        note(ui, format!("가장 큰 파일 {}개", u.big.len()));
+                        note(ui, format!("내 파일 가운데 가장 큰 {}개", u.big.len()));
                         &u.big
                     } else {
                         ui.horizontal(|ui| {
@@ -971,7 +1077,7 @@ impl App {
                     note(
                         ui,
                         format!(
-                            "두 번 누르면 활성 창에서 그 파일을 보여 줍니다. 큰 것부터 {}개까지 나옵니다.",
+                            "두 번 누르면 활성 창에서 그 파일을 보여 줍니다. 큰 것부터 {}개까지 나오고, 시스템·프로그램 파일은 뺐습니다.",
                             usage::TOP
                         ),
                     );
@@ -981,8 +1087,14 @@ impl App {
         if start {
             w.start(ctx);
         }
+        if send {
+            w.send(ctx);
+        }
         if !open {
             if let Some(j) = &w.job {
+                j.stop();
+            }
+            if let Some(j) = &w.del {
                 j.stop();
             }
             self.tools.usage = None;
@@ -995,6 +1107,14 @@ impl App {
         let Some(w) = &mut self.tools.dups else { return };
         if let Some(f) = take(&mut w.job) {
             w.got = Some(f);
+            w.flatten();
+        } else if let Some(groups) = w.job.as_ref().and_then(|j| j.prog.take_early()) {
+            // 내용을 비교하는 동안 볼 후보. 끝나면 확인한 결과로 바뀐다
+            w.got = Some(dups::Found {
+                groups,
+                guess: true,
+                ..Default::default()
+            });
             w.flatten();
         }
         // 확인이 막 끝난 순간에 누른 [중지]도 놓치지 않는다
@@ -1016,11 +1136,11 @@ impl App {
                 acts.push(Act::Tool(ToolAct::DupsDelete(c.ok)));
             }
         }
-        if let Some(v) = take(&mut w.del) {
-            acts.push(Act::Tool(ToolAct::DupsGone(v)));
+        if let Some((gone, left)) = take(&mut w.del) {
+            acts.push(Act::Tool(ToolAct::DupsGone(gone, left)));
         }
         hold(ctx, w.confirm, &mut w.since);
-        if w.job.is_some() || w.check.is_some() {
+        if w.job.is_some() || w.check.is_some() || w.del.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let only = w.only.lock().ok().and_then(|o| *o);
@@ -1057,10 +1177,25 @@ impl App {
                         }
                     });
                     ui.checkbox(&mut w.opt.same_name, "이름도 같은 것만");
+                    ui.checkbox(&mut w.opt.dev, "개발 폴더도 찾기").on_hover_text(
+                        "프로그램을 개발하는 폴더(package.json, .git 등이 있는 폴더)와 node_modules 같은 부품 폴더입니다.\n같은 파일이 자리마다 있어야 해서, 지우면 프로그램이 깨질 수 있습니다.",
+                    );
                 });
-                if w.del.is_some() {
+            });
+            // 진행 상황은 길어질 수 있어 줄을 따로 쓴다
+            ui.horizontal(|ui| {
+                if let Some(j) = &w.del {
+                    let halt = j.cancel.load(Ordering::Relaxed);
+                    if ui.add_enabled(!halt, egui::Button::new("중지")).clicked() {
+                        j.stop();
+                    }
                     ui.spinner();
-                    ui.label("휴지통으로 보내는 중…");
+                    let n = |a: &std::sync::atomic::AtomicUsize| a.load(Ordering::Relaxed);
+                    let (done, all) = (n(&j.prog.files), n(&j.prog.heads));
+                    ui.label(format!(
+                        "휴지통으로 보내는 중… {done} / {all}개{}",
+                        j.prog.left(done as u64, all as u64)
+                    ));
                 }
                 let j = w.job.as_ref().map(|j| (&j.cancel, &j.prog));
                 if let Some((stop, p)) = j.or(w.check.as_ref().map(|j| (&j.cancel, &j.prog))) {
@@ -1070,11 +1205,37 @@ impl App {
                     ui.spinner();
                     let (done, all) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
                     ui.label(if w.check.is_some() {
-                        format!("지우기 전에 다시 비교하는 중… {} / {}", fsx::human(done), fsx::human(all))
+                        format!(
+                            "지우기 전에 다시 비교하는 중… {} / {}{}",
+                            fsx::human(done),
+                            fsx::human(all),
+                            p.left(done, all)
+                        )
+                    } else if p.reading.load(Ordering::Relaxed) && all == 0 {
+                        let n = |a: &std::sync::atomic::AtomicUsize| a.load(Ordering::Relaxed);
+                        let (done, all) = (n(&p.headed), n(&p.heads));
+                        format!(
+                            "2/3 크기가 같은 파일을 비교하는 중… {done} / {all}개{}",
+                            p.left(done as u64, all as u64)
+                        )
                     } else if p.reading.load(Ordering::Relaxed) {
-                        format!("내용을 비교하는 중… {} / {}", fsx::human(done), fsx::human(all))
+                        format!(
+                            "3/3 내용을 끝까지 비교하는 중… {} / {}{}",
+                            fsx::human(done),
+                            fsx::human(all),
+                            p.left(done, all)
+                        )
                     } else {
-                        format!("파일 목록을 읽는 중… {}개", p.files.load(Ordering::Relaxed))
+                        // 전체 수는 색인에 있는 파일 수라 조금 다를 수 있다
+                        let (done, all) = (p.files.load(Ordering::Relaxed), p.expect.load(Ordering::Relaxed));
+                        if done < all {
+                            format!(
+                                "1/3 파일 목록을 읽는 중… {done} / 약 {all}개{}",
+                                p.left(done as u64, all as u64)
+                            )
+                        } else {
+                            format!("1/3 파일 목록을 읽는 중… {done}개")
+                        }
                     });
                 }
             });
@@ -1096,6 +1257,10 @@ impl App {
                             "숨김 파일과 Windows·Program Files 같은 시스템 폴더는 찾지 않습니다."
                         },
                     );
+                    note(
+                        ui,
+                        "크기를 '모두'로 바꾸면 100 KB보다 작은 파일도 찾지만, 파일이 많아 오래 걸립니다.",
+                    );
                 }
                 return;
             };
@@ -1103,18 +1268,34 @@ impl App {
             let waste: u64 = f.groups.iter().map(dups::Group::waste).sum();
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(if sure == 0 {
+                    egui::RichText::new(if f.guess {
+                        format!("확인 전 후보 {}묶음", f.groups.len())
+                    } else if sure == 0 {
                         format!("파일 {}개 가운데 내용이 같은 파일이 없습니다", f.files)
                     } else {
                         format!("{sure}묶음, 하나씩만 남기면 {} 확보", fsx::human(waste))
                     })
                     .strong(),
                 );
+                if f.guess {
+                    note(ui, "크기가 같아 먼저 보여 줍니다. 내용까지 비교한 뒤에 고를 수 있습니다.");
+                }
                 if f.stopped {
                     ui.colored_label(RED, "중지해서 일부만 찾았습니다");
                 }
                 if f.cloud > 0 {
                     note(ui, format!("내용을 확인하지 못한 온라인 파일 {}개", f.cloud));
+                }
+                if !f.dev.is_empty() {
+                    let t = format!("개발 폴더 {}곳 제외", f.dev.len());
+                    ui.label(egui::RichText::new(t).size(11.5).color(GRAY)).on_hover_text(
+                        f.dev
+                            .iter()
+                            .take(30)
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
                 }
                 unread(ui, &f.unread, f.missed);
             });
@@ -1146,6 +1327,12 @@ impl App {
                     ui.painter().rect_filled(r, 0.0, Color32::from_rgb(232, 238, 244));
                     let s = if g.sure {
                         format!("같은 파일 {}개, 하나에 {}", g.items.len(), fsx::human(g.size))
+                    } else if g.guess {
+                        format!(
+                            "크기가 같은 파일 {}개, 하나에 {} (확인 전)",
+                            g.items.len(),
+                            fsx::human(g.size)
+                        )
                     } else {
                         format!(
                             "크기만 같음 {}개, 하나에 {} (온라인 전용 파일이 있어 내용은 확인 못 함)",
@@ -1204,7 +1391,7 @@ impl App {
             });
         });
         if start {
-            w.start(ctx);
+            w.start(ctx, self.index.clone());
         }
         if check {
             w.check(ctx);
@@ -1504,6 +1691,292 @@ fn files_ui(ui: &mut egui::Ui, id: &str, v: &[usage::Big], root: &Path, below: f
     });
 }
 
+const SUM: u8 = 4;
+const TIP: u8 = 5;
+fn zone_name(z: Zone) -> Option<&'static str> {
+    Some(match z {
+        Zone::Mine => return None,
+        Zone::System => "시스템",
+        Zone::Memory => "절전·가상 메모리",
+        Zone::Program => "프로그램",
+        Zone::App => "앱 데이터",
+        Zone::Dev => "개발 폴더",
+        Zone::Older => "이전 Windows",
+        Zone::Bin => "휴지통",
+    })
+}
+fn why_text(w: Why) -> (&'static str, &'static str) {
+    match w {
+        Why::Temp => (
+            "임시 파일",
+            "프로그램이 쓰고 남긴 파일 가운데 일주일 넘게 그대로인 것입니다. 대부분 지워도 됩니다.",
+        ),
+        Why::Partial => ("받다 만 파일", "내려받다가 멈춘 뒤 일주일이 지난 파일입니다. 지워도 됩니다."),
+        Why::Installer => (
+            "설치 파일",
+            "다운로드 폴더에 한 달 넘게 둔 설치 파일입니다. 설치를 마쳤다면 지워도 되고, 필요하면 다시 받을 수 있습니다.",
+        ),
+        Why::OldDown => (
+            "오래된 다운로드",
+            "다운로드 폴더에 6개월 넘게 둔 10 MB 이상 파일입니다. 필요한지 확인하고 고르세요.",
+        ),
+        Why::OldBig => (
+            "오래된 큰 파일",
+            "2년 넘게 고치지 않은 100 MB 이상 파일입니다. 필요한지 확인하고 고르세요.",
+        ),
+    }
+}
+/// 요약: 지우면 안 되는 것, 내 파일, 남은 공간을 한눈에
+fn usage_sum(ui: &mut egui::Ui, u: &usage::Usage, space: Option<(u64, u64)>, to: &mut Option<u8>) {
+    let c = Color32::from_rgb;
+    let mut sys = u.of(Zone::System);
+    let sum: u64 = u.zones.iter().map(|z| z.0).sum();
+    let used = space.map(|(free, all)| all.saturating_sub(free));
+    // Windows 폴더에는 이름이 여럿인 파일이 많아 더하면 실제보다 크다. 쓴 공간을 넘는 만큼은 거기서 뺀다
+    let mut hidden = 0;
+    if let Some(d) = used.filter(|_| !u.stopped) {
+        sys = sys.saturating_sub(sum.saturating_sub(d));
+        hidden = d.saturating_sub(sum);
+    }
+    #[cfg(target_os = "macos")]
+    let os = ("macOS", "macOS가 쓰는 파일");
+    #[cfg(not(target_os = "macos"))]
+    let os = ("Windows", "Windows가 쓰는 파일");
+    let keep = [
+        (os.0, os.1, sys, c(88, 104, 124)),
+        (
+            "절전·가상 메모리",
+            "Windows가 크기를 정하는 파일",
+            u.of(Zone::Memory),
+            c(118, 134, 154),
+        ),
+        ("프로그램", "설치한 프로그램과 그 부품", u.of(Zone::Program), c(146, 160, 178)),
+        (
+            "앱 데이터",
+            "프로그램의 설정과 기록 (임시 파일은 삭제 추천에서 지울 수 있음)",
+            u.of(Zone::App),
+            c(172, 184, 198),
+        ),
+        (
+            "개발 폴더",
+            "프로그램을 만드는 데 쓰는 부품",
+            u.of(Zone::Dev),
+            c(192, 202, 214),
+        ),
+        (
+            "확인하지 못한 공간",
+            "권한이 없어 읽을 수 없는 시스템 파일 등",
+            hidden,
+            c(210, 217, 225),
+        ),
+    ];
+    let tips: u64 = u.tips.iter().map(|t| t.size).sum();
+    let mine = [
+        ("내 파일", "문서, 사진, 영상 등", u.of(Zone::Mine), c(0, 131, 109)),
+        ("휴지통", "비우면 바로 남은 공간이 됩니다", u.of(Zone::Bin), c(226, 150, 60)),
+        (
+            "이전 Windows",
+            "Windows 저장소 설정에서 지울 수 있습니다",
+            u.of(Zone::Older),
+            c(200, 110, 70),
+        ),
+    ];
+    let all = space.map(|s| s.1).filter(|_| !u.stopped).unwrap_or(sum).max(1);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    ui.painter().rect_filled(r, 2.0, c(236, 239, 243));
+    let mut x = r.min.x;
+    for i in keep.iter().chain(&mine) {
+        let w = r.width() * (i.2 as f64 / all as f64) as f32;
+        let b = Rect::from_min_max(Pos2::new(x, r.min.y), Pos2::new((x + w).min(r.max.x), r.max.y));
+        ui.painter().rect_filled(b, 0.0, i.3);
+        x += w;
+    }
+    ui.add_space(6.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let line = |ui: &mut egui::Ui, (name, what, size, col): (&str, &str, u64, Color32)| {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+        let r = r.shrink2(vec2(4.0, 0.0));
+        let b = Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), vec2(10.0, 10.0));
+        ui.painter().rect_filled(b, 2.0, col);
+        cells(
+            ui,
+            Rect::from_min_max(Pos2::new(r.min.x + 30.0, r.min.y), r.max),
+            &[
+                (130.0, Align::Min, name, INK),
+                (0.0, Align::Min, what, GRAY),
+                (90.0, Align::Max, &fsx::human(size), INK),
+                (60.0, Align::Max, &format!("{:.1}%", size as f64 * 100.0 / all as f64), GRAY),
+            ],
+        );
+    };
+    let head = |ui: &mut egui::Ui, name: &str, size: u64| {
+        ui.add_space(4.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        ui.painter().rect_filled(r, 0.0, c(232, 237, 245));
+        cells(
+            ui,
+            r.shrink2(vec2(4.0, 0.0)),
+            &[
+                (0.0, Align::Min, name, INK),
+                (90.0, Align::Max, &fsx::human(size), INK),
+                (60.0, Align::Max, &format!("{:.1}%", size as f64 * 100.0 / all as f64), GRAY),
+            ],
+        );
+    };
+    head(ui, "지우면 안 되는 항목", keep.iter().map(|x| x.2).sum());
+    for i in keep.into_iter().filter(|x| x.2 > 0) {
+        line(ui, i);
+    }
+    head(ui, "내가 정리할 수 있는 항목", mine.iter().map(|x| x.2).sum());
+    for i in mine.into_iter().enumerate().filter(|(k, x)| *k == 0 || x.2 > 0) {
+        line(ui, i.1);
+    }
+    if let Some((free, _)) = space {
+        head(ui, "남은 공간", free);
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if ui
+            .add_enabled(tips > 0, egui::Button::new(format!("삭제 추천 보기 ({})", fsx::human(tips))))
+            .clicked()
+        {
+            *to = Some(TIP);
+        }
+        if ui.button("휴지통 열기").clicked() {
+            open_place("shell:RecycleBinFolder");
+        }
+        #[cfg(windows)]
+        if ui
+            .button("Windows 저장소 설정 열기")
+            .on_hover_text("Windows 업데이트가 남긴 파일처럼 시스템이 쓰던 파일은 여기서 안전하게 정리할 수 있습니다")
+            .clicked()
+        {
+            open_place("ms-settings:storagesense");
+        }
+    });
+    if u.shut > 0 {
+        ui.add_space(6.0);
+        note(
+            ui,
+            format!("시스템·프로그램 폴더 {}곳은 권한이 없어 일부를 읽지 못했습니다.", u.shut),
+        );
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn usage_tips(
+    ui: &mut egui::Ui,
+    u: &usage::Usage,
+    why: &mut Option<Why>,
+    pick: &mut HashSet<PathBuf>,
+    confirm: &mut bool,
+    del: &Option<Job<(HashSet<PathBuf>, usize), dups::Prog>>,
+    msg: &str,
+    acts: &mut Vec<Act>,
+) {
+    if !msg.is_empty() {
+        ui.label(msg);
+    }
+    let Some(t) = u.tips.iter().find(|t| Some(t.why) == *why).or(u.tips.first()) else {
+        ui.label("지우도록 권할 만한 파일이 없습니다.");
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        for x in &u.tips {
+            let l = format!("{} {}", why_text(x.why).0, fsx::human(x.size));
+            if ui.radio(x.why == t.why, l).clicked() {
+                *why = Some(x.why);
+            }
+        }
+    });
+    note(ui, why_text(t.why).1);
+    let live = del.is_none();
+    ui.horizontal(|ui| {
+        if ui.add_enabled(live, egui::Button::new("이 목록 모두 고르기")).clicked() {
+            pick.extend(t.items.iter().map(|x| x.path.clone()));
+        }
+        if ui
+            .add_enabled(live && !pick.is_empty(), egui::Button::new("선택 모두 풀기"))
+            .clicked()
+        {
+            pick.clear();
+        }
+        note(
+            ui,
+            if t.files > t.items.len() {
+                format!("모두 {}개 가운데 큰 것부터 {}개", t.files, t.items.len())
+            } else {
+                format!("{}개", t.files)
+            },
+        );
+    });
+    list(ui, "usage-tips", t.items.len(), 34.0, |ui, i| {
+        let x = &t.items[i];
+        let (r, resp) = row(ui);
+        let on = pick.contains(&x.path);
+        if tick(ui, r, i, on, live) {
+            if on {
+                pick.remove(&x.path);
+            } else {
+                pick.insert(x.path.clone());
+            }
+        }
+        let c = Rect::from_min_max(Pos2::new(r.min.x + 24.0, r.min.y), r.max);
+        file_cells(ui, c, &x.path, &u.root, Some(x.size), x.mtime);
+        reveal(resp, &x.path, acts);
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if let Some(j) = del {
+            if ui.button("중지").clicked() {
+                j.stop();
+            }
+            ui.spinner();
+            let (n, all) = (j.prog.files.load(Ordering::Relaxed), j.prog.heads.load(Ordering::Relaxed));
+            ui.label(format!(
+                "휴지통으로 보내는 중… {n} / {all}개{}",
+                j.prog.left(n as u64, all as u64)
+            ));
+            return;
+        }
+        let ok = ui.add_enabled(!pick.is_empty(), egui::Button::new("고른 파일을 휴지통으로…"));
+        *confirm |= ok.clicked();
+        let v = u.tips.iter().flat_map(|t| &t.items).filter(|x| pick.contains(&x.path));
+        let (n, s) = v.fold((0, 0), |a, x| (a.0 + 1, a.1 + x.size));
+        ui.label(format!("{n}개 선택, {}", fsx::human(s)));
+        note(ui, "두 번 누르면 활성 창에서 그 파일을 보여 줍니다.");
+    });
+}
+fn usage_confirm(ui: &mut egui::Ui, w: &mut UsageWin, send: &mut bool) {
+    let v = w.picked();
+    let sum: u64 = v.iter().map(|x| x.1).sum();
+    ui.label(
+        egui::RichText::new(format!("아래 {}개({})를 휴지통으로 보냅니다", v.len(), fsx::human(sum)))
+            .strong()
+            .size(14.0),
+    );
+    note(
+        ui,
+        "그사이 바뀐 파일은 지우지 않습니다. OneDrive처럼 동기화하는 폴더의 파일은 다른 기기에서도 사라집니다.",
+    );
+    ui.add_space(4.0);
+    let root = w.root.clone().unwrap_or_default();
+    list(ui, "usage-confirm", v.len(), 34.0, |ui, i| {
+        let (r, resp) = row(ui);
+        file_cells(ui, r, &v[i].0, &root, Some(v[i].1), v[i].2);
+        resp.on_hover_text(v[i].0.to_string_lossy());
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        *send = ui
+            .add_enabled(!v.is_empty() && ready(w.since), egui::Button::new("휴지통으로 보내기"))
+            .clicked();
+        if ui.button("돌아가기").clicked() {
+            w.confirm = false;
+        }
+    });
+}
+
 fn dups_confirm(ui: &mut egui::Ui, w: &mut DupWin, check: &mut bool) {
     let v: Vec<(&Path, u64, i64)> = w
         .got
@@ -1521,6 +1994,12 @@ fn dups_confirm(ui: &mut egui::Ui, w: &mut DupWin, check: &mut bool) {
         ui,
         "묶음마다 고르지 않은 파일은 그대로 남습니다. 보내기 직전에 내용을 다시 비교해, 달라진 파일은 지우지 않습니다.",
     );
+    if w.got.as_ref().is_some_and(|f| f.with_dev) {
+        ui.colored_label(
+            RED,
+            "개발 폴더까지 찾은 결과입니다. 개발 폴더의 파일을 지우면 그 프로그램이 실행되지 않을 수 있습니다.",
+        );
+    }
     ui.add_space(4.0);
     let root = w.root.clone().unwrap_or_default();
     list(ui, "dups-confirm", v.len(), 34.0, |ui, i| {
@@ -1606,7 +2085,24 @@ impl App {
             "usage" => {
                 self.tool_act(ctx, ToolAct::UsageOpen);
                 if let Some(u) = &mut self.tools.usage {
-                    u.tab = v.parse().unwrap_or(0);
+                    u.tab = v.parse().unwrap_or(SUM);
+                }
+            }
+            "usagepick" | "usageask" | "usagego" => {
+                if let Some(w) = &mut self.tools.usage {
+                    match op {
+                        "usagepick" => {
+                            w.pick = w
+                                .got
+                                .iter()
+                                .flat_map(|u| &u.tips)
+                                .flat_map(|t| &t.items)
+                                .map(|x| x.path.clone())
+                                .collect()
+                        }
+                        "usageask" => w.confirm = true,
+                        _ => w.send(ctx),
+                    }
                 }
             }
             "usageat" => {
@@ -1618,7 +2114,11 @@ impl App {
                 self.tool_act(ctx, ToolAct::DupsOpen);
                 if let Some(d) = &mut self.tools.dups {
                     d.opt.all_cloud = v == "cloud";
-                    d.start(ctx);
+                    d.opt.dev = v == "dev";
+                    if v != "big" {
+                        d.opt.min = 0;
+                    }
+                    d.start(ctx, self.index.clone());
                 }
             }
             "dupskeep" | "dupsask" | "dupsgo" => {

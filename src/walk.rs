@@ -11,9 +11,13 @@ pub struct File {
     pub size: u64,
     /// 수정 시각 (1970년부터의 초, 모르면 0)
     pub mtime: i64,
+    /// 이 PC에 생긴 시각 (모르면 0). 받거나 복사해 온 파일은 수정 시각이 훨씬 옛날일 수 있다
+    pub made: i64,
     /// 내용이 이 PC에 없고 클라우드에만 있는 파일 (열면 내려받기 시작함)
     pub cloud: bool,
     pub hidden: bool,
+    /// 시스템 속성이 붙은 파일 (Windows)
+    pub system: bool,
 }
 /// 폴더 하나를 읽은 결과
 pub struct Found<'a> {
@@ -58,12 +62,34 @@ pub fn is_cloud(_m: &std::fs::Metadata) -> bool {
     false
 }
 
+#[cfg(windows)]
+fn is_system(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes() & 4 != 0
+}
+#[cfg(not(windows))]
+fn is_system(_m: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// root 아래를 여러 스레드로 훑어 폴더마다 sink 를 부른다. skip(폴더, 하위 폴더 이름, 숨김) 이 참인 하위 폴더는 들어가지 않는다
 pub fn walk(
     root: &Path,
     cancel: &AtomicBool,
     skip: impl Fn(&Path, &str, bool) -> bool + Sync,
     sink: impl Fn(Found) + Sync,
+) -> Vec<Dir> {
+    walk_if(root, cancel, skip, |f| {
+        sink(f);
+        true
+    })
+}
+/// walk 와 같지만, sink 가 거짓을 돌려준 폴더는 그 아래로 들어가지 않는다 (안에 든 것을 보고 정할 때)
+pub fn walk_if(
+    root: &Path,
+    cancel: &AtomicBool,
+    skip: impl Fn(&Path, &str, bool) -> bool + Sync,
+    sink: impl Fn(Found) -> bool + Sync,
 ) -> Vec<Dir> {
     struct Queue {
         all: Vec<Dir>,
@@ -141,6 +167,8 @@ pub fn walk(
                                         name,
                                         size: m.len(),
                                         mtime: secs(m.modified()),
+                                        made: secs(m.created()),
+                                        system: is_system(&m),
                                         cloud: is_cloud(&m),
                                         hidden,
                                     });
@@ -150,7 +178,9 @@ pub fn walk(
                             }
                         }
                     }
-                    sink(f);
+                    if !sink(f) {
+                        subs.clear();
+                    }
                     let mut g = q.lock().unwrap();
                     for p in subs {
                         let n = g.all.len();
