@@ -1,6 +1,6 @@
 //! 복사·이동이 왜 느렸는지 나중에 알아보기 위한 기록. 설정 폴더의 copy.log 에 남긴다.
-//! 화면이 멈춘 것과 디스크가 느린 것을 가르는 데 쓴다. 파일 이름은 적지 않고, USB 에는 아무것도 묻지 않는다
-//! (쓴 양은 Windows 가 세어 둔 이 프로그램의 쓰기 양을 읽는다)
+//! 화면이 멈춘 것과 디스크가 느린 것을 가르는 데 쓴다. 파일 이름은 적지 않고, 도는 동안 USB 에는 아무것도 묻지 않는다
+//! (쓴 양은 Windows 가 세어 둔 이 프로그램의 쓰기 양을 읽는다. 디스크 종류만 시작하기 전에 한 번, 작업 스레드에서 묻는다)
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,9 +25,11 @@ struct Frames {
     spent: Duration,
     slow: u32,
     longest: (Duration, &'static str),
-    gap: Duration,   // 화면과 화면 사이가 가장 길었던 것
-    drawn: Duration, // 화면 장치에 그리는 것까지 더한 시간
-    drawn_max: Duration,
+    gap: Duration, // 화면과 화면 사이가 가장 길었던 것
+    out: Duration, // 계산을 끝낸 화면을 화면 장치로 내보내는 데 걸린 시간 (Windows 만). 화면 장치가 느리면 이것이 길다
+    outs: u32,
+    out_slow: u32,
+    out_max: Duration,
 }
 impl Frames {
     fn text(&self) -> String {
@@ -43,11 +45,15 @@ impl Frames {
         if self.slow > 0 {
             t += &format!(" ({}), 100ms 넘은 것 {}번", self.longest.1, self.slow);
         }
-        t + &format!(
-            ", 그리기까지 평균 {:.1}ms, 가장 길게 {}ms",
-            self.drawn.as_secs_f64() * 1000.0 / f64::from(self.count),
-            self.drawn_max.as_millis()
-        )
+        if self.outs > 0 {
+            t += &format!(
+                ", 화면 장치로 내보내기 평균 {:.1}ms, 가장 길게 {}ms, 100ms 넘은 것 {}번",
+                self.out.as_secs_f64() * 1000.0 / f64::from(self.outs),
+                self.out_max.as_millis(),
+                self.out_slow
+            );
+        }
+        t
     }
 }
 /// 화면을 그리는 장치 이름
@@ -68,8 +74,10 @@ static NOW: Mutex<Now> = Mutex::new(Now {
         slow: 0,
         longest: (Duration::ZERO, ""),
         gap: Duration::ZERO,
-        drawn: Duration::ZERO,
-        drawn_max: Duration::ZERO,
+        out: Duration::ZERO,
+        outs: 0,
+        out_slow: 0,
+        out_max: Duration::ZERO,
     },
 });
 /// 지금까지 센 것을 돌려주고 처음부터 다시 센다
@@ -85,17 +93,12 @@ fn take_frames() -> Frames {
 pub(crate) const DRAG: &str = "창 밖으로 끌기";
 /// 화면 한 장을 그리는 동안 살아 있는다. 오래 걸렸으면 무엇 때문이었는지 적는다
 pub(crate) struct Frame(Instant);
-/// drawn = 앞 화면을 계산하고 그리는 데 걸린 시간(초). 화면 장치가 느리면 이것만 길다
-pub(crate) fn frame(drawn: Option<f32>) -> Frame {
+pub(crate) fn frame() -> Frame {
     at("결과 받기");
     if let Ok(mut n) = NOW.lock() {
         let t = Instant::now();
         if let Some(l) = n.last.replace(t) {
             n.sum.gap = n.sum.gap.max(t - l);
-            if let Some(d) = drawn {
-                n.sum.drawn += Duration::from_secs_f32(d.clamp(0.0, 60.0));
-                n.sum.drawn_max = n.sum.drawn_max.max(Duration::from_secs_f32(d.clamp(0.0, 60.0)));
-            }
         }
         n.worst = (Duration::ZERO, ""); // 앞 화면과 이 화면 사이에 쉰 시간은 치지 않는다
     }
@@ -112,12 +115,40 @@ pub(crate) fn at(what: &'static str) {
         n.since = Some(t);
     }
 }
+const OUT: &str = "화면 장치로 내보내기";
+/// 계산한 화면을 다 내보냈다 (본 창이 알려 줌)
+#[cfg(windows)]
+pub(crate) fn shown() {
+    let took = {
+        let Ok(n) = NOW.lock() else { return };
+        // 그사이 다음 화면을 시작했으면 셀 수 없다
+        let Some(t) = n.since.filter(|_| n.what == OUT) else { return };
+        t.elapsed()
+    };
+    at("쉬는 중");
+    if let Ok(mut n) = NOW.lock() {
+        let s = &mut n.sum;
+        s.out += took;
+        s.outs += 1;
+        s.out_slow += u32::from(took >= SLOW);
+        s.out_max = s.out_max.max(took);
+    }
+    if took >= Duration::from_millis(250) {
+        write(format!("화면 멈춤 {:.1}초 ({OUT})", took.as_secs_f32()));
+    }
+}
 impl Drop for Frame {
     fn drop(&mut self) {
-        at("화면 밖");
+        at(OUT);
+        #[cfg(windows)]
+        crate::win::post_shown();
         let took = self.0.elapsed();
         let Ok(mut n) = NOW.lock() else { return };
         let what = n.worst.1;
+        // 끌기는 놓을 때까지 기다리는 것이 정상이라 세지 않는다. 놓은 뒤는 Dropped 가 적는다
+        if what == DRAG {
+            return;
+        }
         let s = &mut n.sum;
         s.count += 1;
         s.spent += took;
@@ -126,11 +157,52 @@ impl Drop for Frame {
             s.longest = (took, what);
         }
         drop(n);
-        // 끌기는 놓을 때까지 기다리는 것이 정상이다
-        if took < Duration::from_millis(250) || what == DRAG {
+        if took < Duration::from_millis(250) {
             return;
         }
         write(format!("화면 멈춤 {:.1}초 ({what})", took.as_secs_f32()));
+    }
+}
+
+/// 창 밖으로 끌어 놓은 뒤, 받는 프로그램이 일을 마치고 돌려줄 때까지 이 창이 기다린 시간을 잰다.
+/// 탐색기 창에 놓으면 복사는 탐색기가 하므로 Job 에는 남지 않는다
+#[cfg(windows)]
+pub(crate) struct Dropped {
+    stop: Arc<AtomicBool>,
+    up: std::thread::JoinHandle<Option<Instant>>,
+}
+#[cfg(windows)]
+impl Dropped {
+    pub(crate) fn new() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let up = std::thread::spawn(move || {
+            while !s.load(Ordering::Relaxed) {
+                if !crate::win::mouse_held() {
+                    return Some(Instant::now());
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            None
+        });
+        Dropped { stop, up }
+    }
+    /// effect = 받은 쪽이 한 일 (0 = 없음, 1 = 복사, 2 = 이동, 4 = 바로 가기)
+    pub(crate) fn finish(self, files: usize, own: bool, effect: u32) {
+        let end = Instant::now();
+        self.stop.store(true, Ordering::Relaxed);
+        let wait = match self.up.join() {
+            Ok(Some(t)) => end.saturating_duration_since(t),
+            _ => Duration::ZERO, // 놓자마자 돌아왔거나 Esc 로 그만둠
+        };
+        if effect == 0 && wait < SLOW {
+            return;
+        }
+        let to = if own { "N-dir 창" } else { "다른 프로그램" };
+        write(format!(
+            "창 밖으로 끌기: {files}개를 {to}에 놓음(결과 {effect}), 놓은 뒤 N-dir 창이 기다린 시간 {:.2}초",
+            wait.as_secs_f32()
+        ));
     }
 }
 

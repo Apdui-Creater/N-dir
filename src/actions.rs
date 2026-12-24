@@ -426,6 +426,7 @@ impl App {
                     let (tx, c2) = (self.op_tx.clone(), ctx.clone());
                     self.running += 1;
                     let ctl = Arc::new(ops::Ctl::default());
+                    ctl.uncounted.store(true, Ordering::Relaxed);
                     self.ctl = Some(ctl.clone());
                     self.ctls.push(ctl.clone());
                     std::thread::spawn(move || {

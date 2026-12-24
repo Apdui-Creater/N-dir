@@ -368,13 +368,16 @@ fn drag_out_now(paths: &[PathBuf]) -> Result<u32, i32> {
             // 커서에 붙는 그림을 작은 아이콘으로 정해 준다. 정해 주지 않으면 Windows 가 큰 미리보기 크기의 그림을 만들어 붙인다.
             // 실패해도 끌기는 그대로 진행(그때는 Windows 기본 그림)
             set_drag_image(&data, &paths[0]);
+            let wait = crate::lag::Dropped::new();
             let eff = SHDoDragDrop(
                 Some(GetActiveWindow()),
                 &data,
                 None,
                 DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-            )?;
-            Ok(eff.0)
+            );
+            let own = OWN_DROP.lock().is_ok_and(|d| d.is_some());
+            wait.finish(paths.len(), own, eff.as_ref().map_or(0, |e| e.0));
+            Ok(eff?.0)
         })();
         for p in pidls {
             ILFree(Some(p as *const ITEMIDLIST));
@@ -1316,7 +1319,39 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
     }
     let _ = DROP_WAKE.set(Box::new(wake));
     DROP_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(shown_hook), 0x4E45, 0);
+    }
     droptarget::install(hwnd)
+}
+/// 화면 계산이 끝났을 때 본 창에 보내 두는 쪽지. 창은 그린 것을 화면 장치에 다 넘긴 뒤에야 받으므로, 그때까지가 내보내는 데 걸린 시간이다
+const SHOWN: u32 = 0x8000 + 0x2E45; // WM_APP + 우리 번호
+pub fn post_shown() {
+    let h = DROP_HWND.load(Relaxed);
+    if h != 0 {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, SHOWN, 0, 0) };
+    }
+}
+unsafe extern "system" fn shown_hook(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    if msg == SHOWN {
+        crate::lag::shown();
+        return windows::Win32::Foundation::LRESULT(0);
+    }
+    unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp) }
+}
+/// 마우스 단추를 하나라도 누르고 있는지
+pub fn mouse_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    [VK_LBUTTON, VK_RBUTTON]
+        .iter()
+        .any(|&k| unsafe { GetAsyncKeyState(i32::from(k)) } < 0)
 }
 
 /// 파일·폴더를 연결된 프로그램으로 엶 (탐색기에서 더블클릭한 것과 같게).
