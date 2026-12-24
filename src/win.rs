@@ -34,8 +34,7 @@ pub fn type_name(ext: &str) -> Option<String> {
             return None;
         }
         let n = info.szTypeName.iter().position(|&x| x == 0).unwrap_or(info.szTypeName.len());
-        Some(String::from_utf16_lossy(&info.szTypeName[..n]))
-            .map(|s| s.replace("Text Document", "텍스트 문서").replace("MP4 Video", "MP4 비디오").replace(" File", " 파일")).filter(|s| !s.trim().is_empty())
+        Some(String::from_utf16_lossy(&info.szTypeName[..n])).map(|s| s.replace("Text Document", "텍스트 문서").replace("MP4 Video", "MP4 비디오").replace(" File", " 파일")).filter(|s| !s.trim().is_empty())
     }
 }
 
@@ -480,14 +479,13 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
 }
 fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
     let _quiet = crate::drives::Quiet::new();
-    delete_raw(paths, flags) == (true, false)
+    delete_raw(paths, flags, active()) == (0, false)
 }
-/// 사용자가 도중에 그만두게 했는가
-fn delete_stopped(paths: &[PathBuf], flags: u16) -> bool {
-    delete_raw(paths, flags).1
+fn active() -> isize {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize }
 }
-/// → (끝까지 함, 사용자가 그만두거나 건너뜀)
-fn delete_raw(paths: &[PathBuf], flags: u16) -> (bool, bool) {
+/// → (Windows 가 돌려준 값(0 이면 끝까지 함), 사용자가 그만두거나 건너뜀). owner = 묻는 창을 앞에 띄울 창
+fn delete_raw(paths: &[PathBuf], flags: u16, owner: isize) -> (i32, bool) {
     use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];
@@ -497,12 +495,12 @@ fn delete_raw(paths: &[PathBuf], flags: u16) -> (bool, bool) {
         }
         from.push(0);
         let mut op: SHFILEOPSTRUCTW = zeroed();
-        op.hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
+        op.hwnd = owner as _;
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from.as_ptr();
         op.fFlags = flags;
         let rc = SHFileOperationW(&mut op);
-        (rc == 0, op.fAnyOperationsAborted != 0)
+        (rc, op.fAnyOperationsAborted != 0)
     }
 }
 
@@ -1636,17 +1634,37 @@ pub fn on_google_drive(p: &Path) -> bool {
     drive_root(p).is_some_and(|r| volume_label(&r).to_lowercase().contains("google drive"))
 }
 /// 휴지통으로 보냄. 휴지통에 넣을 수 없어 완전히 지워질 파일이면 Windows 가 먼저 묻는다(FOF_WANTNUKEWARNING)
-/// N-dir 의 확인 화면을 거친 뒤 조금씩 나눠 부르므로 Windows 의 진행 창(0x4)과 되묻기(0x10)는 띄우지 않는다.
-/// 작업 스레드에서 부른다. → 거짓이면 사용자가 그만두게 함
-pub fn trash_only(paths: &[PathBuf]) -> bool {
+/// N-dir 의 확인 화면을 거친 뒤 조금씩 나눠 부르므로 Windows 의 진행 창·되묻기·오류 창은 띄우지 않는다.
+/// 작업 스레드에서 부른다. owner = own_window(). → 거짓이면 사용자가 그만두게 함
+pub fn trash_only(paths: &[PathBuf], owner: isize) -> bool {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     let _quiet = crate::drives::Quiet::new();
     let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let ok = !delete_stopped(paths, 0x40 | 0x4000 | 0x10 | 0x4);
+    let quit = |r: (i32, bool)| r.1 && r.0 == 0 || r.0 == 1223;
+    let mut go = !quit(delete_raw(paths, TRASH, owner));
+    // 쓰는 중인 파일 하나 때문에 묶음이 통째로 멈췄을 수 있으므로, 남은 것은 하나씩 다시 보낸다
+    if go && paths.len() > 1 {
+        for p in paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()) {
+            go = !quit(delete_raw(std::slice::from_ref(p), TRASH, owner));
+            if !go {
+                break;
+            }
+        }
+    }
     if co.is_ok() {
         unsafe { CoUninitialize() };
     }
-    ok
+    go
+}
+/// 휴지통으로 | 완전히 지울 때는 물음 | 되묻지 않음 | 진행 창 없음 | 오류 창 없음
+const TRASH: u16 = 0x40 | 0x4000 | 0x10 | 0x4 | 0x400;
+/// Windows 의 지우기 기능이 다루지 못하는 긴 경로인가 (260자)
+pub fn too_long(p: &Path) -> bool {
+    p.as_os_str().encode_wide().count() >= 259
+}
+/// 지금 앞에 있는 N-dir 창. 없으면 0
+pub fn own_window() -> isize {
+    active()
 }
 
 /// (여유, 전체) 바이트
@@ -1951,6 +1969,7 @@ mod window_tests {
 mod probe {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
     fn make(d: &str, n: usize) -> Vec<PathBuf> {
         let d = PathBuf::from(d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1962,37 +1981,104 @@ mod probe {
             })
             .collect()
     }
-    #[test]
-    #[ignore]
-    fn trash_speed() {
-        for n in [1000, 4000, 12000] {
-            let v = make(&format!("C:\\tnew{n}"), n);
-            let t = std::time::Instant::now();
-            let g = crate::dups::trash(&v, &AtomicBool::new(false), &Default::default(), trash_only);
-            println!("TRASH 새 방식 {n}개: {:.1}초, 없어진 것 {}", t.elapsed().as_secs_f32(), g.len());
+    fn left(v: &[PathBuf]) -> usize {
+        v.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).count()
+    }
+    /// 우리 프로세스가 띄운 창 찾기
+    fn dialog() -> Option<(HWND2, String)> {
+        unsafe extern "system" fn each(h: *mut std::ffi::c_void, l: isize) -> i32 {
+            unsafe {
+                let mut id = 0;
+                GetWindowThreadProcessId(h, &mut id);
+                if id == std::process::id() && IsWindowVisible(h) != 0 {
+                    (*(l as *mut Vec<isize>)).push(h as isize);
+                }
+            }
+            1
         }
-        for n in [1000, 4000, 12000] {
-            let v = make(&format!("C:\\told{n}"), n);
-            let t = std::time::Instant::now();
-            let ok = delete_with(&v, 0x40 | 0x4000);
-            println!("TRASH 옛 방식 {n}개: {:.1}초, {ok}, 남은 것 {}", t.elapsed().as_secs_f32(), v.iter().filter(|p| p.exists()).count());
+        let mut v: Vec<isize> = vec![];
+        unsafe {
+            EnumWindows(Some(each), &mut v as *mut _ as isize);
+            v.first().map(|h| {
+                let mut b = [0u16; 200];
+                let n = GetWindowTextW(*h as _, b.as_mut_ptr(), 200);
+                (*h, String::from_utf16_lossy(&b[..n as usize]))
+            })
         }
+    }
+    type HWND2 = isize;
+    /// 다른 스레드에서 지우고, 창이 뜨면 answer 를 보낸다
+    fn run(tag: &str, v: &[PathBuf], flags: u16, answer: usize) {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = v.to_vec();
+        std::thread::spawn(move || {
+            unsafe { let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); }
+            let _ = tx.send(delete_raw(&w, flags, 0));
+        });
+        for i in 0..40 {
+            if let Ok(r) = rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                println!("WARN {tag}: 값 {:#x} 그만둠 {} 남은 것 {}/{}", r.0, r.1, left(v), v.len());
+                return;
+            }
+            if let Some((h, t)) = dialog() {
+                if i % 4 == 0 {
+                    println!("WARN {tag}: 창 '{t}' 남은 것 {}", left(v));
+                }
+                if i > 6 {
+                    unsafe {
+                        PostMessageW(h as _, if answer == 0 { WM_CLOSE } else { WM_COMMAND }, answer, 0);
+                    }
+                }
+            }
+        }
+        println!("WARN {tag}: 10초 동안 안 끝남, 남은 것 {}", left(v));
     }
     #[test]
     #[ignore]
     fn trash_warns() {
-        let v = make("C:\\tnet", 3);
-        let u: Vec<PathBuf> = v.iter().map(|p| PathBuf::from(format!("\\\\localhost\\C$\\tnet\\{}", p.file_name().unwrap().to_string_lossy()))).collect();
-        println!("WARN 준비 {}", u[0].exists());
-        std::thread::spawn(move || println!("WARN 돌아옴 {}", trash_only(&u)));
-        for i in 0..8 {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            unsafe {
-                let h = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
-                let mut b = [0u16; 200];
-                let n = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(h, b.as_mut_ptr(), 200);
-                println!("WARN {i}초 뒤 남은 파일 {} 앞 창 '{}'", v.iter().filter(|p| p.exists()).count(), String::from_utf16_lossy(&b[..n as usize]));
+        use std::os::windows::fs::OpenOptionsExt;
+        let unc = |v: &[PathBuf]| -> Vec<PathBuf> {
+            v.iter().map(|p| PathBuf::from(format!("\\\\localhost\\C${}", &p.to_string_lossy()[2..]))).collect()
+        };
+        for (name, f) in [("오류창 있음", TRASH & !0x400), ("오류창 없음", TRASH)] {
+            run(&format!("보통 / {name}"), &make("C:\\t0", 5), f, 0);
+            let v = make("C:\\t1", 5);
+            let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&v[2]).unwrap();
+            run(&format!("쓰는 중 섞임 / {name}"), &v, f, 0);
+            run(&format!("쓰는 중 하나 / {name}"), &v[2..3], f, 0);
+            drop(lock);
+            for (a, w) in [(0, "창 닫기"), (7, "아니요")] {
+                let v = unc(&make("C:\\t2", 4));
+                run(&format!("네트워크 {w} / {name}"), &v, f, a);
+                run(&format!("네트워크 하나 {w} / {name}"), &unc(&make("C:\\t3", 1)), f, a);
             }
+            let mut v = make("C:\\t4", 5);
+            let d = PathBuf::from(format!("\\\\?\\C:\\t4\\{}\\{}", "가".repeat(140), "나".repeat(140)));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("a.txt"), "1").unwrap();
+            v.insert(2, PathBuf::from(&d.to_string_lossy()[4..]).join("a.txt"));
+            run(&format!("긴 경로 섞임 / {name}"), &v, f, 0);
+        }
+        let v = make("C:\\t5", 250);
+        let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&v[120]).unwrap();
+        let s: Vec<_> = v.iter().skip(1).chain(&v[..1]).filter_map(|p| crate::dups::Stamp::of(p)).collect();
+        let g = crate::dups::trash(&s, &AtomicBool::new(false), &Default::default(), |x| trash_only(x, 0));
+        println!("WARN 묶음으로 250개, 하나는 쓰는 중: 없어진 것 {}", g.len());
+    }
+    #[test]
+    #[ignore]
+    fn trash_speed() {
+        for n in [1000, 4000, 12000] {
+            let v: Vec<_> = make(&format!("C:\\tnew{n}"), n).iter().filter_map(|p| crate::dups::Stamp::of(p)).collect();
+            let t = std::time::Instant::now();
+            let g = crate::dups::trash(&v, &AtomicBool::new(false), &Default::default(), |x| trash_only(x, 0));
+            println!("TRASH 새 방식 {n}개: {:.1}초, 없어진 것 {}", t.elapsed().as_secs_f32(), g.len());
+        }
+        for n in [1000, 4000] {
+            let v = make(&format!("C:\\told{n}"), n);
+            let t = std::time::Instant::now();
+            println!("TRASH 옛 방식 {n}개: {:?} {:.1}초, 남은 것 {}", delete_raw(&v, 0x4040, 0), t.elapsed().as_secs_f32(), left(&v));
         }
     }
 }

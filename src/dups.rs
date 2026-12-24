@@ -188,19 +188,23 @@ pub fn dev_file(name: &str) -> bool {
             .extension()
             .is_some_and(|e| ["sln", "csproj", "vcxproj"].iter().any(|m| e.eq_ignore_ascii_case(m)))
 }
-/// 사용자 폴더 바로 아래에 있는 폴더인가
+/// 사용자 폴더 바로 아래에 있는 폴더인가 (문서, 바탕 화면, 다운로드)
 pub fn home_sub(name: &str) -> bool {
-    ["Documents", "Desktop", "Downloads"]
+    ["Documents", "Desktop", "Downloads", "문서", "바탕 화면", "다운로드"]
         .iter()
         .any(|s| name.eq_ignore_ascii_case(s))
 }
 /// 안에 든 이름을 보고 프로그램을 개발하는 폴더인지 가린다.
-/// 드라이브 맨 위나 사용자 폴더에 이런 파일이 어쩌다 하나 있다고 그 아래를 모두 빼지는 않는다
-fn dev_dir(dir: &Path, files: &[&str], subs: &[&str]) -> bool {
-    dir.parent().is_some() && !subs.iter().any(|s| home_sub(s)) && (subs.contains(&".git") || files.iter().any(|f| dev_file(f)))
+/// 드라이브 맨 위나 사용자 폴더, 다운로드 폴더 등에 이런 파일이 어쩌다 하나 있다고 그 아래를 모두 빼지는 않는다
+pub fn dev_dir(dir: &Path, files: &[&str], subs: &[&str]) -> bool {
+    let own = dir.file_name().is_some_and(|n| home_sub(&n.to_string_lossy()));
+    dir.parent().is_some()
+        && !own
+        && !subs.iter().any(|s| home_sub(s))
+        && (subs.contains(&".git") || files.iter().any(|f| dev_file(f)))
 }
 /// 이 폴더가 개발 폴더이거나 그 안에 있으면 그 개발 폴더
-fn in_dev(p: &Path) -> Option<PathBuf> {
+pub fn in_dev(p: &Path) -> Option<PathBuf> {
     p.ancestors()
         .find(|a| {
             if a.file_name().is_some_and(|n| dev_parts(&n.to_string_lossy())) {
@@ -642,10 +646,31 @@ pub fn find(root: &Path, opt: &Opt, ix: Option<&crate::index::Index>, cancel: &A
     out
 }
 
+/// 지우기로 한 파일과 그때의 크기·수정 시각
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stamp {
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime: i64,
+}
+impl Stamp {
+    pub fn of(p: &Path) -> Option<Self> {
+        let m = std::fs::symlink_metadata(p).ok()?;
+        (m.is_file() && !walk::is_cloud(&m)).then(|| Stamp {
+            path: p.to_path_buf(),
+            size: m.len(),
+            mtime: walk::secs(m.modified()),
+        })
+    }
+    /// 지금도 그대로인가
+    pub fn same(&self) -> bool {
+        Stamp::of(&self.path).is_some_and(|s| s == *self)
+    }
+}
 /// 지워도 되는 것과, 확인에 걸려 남겨 두는 것(이유)
 #[derive(Default)]
 pub struct Checked {
-    pub ok: Vec<PathBuf>,
+    pub ok: Vec<Stamp>,
     pub no: Vec<(PathBuf, String)>,
 }
 /// 지우기 직전 확인. jobs = 묶음마다 (남길 파일들, 지울 파일들).
@@ -677,7 +702,7 @@ pub fn verify(jobs: &[(Vec<PathBuf>, Vec<PathBuf>)], cancel: &AtomicBool, prog: 
     }
     // 도중에 멈췄으면 이미 확인한 것도 지우지 않는다
     if cancel.load(Ordering::Relaxed) {
-        c.no.extend(c.ok.drain(..).map(|p| (p, "중지함".to_string())));
+        c.no.extend(c.ok.drain(..).map(|p| (p.path, "중지함".to_string())));
     }
     c
 }
@@ -687,6 +712,7 @@ fn verify_some(jobs: &[(Vec<PathBuf>, Vec<PathBuf>)], cancel: &AtomicBool, prog:
     for (keep, del) in jobs {
         let left = keep.iter().find(|p| plain(p) && !del.contains(p));
         for d in del {
+            let stamp = Stamp::of(d); // 비교하기 전의 모습
             let why = match left {
                 _ if cancel.load(Ordering::Relaxed) => Some("중지함".to_string()),
                 None => Some("남길 파일이 지금은 없음".to_string()),
@@ -702,26 +728,27 @@ fn verify_some(jobs: &[(Vec<PathBuf>, Vec<PathBuf>)], cancel: &AtomicBool, prog:
                     _ => Some("파일을 확인할 수 없음".to_string()),
                 },
             };
-            match why {
-                None => c.ok.push(d.clone()),
-                Some(w) => c.no.push((d.clone(), w)),
+            match (why, stamp) {
+                (None, Some(s)) => c.ok.push(s),
+                (w, _) => c.no.push((d.clone(), w.unwrap_or("파일을 확인할 수 없음".to_string()))),
             }
         }
     }
     c
 }
 /// 확인이 끝난 파일을 조금씩 나눠 휴지통으로 보낸다. 한꺼번에 넘기면 수만 개일 때 Windows 가 준비만 하다 멈춘 듯이 보인다.
-/// send 는 한 묶음을 보내고, 사용자가 그만두게 했으면 거짓을 돌려준다. → 실제로 없어진 파일
-pub fn trash(v: &[PathBuf], cancel: &AtomicBool, prog: &Prog, send: impl Fn(&[PathBuf]) -> bool) -> HashSet<PathBuf> {
+/// 묶음을 보내기 직전에 그사이 바뀐 파일은 뺀다. send 는 한 묶음을 보내고, 사용자가 그만두게 했으면 거짓을 돌려준다. → 실제로 없어진 파일
+pub fn trash(v: &[Stamp], cancel: &AtomicBool, prog: &Prog, send: impl Fn(&[PathBuf]) -> bool) -> HashSet<PathBuf> {
     prog.begin();
     let mut gone = HashSet::new();
-    for part in v.chunks(100) {
+    for all in v.chunks(100) {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let go = send(part);
-        gone.extend(part.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned());
-        prog.files.fetch_add(part.len(), Ordering::Relaxed);
+        let part: Vec<PathBuf> = all.iter().filter(|s| s.same()).map(|s| s.path.clone()).collect();
+        let go = part.is_empty() || send(&part);
+        gone.extend(part.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()));
+        prog.files.fetch_add(all.len(), Ordering::Relaxed);
         if !go {
             break;
         }
@@ -876,31 +903,39 @@ mod tests {
     fn trash_goes_in_small_parts() {
         let d = walk::temp("dupstrash");
         let v: Vec<PathBuf> = (0..250).map(|i| d.join(i.to_string())).collect();
-        let fresh = || v.iter().for_each(|p| std::fs::write(p, "x").unwrap());
+        let fresh = || -> Vec<Stamp> {
+            v.iter().for_each(|p| std::fs::write(p, "x").unwrap());
+            v.iter().map(|p| Stamp::of(p).unwrap()).collect()
+        };
         let del = |v: &[PathBuf]| {
             assert!(v.len() <= 100);
             v.iter().for_each(|p| std::fs::remove_file(p).unwrap());
         };
         let (no, prog) = (AtomicBool::new(false), Prog::default());
-        fresh();
-        let all = trash(&v, &no, &prog, |x| {
+        let all = trash(&fresh(), &no, &prog, |x| {
             del(x);
             true
         });
         assert_eq!((all.len(), prog.files.load(Ordering::Relaxed)), (250, 250));
-        fresh();
-        let some = trash(&v, &no, &prog, |x| {
+        let some = trash(&fresh(), &no, &prog, |x| {
             del(x);
             false
         });
         assert_eq!(some.len(), 100, "그만두면 다음 묶음은 보내지 않는다");
-        fresh();
-        let stop = trash(&v, &no, &prog, |x| {
+        let stop = trash(&fresh(), &no, &prog, |x| {
             del(x);
             no.store(true, Ordering::Relaxed);
             true
         });
         assert_eq!(stop.len(), 100);
+        no.store(false, Ordering::Relaxed);
+        let old = fresh();
+        std::fs::write(&v[7], "바뀜").unwrap();
+        let some = trash(&old, &no, &prog, |x| {
+            del(x);
+            true
+        });
+        assert!(some.len() == 249 && v[7].exists(), "그사이 바뀐 파일은 보내지 않는다");
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
@@ -934,7 +969,7 @@ mod tests {
         let p = |n: &str| d.join(n);
         let v = |k: Vec<PathBuf>, x: Vec<PathBuf>| verify(&[(k, x)], &AtomicBool::new(false), &Prog::default());
         let c = v(vec![p("k")], vec![p("same"), p("changed"), p("gone")]);
-        assert_eq!(c.ok, [p("same")]);
+        assert_eq!(c.ok.iter().map(|s| s.path.clone()).collect::<Vec<_>>(), [p("same")]);
         assert_eq!(c.no.len(), 2);
         assert!(
             v(vec![p("없음")], vec![p("same")]).ok.is_empty(),

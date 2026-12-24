@@ -646,7 +646,7 @@ impl Index {
                 let p = self.dir_path(d.parent);
                 dups::system_dir(&p, name)
             };
-            on[i] = !(system || (!dev && !top && (dups::dev_parts(name) || (mark[i] && !home[i]))));
+            on[i] = !(system || (!dev && !top && (dups::dev_parts(name) || (mark[i] && !home[i] && !dups::home_sub(name)))));
         }
         let mut count = 0;
         let mut v: Vec<(u64, u32)> = vec![];

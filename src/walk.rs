@@ -11,9 +11,13 @@ pub struct File {
     pub size: u64,
     /// 수정 시각 (1970년부터의 초, 모르면 0)
     pub mtime: i64,
+    /// 이 PC에 생긴 시각 (모르면 0). 받거나 복사해 온 파일은 수정 시각이 훨씬 옛날일 수 있다
+    pub made: i64,
     /// 내용이 이 PC에 없고 클라우드에만 있는 파일 (열면 내려받기 시작함)
     pub cloud: bool,
     pub hidden: bool,
+    /// 시스템 속성이 붙은 파일 (Windows)
+    pub system: bool,
 }
 /// 폴더 하나를 읽은 결과
 pub struct Found<'a> {
@@ -55,6 +59,16 @@ pub fn is_cloud(m: &std::fs::Metadata) -> bool {
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn is_cloud(_m: &std::fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn is_system(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes() & 4 != 0
+}
+#[cfg(not(windows))]
+fn is_system(_m: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -153,6 +167,8 @@ pub fn walk_if(
                                         name,
                                         size: m.len(),
                                         mtime: secs(m.modified()),
+                                        made: secs(m.created()),
+                                        system: is_system(&m),
                                         cloud: is_cloud(&m),
                                         hidden,
                                     });

@@ -110,5 +110,18 @@ Snap 'find' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 
 Snap 'dups' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\집안일|2.2 active 0|6 tool dups|9 tool dupskeep|99 show" 13 '중복 파일 찾기'
 $env:NDIR_INDEX = $null
 Snap 'cmp' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\백업\도서관 행사|2.2 active 0|4 tool cmp|7 tool cmpmark|99 show" 11 '폴더 비교'
+# 시스템 드라이브처럼 꾸민다
+function G($p, $gb, $days) {
+  $f = "E:\$p"; New-Item (Split-Path $f) -ItemType Directory -Force | Out-Null
+  fsutil file createnew $f ([long]($gb * 1GB)) | Out-Null
+  $i = Get-Item -Force $f; $i.LastWriteTime = (Get-Date).AddDays(-$days); $i.CreationTime = $i.LastWriteTime
+}
+G 'Windows\System32\a.dll' 21 5; G 'hiberfil.sys' 6 1; G 'pagefile.sys' 8 1; G 'Program Files\Office\a.exe' 17 90; G 'ProgramData\a.dat' 3 9
+G 'Users\나\AppData\Local\Apps\a.db' 9 1; G 'Users\나\AppData\Local\Temp\설치 준비\data1.cab' 0.9 40; G 'Users\나\AppData\Local\Temp\update.tmp' 0.4 25; G 'Users\나\AppData\Local\CrashDumps\editor.dmp' 0.3 60
+G 'Users\나\Downloads\프린터 설치.exe' 0.31 120; G 'Users\나\Downloads\한글 글꼴 모음.zip' 0.7 240; G 'Users\나\Downloads\강연 영상.mp4.crdownload' 0.8 33; G 'Users\나\Downloads\화상회의 설치.msi' 0.12 75
+G 'Users\나\Videos\2023 가족 여행.mp4' 4.2 1100
 Snap 'usage' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\사진|2.2 active 0|4 tool usage|99 show" 10 '저장 공간 분석'
+Snap 'tips' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\사진|2.2 active 0|4 tool usage 5|99 show" 10 '저장 공간 분석'
+Snap 'cdrive' "0.3 kind 1|1 active 0|1.1 nav C:\|4 tool usage|99 show" 60 '저장 공간 분석'
+Snap 'cbig' "0.3 kind 1|1 active 0|1.1 nav C:\|4 tool usage 1|99 show" 60 '저장 공간 분석'
 exit 0
