@@ -479,14 +479,13 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
 }
 fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
     let _quiet = crate::drives::Quiet::new();
-    delete_raw(paths, flags) == (true, false)
+    delete_raw(paths, flags, active()) == (0, false)
 }
-/// 사용자가 도중에 그만두게 했는가
-fn delete_stopped(paths: &[PathBuf], flags: u16) -> bool {
-    delete_raw(paths, flags).1
+fn active() -> isize {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize }
 }
-/// → (끝까지 함, 사용자가 그만두거나 건너뜀)
-fn delete_raw(paths: &[PathBuf], flags: u16) -> (bool, bool) {
+/// → (Windows 가 돌려준 값(0 이면 끝까지 함), 사용자가 그만두거나 건너뜀). owner = 묻는 창을 앞에 띄울 창
+fn delete_raw(paths: &[PathBuf], flags: u16, owner: isize) -> (i32, bool) {
     use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];
@@ -496,12 +495,12 @@ fn delete_raw(paths: &[PathBuf], flags: u16) -> (bool, bool) {
         }
         from.push(0);
         let mut op: SHFILEOPSTRUCTW = zeroed();
-        op.hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
+        op.hwnd = owner as _;
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from.as_ptr();
         op.fFlags = flags;
         let rc = SHFileOperationW(&mut op);
-        (rc == 0, op.fAnyOperationsAborted != 0)
+        (rc, op.fAnyOperationsAborted != 0)
     }
 }
 
@@ -1635,17 +1634,37 @@ pub fn on_google_drive(p: &Path) -> bool {
     drive_root(p).is_some_and(|r| volume_label(&r).to_lowercase().contains("google drive"))
 }
 /// 휴지통으로 보냄. 휴지통에 넣을 수 없어 완전히 지워질 파일이면 Windows 가 먼저 묻는다(FOF_WANTNUKEWARNING)
-/// N-dir 의 확인 화면을 거친 뒤 조금씩 나눠 부르므로 Windows 의 진행 창(0x4)과 되묻기(0x10)는 띄우지 않는다.
-/// 작업 스레드에서 부른다. → 거짓이면 사용자가 그만두게 함
-pub fn trash_only(paths: &[PathBuf]) -> bool {
+/// N-dir 의 확인 화면을 거친 뒤 조금씩 나눠 부르므로 Windows 의 진행 창·되묻기·오류 창은 띄우지 않는다.
+/// 작업 스레드에서 부른다. owner = own_window(). → 거짓이면 사용자가 그만두게 함
+pub fn trash_only(paths: &[PathBuf], owner: isize) -> bool {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     let _quiet = crate::drives::Quiet::new();
     let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let ok = !delete_stopped(paths, 0x40 | 0x4000 | 0x10 | 0x4);
+    let quit = |r: (i32, bool)| r.1 && r.0 == 0 || r.0 == 1223;
+    let mut go = !quit(delete_raw(paths, TRASH, owner));
+    // 쓰는 중인 파일 하나 때문에 묶음이 통째로 멈췄을 수 있으므로, 남은 것은 하나씩 다시 보낸다
+    if go && paths.len() > 1 {
+        for p in paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()) {
+            go = !quit(delete_raw(std::slice::from_ref(p), TRASH, owner));
+            if !go {
+                break;
+            }
+        }
+    }
     if co.is_ok() {
         unsafe { CoUninitialize() };
     }
-    ok
+    go
+}
+/// 휴지통으로 | 완전히 지울 때는 물음 | 되묻지 않음 | 진행 창 없음 | 오류 창 없음
+const TRASH: u16 = 0x40 | 0x4000 | 0x10 | 0x4 | 0x400;
+/// Windows 의 지우기 기능이 다루지 못하는 긴 경로인가 (260자)
+pub fn too_long(p: &Path) -> bool {
+    p.as_os_str().encode_wide().count() >= 259
+}
+/// 지금 앞에 있는 N-dir 창. 없으면 0
+pub fn own_window() -> isize {
+    active()
 }
 
 /// (여유, 전체) 바이트

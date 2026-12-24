@@ -107,21 +107,15 @@ fn sorted(h: BinaryHeap<std::cmp::Reverse<Big>>) -> Vec<Big> {
 }
 
 pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage {
+    /// 폴더 하나에서 읽은 것
     #[derive(Default)]
-    struct Acc {
-        own: Vec<(u64, usize, bool, Zone)>,
-        zones: [(u64, usize); zone::ZONES],
-        tips: HashMap<Why, (usize, u64, BinaryHeap<std::cmp::Reverse<Big>>)>,
-        shut: usize,
-        big: BinaryHeap<std::cmp::Reverse<Big>>,
-        old: [(usize, u64, BinaryHeap<std::cmp::Reverse<Big>>); 3],
-        exts: HashMap<String, (u64, usize)>,
-        cloud: usize,
-        unread: Vec<PathBuf>,
+    struct Raw {
+        fact: zone::Fact,
+        files: Vec<walk::File>,
         missed: usize,
+        unread: bool,
     }
-    let acc = Mutex::new(Acc::default());
-    let sorter = zone::Sorter::new(root);
+    let raw: Mutex<Vec<Raw>> = Mutex::default();
     let dirs = walk::walk(
         root,
         cancel,
@@ -131,94 +125,122 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
             let files: Vec<&str> = names.iter().map(|n| &**n).collect();
             let subs: Vec<_> = f.subs.iter().map(|n| n.to_string_lossy()).collect();
             let subs: Vec<&str> = subs.iter().map(|n| &**n).collect();
-            let dir = sorter.dir(f.dir, &files, &subs);
-            let at = zone::place_names(f.dir);
-            let mut a = acc.lock().unwrap();
-            let (mut sum, mut n) = (0u64, 0usize);
-            for (x, name) in f.files.iter().zip(&names) {
-                if x.cloud {
-                    a.cloud += 1;
-                    continue;
-                }
-                sum += x.size;
-                n += 1;
-                let z = zone::file(dir, f.dir, name, x.system);
-                a.zones[z as usize].0 += x.size;
-                a.zones[z as usize].1 += 1;
-                let idle = (x.mtime > 0 && x.made > 0).then(|| now - x.mtime.max(x.made));
-                #[cfg(debug_assertions)] // 화면 시험용 파일은 방금 만든 것이라 수정 시각만 본다
-                let idle = if std::env::var_os("NDIR_SYSROOT").is_some() {
-                    Some(now - x.mtime)
-                } else {
-                    idle
-                };
-                let look = zone::Look {
-                    at: &at,
-                    dir,
-                    zone: z,
-                    name,
-                    size: x.size,
-                    idle: idle.filter(|_| !x.hidden && !x.system),
-                };
-                if let Some(why) = zone::advise(&look) {
-                    let t = a.tips.entry(why).or_default();
-                    t.0 += 1;
-                    t.1 += x.size;
-                    keep(&mut t.2, TIPS, x.size, || f.dir.join(&x.name), x.mtime);
-                }
-                // 시스템·프로그램 파일은 지울 거리가 아니므로 아래 목록에는 넣지 않는다
-                if z != Zone::Mine {
-                    continue;
-                }
-                keep(&mut a.big, TOP, x.size, || f.dir.join(&x.name), x.mtime);
-                for k in 0..3 {
-                    if x.mtime > 0 && now - x.mtime > YEAR * (k as i64 + 1) {
-                        a.old[k].0 += 1;
-                        a.old[k].1 += x.size;
-                        keep(&mut a.old[k].2, TOP, x.size, || f.dir.join(&x.name), x.mtime);
-                    }
-                }
-                let ext = Path::new(&x.name)
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                let e = a.exts.entry(ext).or_default();
-                e.0 += x.size;
-                e.1 += 1;
-            }
-            if a.own.len() <= f.id {
-                a.own.resize(f.id + 1, (0, 0, false, Zone::Mine));
-            }
-            a.own[f.id] = (sum, n, f.unread || f.missed > 0, dir);
-            if dir != Zone::Mine {
-                a.shut += (f.unread || f.missed > 0) as usize;
-            } else {
-                a.missed += f.missed;
-                if f.unread {
-                    a.unread.push(f.dir.to_path_buf());
-                }
-            }
-            prog.files.fetch_add(n, Ordering::Relaxed);
+            let fact = zone::fact(f.dir, &files, &subs);
+            drop(names);
+            let sum = f.files.iter().filter(|x| !x.cloud).map(|x| x.size).sum();
+            prog.files.fetch_add(f.files.len(), Ordering::Relaxed);
             prog.bytes.fetch_add(sum, Ordering::Relaxed);
+            let mut a = raw.lock().unwrap();
+            if a.len() <= f.id {
+                a.resize_with(f.id + 1, Raw::default);
+            }
+            a[f.id] = Raw {
+                fact,
+                files: f.files,
+                missed: f.missed,
+                unread: f.unread,
+            };
         },
     );
-    let mut a = acc.into_inner().unwrap();
-    a.own.resize(dirs.len(), (0, 0, false, Zone::Mine));
-    let mut nodes: Vec<Node> = dirs
-        .into_iter()
-        .zip(&a.own)
-        .map(|(d, o)| Node {
+    let mut raw = raw.into_inner().unwrap();
+    raw.resize_with(dirs.len(), Raw::default);
+    let up: Vec<usize> = dirs.iter().map(|d| d.parent).collect();
+    let facts: Vec<zone::Fact> = raw.iter().map(|r| r.fact).collect();
+    let (zones, near) = zone::settle(root, &up, &facts);
+
+    #[derive(Default)]
+    struct Acc {
+        zones: [(u64, usize); zone::ZONES],
+        tips: HashMap<Why, (usize, u64, BinaryHeap<std::cmp::Reverse<Big>>)>,
+        big: BinaryHeap<std::cmp::Reverse<Big>>,
+        old: [(usize, u64, BinaryHeap<std::cmp::Reverse<Big>>); 3],
+        exts: HashMap<String, (u64, usize)>,
+        cloud: usize,
+        unread: Vec<PathBuf>,
+        shut: usize,
+        missed: usize,
+    }
+    let mut a = Acc::default();
+    let mut nodes: Vec<Node> = vec![];
+    for (i, (d, r)) in dirs.into_iter().zip(raw).enumerate() {
+        let dir = zones[i];
+        let at = zone::place_names(&d.path);
+        let (mut sum, mut n) = (0u64, 0usize);
+        for x in &r.files {
+            if x.cloud {
+                a.cloud += 1;
+                continue;
+            }
+            sum += x.size;
+            n += 1;
+            let name = x.name.to_string_lossy();
+            let z = zone::file(dir, &d.path, &name, x.system);
+            a.zones[z as usize].0 += x.size;
+            a.zones[z as usize].1 += 1;
+            // 고치거나 이 PC에 생긴 때 가운데 나중 것부터 센다. 어느 하나라도 모르면 권하지 않는다
+            let idle = (x.mtime > 0 && x.made > 0).then(|| now - x.mtime.max(x.made));
+            #[cfg(debug_assertions)] // 화면 시험용 파일은 방금 만든 것이라 수정 시각만 본다
+            let idle = if std::env::var_os("NDIR_SYSROOT").is_some() {
+                Some(now - x.mtime)
+            } else {
+                idle
+            };
+            let look = zone::Look {
+                at: &at,
+                dir,
+                near: near[i],
+                zone: z,
+                name: &name,
+                size: x.size,
+                idle: idle.filter(|_| !x.hidden && !x.system),
+            };
+            if let Some(why) = zone::advise(&look) {
+                let t = a.tips.entry(why).or_default();
+                t.0 += 1;
+                t.1 += x.size;
+                keep(&mut t.2, TIPS, x.size, || d.path.join(&x.name), x.mtime);
+            }
+            // 시스템·프로그램 파일은 지울 거리가 아니므로 아래 목록에는 넣지 않는다
+            if z != Zone::Mine {
+                continue;
+            }
+            keep(&mut a.big, TOP, x.size, || d.path.join(&x.name), x.mtime);
+            for k in 0..3 {
+                if x.mtime > 0 && now - x.mtime > YEAR * (k as i64 + 1) {
+                    a.old[k].0 += 1;
+                    a.old[k].1 += x.size;
+                    keep(&mut a.old[k].2, TOP, x.size, || d.path.join(&x.name), x.mtime);
+                }
+            }
+            let ext = Path::new(&x.name)
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let e = a.exts.entry(ext).or_default();
+            e.0 += x.size;
+            e.1 += 1;
+        }
+        let bad = r.unread || r.missed > 0;
+        if dir != Zone::Mine {
+            a.shut += bad as usize;
+        } else {
+            a.missed += r.missed;
+            if r.unread {
+                a.unread.push(d.path.clone());
+            }
+        }
+        nodes.push(Node {
             path: d.path,
             parent: d.parent,
             kids: vec![],
-            size: o.0,
-            files: o.1,
-            own: o.0,
-            own_files: o.1,
-            bad: o.2,
-            zone: o.3,
-        })
-        .collect();
+            size: sum,
+            files: n,
+            own: sum,
+            own_files: n,
+            bad,
+            zone: dir,
+        });
+    }
     // 아래 폴더의 번호가 언제나 더 크므로, 뒤에서부터 위 폴더에 더해 가면 된다
     for i in (1..nodes.len()).rev() {
         let (p, s, f, b) = (nodes[i].parent, nodes[i].size, nodes[i].files, nodes[i].bad);
@@ -308,17 +330,6 @@ impl Usage {
         all
     }
 }
-/// 고른 파일 가운데 지금도 본 그대로인 것만 (그사이 바뀌었으면 지우지 않는다)
-pub fn same_now(v: &[(PathBuf, u64, i64)]) -> Vec<PathBuf> {
-    v.iter()
-        .filter(|(p, size, mtime)| {
-            std::fs::symlink_metadata(p)
-                .is_ok_and(|m| m.is_file() && !walk::is_cloud(&m) && m.len() == *size && walk::secs(m.modified()) == *mtime)
-        })
-        .map(|x| x.0.clone())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,15 +381,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
-    fn deletes_only_unchanged() {
-        let d = walk::temp("usage_same");
-        let p = d.join("a.bin");
-        std::fs::write(&p, "1234").unwrap();
-        let t = walk::secs(p.metadata().unwrap().modified());
-        assert_eq!(same_now(&[(p.clone(), 4, t)]).len(), 1);
-        assert!(same_now(&[(p.clone(), 5, t)]).is_empty());
-        assert!(same_now(&[(p.clone(), 4, t - 9)]).is_empty());
-        assert!(same_now(&[(d.join("없음"), 4, t)]).is_empty());
+    fn finds_program_around() {
+        let d = walk::temp("usage_near");
+        for p in [
+            "Game1/game.exe",
+            "Game1/bin/x.dll",
+            "Game1/data/one.pak",
+            "App2/bin/a.exe",
+            "App2/bin/a.dll",
+            "App2/data/two.dat",
+            "App3/a.exe",
+            "App3/a.dll",
+            "App3/data/three.mp4",
+            "Downloads/package.json",
+            "Downloads/setup.exe",
+            "Downloads/x.dll",
+            "Downloads/자료/글.pdf",
+        ] {
+            std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.join(p), "1234").unwrap();
+        }
+        let go = |p: &Path| {
+            let u = measure(p, crate::index::now(), &AtomicBool::new(false), &Prog::default());
+            let mut v: Vec<String> = u
+                .big
+                .iter()
+                .map(|b| b.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(go(&d), ["package.json", "setup.exe", "x.dll", "글.pdf"]);
+        for p in ["Game1/data", "App2/data", "App3/data"] {
+            assert!(go(&d.join(p)).is_empty(), "{p} 만 골라도 프로그램 폴더로 본다");
+        }
+        assert_eq!(go(&d.join("Downloads/자료")), ["글.pdf"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

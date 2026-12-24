@@ -48,15 +48,17 @@ pub(crate) struct UsageWin {
     pub tab: u8,
     pub at: usize, // 폴더별 용량에서 보고 있는 폴더
     old: usize,
-    job: Option<Job<usage::Usage, usage::Prog>>,
+    job: Option<Job<(usage::Usage, Option<&'static str>), usage::Prog>>,
     got: Option<usage::Usage>,
     space: Option<(u64, u64)>,
+    /// 휴지통으로 보낼 수 없는 자리면 그 까닭
+    only: Option<&'static str>,
     /// 삭제 추천에서 보고 있는 까닭과 고른 파일
     why: Option<Why>,
     pick: HashSet<PathBuf>,
     confirm: bool,
     since: Option<std::time::Instant>,
-    del: Option<Job<(HashSet<PathBuf>, usize), dups::Prog>>,
+    del: Option<Sent>,
     msg: String,
 }
 pub(crate) struct DupWin {
@@ -69,7 +71,7 @@ pub(crate) struct DupWin {
     /// 확인 화면이 뜬 시각. 단추를 빠르게 두 번 눌러 확인을 건너뛰지 않도록 잠깐은 실행 단추를 막는다
     since: Option<std::time::Instant>,
     check: Option<Job<dups::Checked, dups::Prog>>,
-    del: Option<Job<(HashSet<PathBuf>, usize), dups::Prog>>, // 휴지통으로 보내는 중 → (없어진 파일, 그대로 남은 수)
+    del: Option<Sent>, // 휴지통으로 보내는 중
     /// 지우지 않고 찾기만 하는 까닭
     only: Arc<Mutex<Option<&'static str>>>,
     msg: String,
@@ -314,6 +316,7 @@ impl UsageWin {
             job: None,
             got: None,
             space: None,
+            only: None,
             why: None,
             pick: Default::default(),
             confirm: false,
@@ -331,15 +334,21 @@ impl UsageWin {
         (self.why, self.confirm) = (None, false);
         self.pick.clear();
         self.msg.clear();
-        self.job = Some(Job::start(ctx, move |c, p| usage::measure(&r, index::now(), c, p)));
+        self.job = Some(Job::start(ctx, move |c, p| {
+            let u = usage::measure(&r, index::now(), c, p);
+            (u, find_only(&r))
+        }));
     }
 }
 impl UsageWin {
-    /// 고른 파일 (경로, 크기, 수정 시각)
-    fn picked(&self) -> Vec<(PathBuf, u64, i64)> {
+    fn picked(&self) -> Vec<dups::Stamp> {
         let v = self.got.iter().flat_map(|u| &u.tips).flat_map(|t| &t.items);
         v.filter(|x| self.pick.contains(&x.path))
-            .map(|x| (x.path.clone(), x.size, x.mtime))
+            .map(|x| dups::Stamp {
+                path: x.path.clone(),
+                size: x.size,
+                mtime: x.mtime,
+            })
             .collect()
     }
     /// 고른 파일을 휴지통으로 보내기 시작한다
@@ -347,35 +356,57 @@ impl UsageWin {
         let v = self.picked();
         self.confirm = false;
         self.msg.clear();
-        self.del = Some(Job::start(ctx, move |stop, p: &dups::Prog| {
-            p.heads.store(v.len(), Ordering::Relaxed);
-            send_to_bin(&usage::same_now(&v), v.len(), stop, p)
-        }));
+        self.del = Some(send_to_bin(ctx, v));
     }
 }
-/// 휴지통이 있는 자리의 파일만 휴지통으로 보낸다 → (없어진 파일, 그대로 남은 수)
-fn send_to_bin(v: &[PathBuf], asked: usize, stop: &AtomicBool, p: &dups::Prog) -> (HashSet<PathBuf>, usize) {
-    // 고른 폴더 안에 따로 연결해 둔 네트워크 폴더 등이 있을 수 있으므로 파일이 있는 폴더마다 한 번 더 본다
-    let mut seen = std::collections::HashMap::new();
-    let ok: Vec<PathBuf> = v
-        .iter()
-        .filter(|f| {
+type Sent = Job<(HashSet<PathBuf>, String), dups::Prog>;
+/// 휴지통이 있는 자리의 파일만 다른 스레드에서 휴지통으로 보낸다 → (없어진 파일, 남은 파일이 있으면 그 까닭)
+fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
+    #[cfg(windows)]
+    let owner = win::own_window();
+    Job::start(ctx, move |stop, p: &dups::Prog| {
+        p.heads.store(v.len(), Ordering::Relaxed);
+        // 고른 폴더 안에 따로 연결해 둔 네트워크 폴더 등이 있을 수 있으므로 파일이 있는 폴더마다 한 번 더 본다
+        let mut seen = std::collections::HashMap::new();
+        let mut place = |f: &Path| {
             let d = f.parent().unwrap_or(f);
             *seen.entry(d.to_path_buf()).or_insert_with(|| find_only(d).is_none())
-        })
-        .cloned()
-        .collect();
-    // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
-    #[cfg(windows)]
-    let send = win::trash_only;
-    #[cfg(not(windows))]
-    let send = |v: &[PathBuf]| {
-        ops::to_trash_all(v);
-        true
-    };
-    let gone = dups::trash(&ok, stop, p, send);
-    let left = asked - gone.len();
-    (gone, left)
+        };
+        #[cfg(windows)]
+        let long = |f: &Path| win::too_long(f);
+        #[cfg(not(windows))]
+        let long = |_: &Path| false;
+        let (mut ok, mut far, mut nobin) = (vec![], 0, 0);
+        for s in &v {
+            if long(&s.path) {
+                far += 1;
+            } else if !place(&s.path) {
+                nobin += 1;
+            } else {
+                ok.push(s.clone());
+            }
+        }
+        // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
+        #[cfg(windows)]
+        let send = |v: &[PathBuf]| win::trash_only(v, owner);
+        #[cfg(not(windows))]
+        let send = |v: &[PathBuf]| {
+            ops::to_trash_all(v);
+            true
+        };
+        let gone = dups::trash(&ok, stop, p, send);
+        let left = ok.len() - gone.len();
+        let why = [
+            (left, "쓰는 중이거나 그사이 바뀌었거나 취소해서"),
+            (far, "경로가 너무 길어서"),
+            (nobin, "휴지통이 없는 곳에 있어서"),
+        ];
+        let why = why
+            .iter()
+            .filter(|x| x.0 > 0)
+            .map(|(n, w)| format!(" {w} {n}개는 그대로 두었습니다."));
+        (gone, why.collect())
+    })
 }
 /// 휴지통이나 Windows 저장소 설정을 연다
 fn open_place(what: &str) {
@@ -512,10 +543,10 @@ pub(crate) enum ToolAct {
     PickOpen,
     PickGo,
     UsageOpen,
-    UsageGone(HashSet<PathBuf>, usize),
+    UsageGone(HashSet<PathBuf>, String),
     DupsOpen,
-    DupsDelete(Vec<PathBuf>),
-    DupsGone(HashSet<PathBuf>, usize), // 휴지통으로 보내기가 끝남 (없어진 파일, 그대로 남은 수)
+    DupsDelete(Vec<dups::Stamp>),
+    DupsGone(HashSet<PathBuf>, String), // 휴지통으로 보내기가 끝남 (없어진 파일, 남은 파일의 까닭)
     CmpOpen,
     CmpCopy,
     Type(String),
@@ -608,10 +639,7 @@ impl App {
             }
             ToolAct::DupsDelete(v) => {
                 if let Some(d) = &mut self.tools.dups {
-                    d.del = Some(Job::start(ctx, move |stop, p: &dups::Prog| {
-                        p.heads.store(v.len(), Ordering::Relaxed);
-                        send_to_bin(&v, v.len(), stop, p)
-                    }));
+                    d.del = Some(send_to_bin(ctx, v));
                 }
             }
             ToolAct::UsageGone(gone, left) => {
@@ -623,9 +651,7 @@ impl App {
                         gone.len(),
                         fsx::human(size)
                     );
-                    if left > 0 {
-                        w.msg += &format!(" {left}개는 쓰는 중이거나 그사이 바뀌어 그대로 두었습니다.");
-                    }
+                    w.msg += &left;
                 }
                 self.reload_parents(ctx, &gone);
             }
@@ -642,11 +668,7 @@ impl App {
                     }
                     d.flatten();
                     let s = format!("{}개({})를 지웠습니다.", gone.len(), fsx::human(freed));
-                    d.msg = if left > 0 {
-                        format!("{s} {left}개는 지우지 못했거나 취소해 그대로 있습니다. {}", d.msg)
-                    } else {
-                        format!("{s} {}", d.msg)
-                    };
+                    d.msg = format!("{s}{left} {}", d.msg);
                 }
                 self.reload_parents(ctx, &gone);
             }
@@ -880,7 +902,8 @@ impl App {
         let here = real(self.cur_dir(self.active));
         let drives = self.tools.drives.clone();
         let Some(w) = &mut self.tools.usage else { return };
-        if let Some(u) = take(&mut w.job) {
+        if let Some((u, only)) = take(&mut w.job) {
+            w.only = only;
             w.space = u.root.parent().is_none().then(|| space(&u.root)).flatten();
             w.got = Some(u);
         }
@@ -964,7 +987,7 @@ impl App {
                         w.tab = t;
                     }
                 }
-                TIP => usage_tips(ui, u, &mut w.why, &mut w.pick, &mut w.confirm, &w.del, &w.msg, acts),
+                TIP => usage_tips(ui, u, &mut w.why, &mut w.pick, &mut w.confirm, &w.del, w.only, &w.msg, acts),
                 0 => {
                     let n = &u.nodes[w.at.min(u.nodes.len() - 1)];
                     let mut to = None;
@@ -1870,7 +1893,8 @@ fn usage_tips(
     why: &mut Option<Why>,
     pick: &mut HashSet<PathBuf>,
     confirm: &mut bool,
-    del: &Option<Job<(HashSet<PathBuf>, usize), dups::Prog>>,
+    del: &Option<Sent>,
+    only: Option<&'static str>,
     msg: &str,
     acts: &mut Vec<Act>,
 ) {
@@ -1889,8 +1913,11 @@ fn usage_tips(
             }
         }
     });
-    note(ui, why_text(t.why).1);
-    let live = del.is_none();
+    match only {
+        Some(w) => ui.colored_label(RED, w),
+        None => ui.label(egui::RichText::new(why_text(t.why).1).size(11.5).color(GRAY)),
+    };
+    let live = del.is_none() && only.is_none();
     ui.horizontal(|ui| {
         if ui.add_enabled(live, egui::Button::new("이 목록 모두 고르기")).clicked() {
             pick.extend(t.items.iter().map(|x| x.path.clone()));
@@ -1949,7 +1976,7 @@ fn usage_tips(
 }
 fn usage_confirm(ui: &mut egui::Ui, w: &mut UsageWin, send: &mut bool) {
     let v = w.picked();
-    let sum: u64 = v.iter().map(|x| x.1).sum();
+    let sum: u64 = v.iter().map(|x| x.size).sum();
     ui.label(
         egui::RichText::new(format!("아래 {}개({})를 휴지통으로 보냅니다", v.len(), fsx::human(sum)))
             .strong()
@@ -1963,8 +1990,8 @@ fn usage_confirm(ui: &mut egui::Ui, w: &mut UsageWin, send: &mut bool) {
     let root = w.root.clone().unwrap_or_default();
     list(ui, "usage-confirm", v.len(), 34.0, |ui, i| {
         let (r, resp) = row(ui);
-        file_cells(ui, r, &v[i].0, &root, Some(v[i].1), v[i].2);
-        resp.on_hover_text(v[i].0.to_string_lossy());
+        file_cells(ui, r, &v[i].path, &root, Some(v[i].size), v[i].mtime);
+        resp.on_hover_text(v[i].path.to_string_lossy());
     });
     ui.add_space(6.0);
     ui.horizontal(|ui| {

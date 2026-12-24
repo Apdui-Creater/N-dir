@@ -1,9 +1,7 @@
 //! 저장 공간 분석: 파일이 시스템·프로그램의 것인지 내 파일인지 가리고, 지워도 되는지 살펴볼 파일을 고른다.
 //! 가리기 어려우면 '내 파일'이 아니라 지우면 안 되는 쪽으로 본다.
 use crate::{dups, usage};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Zone {
@@ -147,60 +145,124 @@ fn mac_place(p: &Path) -> Option<Zone> {
     })
 }
 
-/// 폴더를 훑는 동안 쓰는 판단. 안에 든 것을 보고 안 폴더(개발 폴더, 프로그램 폴더)는 적어 두고 그 아래에도 적용한다
-#[derive(Default)]
-pub struct Sorter {
-    marks: RwLock<HashMap<PathBuf, Zone>>,
+/// 폴더 하나에서 본 것. 프로그램 폴더인지는 위아래 폴더를 함께 봐야 알 수 있어, 다 훑은 뒤 settle 이 정한다
+#[derive(Clone, Copy, Default)]
+pub struct Fact {
+    /// 자리만 보고 가린 곳
+    pub place: Zone,
+    pub exe: bool,
+    pub dll: bool,
+    pub dev: bool,
+    /// 여러 가지가 모이는 폴더(맨 위, 사용자, 다운로드 등). 실행 파일이 있어도 프로그램 폴더로 보지 않는다
+    loose: bool,
+    /// bin 처럼 프로그램의 일부가 들어가는 이름
+    bin: bool,
 }
-impl Sorter {
-    pub fn new(root: &Path) -> Self {
-        let s = Sorter::default();
-        if let Some(d) = dups::in_dev(root) {
-            s.marks.write().unwrap().insert(d, Zone::Dev);
-        }
-        s
+pub fn fact(p: &Path, files: &[&str], subs: &[&str]) -> Fact {
+    let v = parts(p);
+    let ext = |any: &[&str]| {
+        files.iter().any(|f| {
+            Path::new(f)
+                .extension()
+                .is_some_and(|x| any.iter().any(|e| x.eq_ignore_ascii_case(e)))
+        })
+    };
+    Fact {
+        place: place(p, &v),
+        exe: ext(&["exe"]),
+        dll: ext(&["dll", "ocx", "pyd"]),
+        dev: dups::dev_dir(p, files, subs),
+        loose: v.is_empty()
+            || is(&v, 0, &["users"]) && v.len() <= 2
+            || v.last().is_some_and(|n| dups::home_sub(n))
+            || subs.iter().any(|s| dups::home_sub(s)),
+        bin: v.last().is_some_and(|n| part_name(n)),
     }
-    /// 폴더가 어디에 드는가. files·subs 는 그 안에 든 이름
-    pub fn dir(&self, p: &Path, files: &[&str], subs: &[&str]) -> Zone {
-        #[cfg(target_os = "macos")]
-        if let Some(z) = mac_place(p) {
-            return z;
-        }
-        let v = parts(p);
-        let z = by_place(&v);
-        if z != Zone::Mine {
-            return z;
-        }
-        {
-            let m = self.marks.read().unwrap();
-            if !m.is_empty() {
-                if let Some(z) = p.ancestors().find_map(|a| m.get(a)) {
-                    return *z;
-                }
+}
+fn place(_p: &Path, v: &[String]) -> Zone {
+    #[cfg(target_os = "macos")]
+    if let Some(z) = mac_place(_p) {
+        return z;
+    }
+    by_place(v)
+}
+fn part_name(n: &str) -> bool {
+    const NAMES: [&str; 17] = [
+        "bin", "lib", "libs", "x64", "x86", "win32", "win64", "amd64", "arm64", "binaries", "dll", "dlls", "plugin", "plugins",
+        "runtime", "engine", "redist",
+    ];
+    NAMES.contains(&n) || n.starts_with(|c: char| c.is_ascii_digit()) && n.contains('.')
+}
+/// 고른 폴더의 위쪽 폴더 p 가 프로그램 폴더인가 (훑는 범위 밖이라 여기서 읽어 본다)
+fn above(p: &Path) -> Option<Zone> {
+    let look = |p: &Path| {
+        let (mut files, mut subs): (Vec<String>, Vec<String>) = (vec![], vec![]);
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => subs.push(n),
+                _ => files.push(n),
             }
         }
-        let ext = |e: &str| {
-            files
-                .iter()
-                .any(|f| Path::new(f).extension().is_some_and(|x| x.eq_ignore_ascii_case(e)))
-        };
-        // 실행 파일과 그 부품(dll)이 함께 있으면 프로그램이 든 폴더. 받은 파일이 모이는 폴더는 뺀다
-        let loose = v.is_empty() || is(&v, 0, &["users"]) && v.len() <= 2 || v.last().is_some_and(|n| gather(n));
-        let z = if dups::dev_dir(p, files, subs) {
-            Zone::Dev
-        } else if !loose && ext("exe") && ext("dll") {
-            Zone::Program
-        } else {
-            return Zone::Mine;
-        };
-        self.marks.write().unwrap().insert(p.to_path_buf(), z);
-        z
+        let f: Vec<&str> = files.iter().map(String::as_str).collect();
+        let s: Vec<&str> = subs.iter().map(String::as_str).collect();
+        (fact(p, &f, &s), subs)
+    };
+    let (f, subs) = look(p);
+    if f.place != Zone::Mine {
+        return Some(f.place);
     }
+    if f.dev {
+        return Some(Zone::Dev);
+    }
+    let below = || {
+        subs.iter().take(200).any(|s| {
+            let (g, _) = look(&p.join(s));
+            g.dll && g.place == Zone::Mine && (f.exe || g.bin)
+        })
+    };
+    (!f.loose && (f.dll || below())).then_some(Zone::Program)
 }
-fn gather(name: &str) -> bool {
-    dups::home_sub(name) || ["다운로드", "문서", "바탕 화면"].contains(&name)
+/// 폴더마다 드는 곳을 정한다. 번호는 위 폴더가 언제나 더 작다.
+/// → (드는 곳, 자기나 가까운 위 폴더에 실행 파일이 있는가)
+pub fn settle(root: &Path, up: &[usize], f: &[Fact]) -> (Vec<Zone>, Vec<bool>) {
+    let n = f.len();
+    let mut prog = vec![false; n];
+    for i in 0..n {
+        if !f[i].dll || f[i].loose || f[i].place != Zone::Mine {
+            continue;
+        }
+        // 부품(dll)이 든 폴더에서, 프로그램의 맨 위로 보이는 폴더까지 올라간다
+        let mut k = i;
+        prog[k] = true;
+        while k != 0 {
+            let p = up[k];
+            if f[p].loose || f[p].place != Zone::Mine || !(f[p].exe || f[k].bin) {
+                break;
+            }
+            k = p;
+            prog[k] = true;
+        }
+    }
+    let first = root.ancestors().skip(1).find_map(above);
+    let (mut z, mut near) = (vec![Zone::Mine; n], vec![false; n]);
+    for i in 0..n {
+        let top = if i == 0 { first } else { Some(z[up[i]]) };
+        z[i] = match (f[i].place, top) {
+            (Zone::Mine, Some(t @ (Zone::Program | Zone::Dev))) => t,
+            (Zone::Mine, _) if prog[i] => Zone::Program,
+            (Zone::Mine, _) if f[i].dev => Zone::Dev,
+            (p, _) => p,
+        };
+        near[i] = !f[i].loose && (f[i].exe || i != 0 && near[up[i]]);
+    }
+    (z, near)
 }
 
+/// 사람이 만들거나 받아 두는 종류의 파일인가. ts 는 영상이 아니라 코드로 본다
+fn personal(ext: &str) -> bool {
+    ext != "ts" && ["문서", "사진·그림", "동영상", "음악·녹음", "압축 파일"].contains(&usage::kind_of(ext))
+}
 /// 파일이 어디에 드는가. dir = 그 파일이 있는 폴더, system = 시스템 속성이 붙어 있음
 pub fn file(dir: Zone, at: &Path, name: &str, system: bool) -> Zone {
     let low = name.to_lowercase();
@@ -223,10 +285,7 @@ pub fn file(dir: Zone, at: &Path, name: &str, system: bool) -> Zone {
             }
         }
         // 개발 폴더에 둔 문서·사진·영상은 내 파일이다. ts 는 영상이 아니라 코드로 본다
-        Zone::Dev if !by_place(&parts(at)).eq(&Zone::Dev) && !system && ext != "ts" => match usage::kind_of(ext) {
-            "문서" | "사진·그림" | "동영상" | "음악·녹음" | "압축 파일" => Zone::Mine,
-            _ => Zone::Dev,
-        },
+        Zone::Dev if !system && personal(ext) && by_place(&parts(at)) != Zone::Dev => Zone::Mine,
         z => z,
     }
 }
@@ -235,6 +294,8 @@ pub struct Look<'a> {
     /// 그 파일이 있는 폴더와 그 폴더가 드는 곳
     pub at: &'a [String],
     pub dir: Zone,
+    /// 가까운 위 폴더에 실행 파일이 있음
+    pub near: bool,
     pub zone: Zone,
     pub name: &'a str,
     pub size: u64,
@@ -266,6 +327,10 @@ pub fn advise(f: &Look) -> Option<Why> {
     }
     if down && ["exe", "msi", "msix", "appx", "iso", "dmg", "pkg"].contains(&ext) && idle > 30 * DAY {
         return Some(Why::Installer);
+    }
+    // 무엇인지 모르는 큰 파일은 프로그램의 자료나 가상 디스크·메일 보관함일 수 있어 권하지 않는다
+    if !personal(ext) || f.near {
+        return None;
     }
     if down && idle > 180 * DAY && f.size >= 10 * MB {
         return Some(Why::OldDown);
@@ -312,22 +377,12 @@ mod tests {
         assert_eq!(file(Zone::Program, root, "설명.pdf", false), Zone::Program);
     }
     #[test]
-    fn program_folder_and_downloads() {
-        let s = Sorter::default();
-        assert_eq!(
-            s.dir(Path::new("/없는곳/도구"), &["a.exe", "b.DLL"], &["data"]),
-            Zone::Program
-        );
-        assert_eq!(s.dir(Path::new("/없는곳/도구/data"), &["큰것.dat"], &[]), Zone::Program);
-        assert_eq!(s.dir(Path::new("/없는곳/Downloads"), &["a.exe", "b.dll"], &[]), Zone::Mine);
-        assert_eq!(s.dir(Path::new("/없는곳/자료"), &["a.exe"], &[]), Zone::Mine);
-    }
-    #[test]
     fn advice() {
-        let go = |at: &str, zone, name, size, days: i64| {
+        let go = |at: &str, zone, name: &str, size, days: i64| {
             advise(&Look {
                 at: &v(at),
                 dir: zone,
+                near: name.starts_with("옆"),
                 zone,
                 name,
                 size,
@@ -344,6 +399,9 @@ mod tests {
             Some(Why::OldBig)
         );
         assert_eq!(go("Users/kim/Documents", Zone::Mine, "설치.exe", MB, 400), None);
+        for n in ["one.pak", "archive.pst", "디스크.vhdx", "옆에 exe 가 있는 영상.mp4"] {
+            assert_eq!(go("Users/kim/Documents", Zone::Mine, n, 900 * MB, 900), None, "{n}");
+        }
         assert_eq!(
             go("Users/kim/AppData/Local/Temp/x", Zone::App, "a.tmp", 5, 10),
             Some(Why::Temp)
