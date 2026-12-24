@@ -736,8 +736,8 @@ fn verify_some(jobs: &[(Vec<PathBuf>, Vec<PathBuf>)], cancel: &AtomicBool, prog:
     }
     c
 }
-/// 휴지통 한도를 넘기면 그 파일이나 먼저 버린 파일이 Windows 의 물음 없이 완전히 지워진다(실제로 시험함). 한도 안에 드는 것만 남긴다.
-/// limit 는 드라이브마다 한 번 묻는다 → (보낼 파일, 한도를 넘어서 뺀 수)
+/// 휴지통 한도를 넘기면 그 파일이나 먼저 버린 파일이 Windows 의 물음 없이 완전히 지워진다(실제로 시험함). 남은 자리에 드는 것만 남긴다.
+/// limit(휴지통에 남은 자리)는 드라이브마다 한 번 묻는다 → (보낼 파일, 자리가 모자라서 뺀 수)
 pub fn within(v: Vec<Stamp>, limit: impl Fn(&Path) -> u64) -> (Vec<Stamp>, usize) {
     let mut room = std::collections::HashMap::new();
     let all = v.len();

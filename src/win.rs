@@ -1663,11 +1663,12 @@ fn recycle(paths: &[PathBuf]) -> windows::core::Result<()> {
         op.PerformOperations()
     }
 }
-/// 이 파일이 있는 드라이브의 휴지통 한도(바이트). 이보다 큰 파일은 휴지통에 들어가지 못하고 완전히 지워질 수 있다.
-/// 사용자가 정한 값이 없으면 Windows 가 기본으로 쓰는 값보다 조금 작게 드라이브의 5%로 본다. 알 수 없으면 0
-pub fn bin_limit(p: &Path) -> u64 {
+/// 이 파일이 있는 드라이브의 휴지통에 남은 자리(바이트). 이보다 많이 보내면 새 파일이나 먼저 버린 파일이 묻지 않고 완전히 지워진다.
+/// 한도를 정한 값이 없으면 Windows 가 기본으로 쓰는 값보다 조금 작게 드라이브의 5%로 본다. 알 수 없으면 0
+pub fn bin_room(p: &Path) -> u64 {
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
     unsafe {
         let (mut top, mut vol) = ([0u16; 300], [0u16; 60]);
         if GetVolumePathNameW(wide(p.as_os_str()).as_ptr(), top.as_mut_ptr(), 300) == 0
@@ -1680,20 +1681,36 @@ pub fn bin_limit(p: &Path) -> u64 {
         let id = text(&vol);
         let id = id.split_once("Volume").map_or("", |x| x.1).trim_end_matches('\\');
         let key = format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{id}");
-        let (mut mb, mut size) = (0u32, 4u32);
-        let got = RegGetValueW(
-            HKEY_CURRENT_USER,
-            wide(std::ffi::OsStr::new(&key)).as_ptr(),
-            wide(std::ffi::OsStr::new("MaxCapacity")).as_ptr(),
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            &mut mb as *mut u32 as _,
-            &mut size,
-        );
-        if got == 0 {
-            return (mb as u64) << 20;
+        let num = |key: &str, name: &str| {
+            let (mut n, mut size) = (0u32, 4u32);
+            let (k, v) = (wide(std::ffi::OsStr::new(key)), wide(std::ffi::OsStr::new(name)));
+            let to = &mut n as *mut u32 as _;
+            let got = RegGetValueW(
+                HKEY_CURRENT_USER,
+                k.as_ptr(),
+                v.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                to,
+                &mut size,
+            );
+            (got == 0).then_some(n as u64)
+        };
+        let all = disk_free(Path::new(&text(&top))).map_or(0, |x| x.1);
+        let mut limit = num(&key, "MaxCapacity").map_or(all / 20, |mb| mb << 20);
+        // 회사 PC 처럼 정책으로 한도(%)를 정해 두었으면 더 작은 쪽
+        if let Some(n) = num(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+            "RecycleBinSize",
+        ) {
+            limit = limit.min(all / 100 * n.min(100));
         }
-        disk_free(Path::new(&text(&top))).map_or(0, |(_, all)| all / 20)
+        let mut info: SHQUERYRBINFO = zeroed();
+        info.cbSize = size_of::<SHQUERYRBINFO>() as u32;
+        if SHQueryRecycleBinW(top.as_ptr(), &mut info) != 0 {
+            return 0;
+        }
+        limit.saturating_sub(info.i64Size as u64)
     }
 }
 /// 휴지통으로 가지 않는 삭제를 막는 감시자

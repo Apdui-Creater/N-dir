@@ -383,7 +383,7 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
             }
         }
         #[cfg(windows)]
-        let (ok, big) = dups::within(ok, win::bin_limit);
+        let (ok, big) = dups::within(ok, win::bin_room);
         #[cfg(not(windows))]
         let (ok, big) = dups::within(ok, |_| u64::MAX);
         #[cfg(windows)]
@@ -397,13 +397,16 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
         let why = [
             (left, "쓰는 중이거나, 그사이 바뀌었거나, 휴지통에 넣을 수 없거나, 중지해서"),
             (nobin, "휴지통이 없는 곳에 있어서"),
-            (big, "휴지통 한도를 넘어서"),
         ];
         let why = why
             .iter()
             .filter(|x| x.0 > 0)
             .map(|(n, w)| format!(" {w} {n}개는 그대로 두었습니다."));
-        (gone, why.collect())
+        let mut why: String = why.collect();
+        if big > 0 {
+            why += &format!(" 휴지통에 남은 자리가 모자라 {big}개는 그대로 두었습니다. 휴지통을 비우고 다시 해 주세요.");
+        }
+        (gone, why)
     })
 }
 /// 휴지통이나 Windows 저장소 설정을 연다
