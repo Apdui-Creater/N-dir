@@ -167,6 +167,9 @@ pub fn drives() -> Vec<(String, PathBuf)> {
 pub fn drive_marks(known: impl Fn(&Path) -> Option<u32>) -> Vec<(PathBuf, u32)> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
     let mask = unsafe { GetLogicalDrives() };
+    for i in (0..26).filter(|i| mask & (1 << i) == 0) {
+        USB[i].store(0, Relaxed); // 다음에 다른 드라이브가 이 글자를 쓸 수 있다
+    }
     (0..26u32)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| {
@@ -177,7 +180,9 @@ pub fn drive_marks(known: impl Fn(&Path) -> Option<u32>) -> Vec<(PathBuf, u32)> 
             let w = wide(std::ffi::OsStr::new(&root));
             let mut serial = 1u32;
             // 2 = 뺐다 꽂을 수 있는 드라이브
-            if unsafe { GetDriveTypeW(w.as_ptr()) } == 2 {
+            let usb = unsafe { GetDriveTypeW(w.as_ptr()) } == 2;
+            USB[i as usize].store(1 + u8::from(usb), Relaxed);
+            if usb {
                 let ok = unsafe {
                     GetVolumeInformationW(w.as_ptr(), null_mut(), 0, &mut serial, null_mut(), null_mut(), null_mut(), 0)
                 };
@@ -1499,9 +1504,76 @@ fn drive_root(p: &Path) -> Option<PathBuf> {
     }
 }
 /// USB 메모리·메모리 카드처럼 뺐다 꽂을 수 있는 드라이브 (외장 하드는 고정 디스크로 나오기도 한다)
+/// 화면을 그리면서도 부르므로, 한 번 안 것은 디스크에 다시 묻지 않는다: 쓰느라 바쁜 USB 는 이것도 한참 뒤에야 답할 수 있다
 pub fn is_removable(p: &Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    drive_root(p).is_some_and(|r| unsafe { GetDriveTypeW(wide(r.as_os_str()).as_ptr()) == 2 })
+    let Some(r) = drive_root(p) else { return false };
+    let i = (r.as_os_str().as_encoded_bytes()[0].to_ascii_uppercase().wrapping_sub(b'A')) as usize;
+    let Some(known) = USB.get(i) else { return false };
+    match known.load(Relaxed) {
+        0 => {
+            let usb = unsafe { GetDriveTypeW(wide(r.as_os_str()).as_ptr()) } == 2;
+            known.store(1 + u8::from(usb), Relaxed);
+            usb
+        }
+        n => n == 2,
+    }
+}
+/// 드라이브 글자마다: 0 = 모름, 1 = 뺐다 꽂는 것이 아님, 2 = 뺐다 꽂을 수 있음. drive_marks 가 1초마다 고쳐 적는다
+static USB: [std::sync::atomic::AtomicU8; 26] = [const { std::sync::atomic::AtomicU8::new(0) }; 26];
+use std::sync::atomic::Ordering::Relaxed;
+
+// ---------------------------------------------------------------- 복사가 느릴 때 원인을 가르는 기록(lag.rs)에 쓰는 것
+/// "E: 이동식 FAT32" 처럼. 네트워크 공유 폴더면 "네트워크"
+pub fn disk_kind(p: &Path) -> String {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    let Some(r) = drive_root(p) else {
+        return "네트워크".into();
+    };
+    let w = wide(r.as_os_str());
+    let mut fs = [0u16; 32];
+    let kind = match unsafe { GetDriveTypeW(w.as_ptr()) } {
+        2 => "이동식",
+        3 => "고정",
+        4 => "네트워크",
+        _ => "기타",
+    };
+    unsafe {
+        GetVolumeInformationW(
+            w.as_ptr(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            fs.as_mut_ptr(),
+            32,
+        );
+    }
+    let n = fs.iter().position(|&c| c == 0).unwrap_or(fs.len());
+    let letter = r.to_string_lossy();
+    format!(
+        "{} {kind} {}",
+        letter.trim_end_matches('\\'),
+        String::from_utf16_lossy(&fs[..n])
+    )
+}
+/// 이 프로그램이 지금까지 파일에 쓴 양. 디스크에 묻지 않고 Windows 가 세어 둔 것을 읽는다
+pub fn written_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
+    let mut c: IO_COUNTERS = unsafe { zeroed() };
+    (unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut c) } != 0).then_some(c.WriteTransferCount)
+}
+/// 본 창이 말을 걸었을 때 대답하는 데 걸린 시간 (길어도 10초까지 기다림). 창을 아직 모르면 None
+pub fn ping_window() -> Option<std::time::Duration> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SMTO_NORMAL, SendMessageTimeoutW, WM_NULL};
+    let h = DROP_HWND.load(Relaxed);
+    if h == 0 {
+        return None;
+    }
+    let t = std::time::Instant::now();
+    unsafe { SendMessageTimeoutW(h as _, WM_NULL, 0, 0, SMTO_NORMAL, 10_000, null_mut()) };
+    Some(t.elapsed())
 }
 /// 빈 카드 리더기 등에 물었을 때 Windows 가 "디스크가 없습니다" 창을 띄우지 않고 오류만 돌려주게 한다. 켤 때 한 번 부른다
 pub fn no_disk_popups() {

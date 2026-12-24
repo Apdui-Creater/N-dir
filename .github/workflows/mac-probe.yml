@@ -1,0 +1,40 @@
+name: Mac runner probe
+# 실제 Windows 에서 복사하는 동안 창이 멈추는지 본다 (배포와 무관)
+on:
+  push:
+    branches: [claude/mac-probe]
+permissions:
+  contents: read
+jobs:
+  copy:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - name: Copy to a FAT32 volume
+        shell: pwsh
+        run: |
+          "create vdisk file=C:\t.vhd maximum=3000 type=fixed`nselect vdisk file=C:\t.vhd`nattach vdisk`ncreate partition primary`nformat fs=fat32 quick label=USBT`nassign letter=V" | Set-Content C:\d.txt
+          diskpart /s C:\d.txt
+          mkdir C:\src, V:\dst, shots | Out-Null
+          Copy-Item target\release\ndir.exe C:\src\big.exe
+          $f = [IO.File]::OpenWrite('C:\src\big.exe'); $f.Seek(0, 'End') | Out-Null
+          $b = New-Object byte[] 1048576; (New-Object Random 1).NextBytes($b); 1..900 | % { $f.Write($b, 0, $b.Length) }; $f.Close()
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($n) { $r = [Windows.Forms.SystemInformation]::VirtualScreen; $m = New-Object Drawing.Bitmap $r.Width, $r.Height; [Drawing.Graphics]::FromImage($m).CopyFromScreen($r.Location, [Drawing.Point]::Empty, $r.Size); $m.Save("$pwd\shots\$n.png") }
+          foreach ($try in 1..2) {
+            Remove-Item V:\dst\* -Force -ErrorAction SilentlyContinue
+            $env:NDIR_DATA = "$pwd\data$try"
+            $env:NDIR_SCRIPT = '1 kind 1|2 active 0|2.5 nav C:\src|4 sel big.exe|5 copy|5.5 active 1|6 nav V:\dst|8 paste|38 show'
+            $p = Start-Process target\release\ndir.exe -PassThru
+            foreach ($i in 1..8) { Start-Sleep 2; if ($try -eq 1) { Shot "s$i" } }
+            if (-not $p.WaitForExit(40000)) { $p.Kill() }
+            Get-ChildItem V:\dst | Format-Table Name, Length
+            Get-Content "data$try\copy.log" -Encoding utf8
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots

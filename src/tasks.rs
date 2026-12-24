@@ -161,8 +161,15 @@ impl App {
         let ctl = Arc::new(ops::Ctl::default());
         self.ctl = Some(ctl.clone());
         self.ctls.push(ctl.clone());
+        self.dests.push(dest.clone());
         std::thread::spawn(move || {
+            let job = lag::Job::start(if cut { "이동" } else { "복사" }, &srcs, &dest);
             let out = transfer_os(&srcs, &dest, cut, &ctl);
+            job.finish(match () {
+                _ if out.cancelled => "취소",
+                _ if !out.failed.is_empty() => "일부 실패",
+                _ => "완료",
+            });
             #[cfg(windows)]
             if cut && clip_seq.is_none() && out.failed.is_empty() && !out.cancelled {
                 win::clip_clear();
@@ -181,6 +188,9 @@ impl App {
             self.running = self.running.saturating_sub(1);
             drives::set_busy(self.running > 0);
             ctx.request_repaint(); // 작업 중이라 미뤄 둔 아이콘과 여유 공간을 읽게
+            if let Some(i) = self.dests.iter().position(|x| d.dest.as_ref() == Some(x)) {
+                self.dests.swap_remove(i);
+            }
             // 잘라낸 목록은 "실제로 옮겨진 것"만 뺀다. 그 사이 사용자가 새로 복사했으면(번호가 다르면) 건드리지 않는다
             if let (Some(seq), Some(c)) = (d.cut, &mut self.clip) {
                 if c.cut && c.seq == seq {
@@ -338,6 +348,8 @@ impl App {
             .dirty
             .iter()
             .filter(|(_, t)| now - t.1 >= 0.4 || now - t.0 >= 2.0)
+            // 복사해 넣는 중인 폴더는 끝난 뒤에 한 번만 읽는다. 쓰는 동안 거듭 읽으면 느린 디스크가 더 느려진다
+            .filter(|(d, _)| !self.dests.iter().any(|x| d.starts_with(x)))
             .map(|(d, _)| d.clone())
             .collect();
         for d in &due {

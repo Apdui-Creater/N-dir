@@ -73,6 +73,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let _lag = lag::frame();
         self.receive();
         self.drop_hidden_rename();
         self.icons.budget = 8;
@@ -81,11 +82,13 @@ impl eframe::App for App {
         self.update.auto(&ctx);
         let newer = self.update.newer();
         drives::set_busy(self.running > 0);
+        lag::at("자동 새로 고침");
         self.drives_changed(&ctx);
         self.auto_refresh(&ctx);
         let mut acts: Vec<Act> = vec![];
         self.keys(&ctx, &mut acts);
 
+        lag::at("메뉴와 상태줄");
         // 맨 위 줄: 배치 단추
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, Color32::from_rgb(205, 210, 216));
@@ -699,6 +702,7 @@ impl eframe::App for App {
             outer.min + vec2(if self.show_tree { tree_w + 4.0 } else { 0.0 }, 0.0),
             outer.max - vec2(15.0 + if self.preview { pv_w + 4.0 } else { 0.0 }, 15.0),
         );
+        lag::at("미리보기와 폴더 트리");
         if self.preview {
             self.preview_ui(ui, Rect::from_min_max(Pos2::new(outer.max.x - pv_w, outer.min.y), outer.max));
         }
@@ -907,6 +911,7 @@ impl eframe::App for App {
         self.tree_load(&ctx, PathBuf::from(fsx::PC));
         let mut zones: Vec<(Rect, PathBuf)> = vec![];
         self.pane_at.clear();
+        lag::at("파일 목록");
         for (pid, r) in rects {
             self.pane_at.push((to_rect(r), pid));
             let Some(mut pane) = self.panes.remove(&pid) else { continue };
@@ -944,6 +949,7 @@ impl eframe::App for App {
             }
         }
 
+        lag::at("끌어다 놓기");
         // 파일을 끌어다 놓기: 폴더 줄 위면 그 폴더로, 아니면 그 창의 폴더로. Ctrl 을 누르면 복사, 다른 드라이브면 복사, 그 밖에는 이동
         if let Some(files) = self.file_drag.clone() {
             let (pos, down, ctrl, shift) = ui.input(|i| {
@@ -1093,6 +1099,7 @@ impl eframe::App for App {
         for g in groups {
             self.take_in(&ctx, g, &drop_to);
         }
+        lag::at("도구 창");
         self.windows_ui(&ctx, &mut acts);
         self.tools_ui(&ctx, &mut acts);
         // 다른 탭으로 옮겼거나, 이름 칸이 초점을 잃은 채 남으면(보이지 않게 굴러감 등) 고친 이름을 저장하고 닫는다
@@ -1122,6 +1129,7 @@ impl eframe::App for App {
                 Act::DupTab(p, usize::MAX) => Act::DupTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),
                 x => x,
             };
+            lag::at(if matches!(a, Act::DragOut(_)) { "창 밖으로 끌기" } else { "명령 실행" });
             self.apply(&ctx, a);
         }
 

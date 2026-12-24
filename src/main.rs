@@ -9,6 +9,7 @@ mod frame;
 mod fsx;
 mod index;
 mod keys;
+mod lag;
 mod layout;
 mod ops;
 mod pane;
@@ -627,6 +628,7 @@ struct App {
     size_cancel: Arc<AtomicBool>,
     focus: Option<(PaneId, u8)>,
     ctl: Option<Arc<ops::Ctl>>,                 // 가장 최근에 시작한 작업 (진행 표시용)
+    dests: Vec<PathBuf>, // 지금 복사·이동해 넣는 폴더들. 끝날 때까지 목록을 다시 읽지 않는다
     ctls: Vec<Arc<ops::Ctl>>,                   // 진행 중인 모든 작업 (취소는 전부에 전달)
     file_drag: Option<Vec<PathBuf>>,            // 끌고 있는 파일들
     color_edit: Option<Vec<(String, Color32)>>, // 확장자 색상 편집 창
