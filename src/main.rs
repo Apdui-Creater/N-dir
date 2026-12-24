@@ -1154,6 +1154,9 @@ fn main() -> eframe::Result {
             fonts(&cc.egui_ctx);
             #[cfg(windows)]
             win::guard_window(cc);
+            if let Some(z) = std::env::var("NDIR_ZOOM").ok().and_then(|z| z.parse().ok()) {
+                cc.egui_ctx.set_zoom_factor(z);
+            }
             if let Some(g) = &cc.wgpu_render_state {
                 let i = g.adapter.get_info();
                 lag::device(format!("{} ({:?}, {:?})", i.name, i.backend, i.device_type));

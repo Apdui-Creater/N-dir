@@ -644,7 +644,7 @@ impl eframe::App for App {
                 });
                 // 개수가 늘어나는 것을 보여 줄 때만 거듭 그린다. Windows 에 맡긴 복사는 진행 창이 따로 뜨고 여기는 바뀌는 것이 없다.
                 // 화면 전체를 그리는 일이라, 느린 화면 장치에서는 복사하는 내내 창이 버벅일 수 있다. 끝나면 작업 스레드가 깨운다
-                if !self.ctl.as_ref().is_some_and(|c| c.uncounted.load(Ordering::Relaxed)) {
+                if self.ctl.as_ref().is_some_and(|c| !c.uncounted.load(Ordering::Relaxed)) {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 }
             }
@@ -1144,7 +1144,7 @@ impl eframe::App for App {
         if !self.script.is_empty() {
             // 시험용 명령 실행 (NDIR_SCRIPT)
             let now = self.t0.elapsed().as_secs_f32();
-            ctx.request_repaint_after(std::time::Duration::from_secs_f32((self.script[0].0 - now).max(0.02)));
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
             while self.script.first().map_or(false, |c| c.0 <= now) {
                 let (_, cmd) = self.script.remove(0);
                 let a = self.active;
