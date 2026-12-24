@@ -21,6 +21,7 @@ impl App {
             show_hidden: false,
             tx,
             rx,
+            dests: vec![],
             ctls: vec![],
             drag: None,
             pane_drag: None,
