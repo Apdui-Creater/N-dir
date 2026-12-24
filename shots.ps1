@@ -11,6 +11,7 @@ public class W {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 }
 '@
@@ -27,9 +28,11 @@ assign letter=E
 "@ | Set-Content -Encoding ascii dp.txt
 diskpart /s dp.txt | Out-Null
 label E: 자료
+label D: 보관
 $t = @{ docx = 'Microsoft Word 문서'; xlsx = 'Microsoft Excel 워크시트'; pptx = 'Microsoft PowerPoint 프레젠테이션'; pdf = 'PDF 문서'; jpg = 'JPG 파일'; png = 'PNG 파일'; txt = '텍스트 문서'; zip = '압축(ZIP) 폴더'; hwp = '한글 문서'; mp4 = 'MP4 파일' }
 foreach ($e in $t.Keys) {
   New-Item "HKCU:\Software\Classes\Ex.$e" -Force -Value $t[$e] | Out-Null
+  if ($e -in 'xlsx', 'pptx', 'hwp') { New-Item "HKCU:\Software\Classes\Ex.$e\DefaultIcon" -Force -Value 'C:\Windows\System32\imageres.dll,-102' | Out-Null }
   New-Item "HKCU:\Software\Classes\.$e" -Force -Value "Ex.$e" | Out-Null
 }
 function F($p, $kb, $d) {
@@ -73,19 +76,24 @@ F '집안일\이사 견적서.pdf' 188 '06-14 19:25'
 F '집안일\독서 보고서.hwp' 92 '07-20 20:02'
 F '집안일\보험 증권.pdf' 1460 '03-02 13:45'
 F '백업\전체 백업.zip' 3900000 '11-30 23:10'
-foreach ($n in '행사 계획서.docx', '행사 예산.xlsx', '안내 포스터.png', '장소 약도.pdf', '준비물 목록.txt') { New-Item E:\백업\도서관 행사 -ItemType Directory -Force | Out-Null; Copy-Item "E:\도서관 행사\$n" 'E:\백업\도서관 행사' }
+foreach ($n in '행사 계획서.docx', '행사 예산.xlsx', '안내 포스터.png', '장소 약도.pdf', '준비물 목록.txt') { New-Item 'E:\백업\도서관 행사' -ItemType Directory -Force | Out-Null; Copy-Item "E:\도서관 행사\$n" 'E:\백업\도서관 행사' }
 F '백업\도서관 행사\행사 예산.xlsx' 0 '12-01 10:00'
 Remove-Item 'E:\백업\도서관 행사\행사 예산.xlsx'; F '백업\도서관 행사\행사 예산.xlsx' 57 '12-11 10:02'
 F '백업\도서관 행사\초대장 초안.docx' 36 '12-03 11:30'
 Get-ChildItem E:\ -Directory -Recurse | % { $_.LastWriteTime = [datetime]'2026-12-22 17:51' }
-function Snap($name, $script, $at, $full) {
+function Snap($name, $script, $at, $sub) {
   $env:NDIR_DATA = "$pwd\d_$name"; $env:NDIR_ZOOM = '1.5'; $env:NDIR_SCRIPT = $script
   $p = Start-Process target\release\ndir.exe -PassThru
   Start-Sleep 1.5; $p.Refresh(); $h = $p.MainWindowHandle
   $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-  [W]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $b.Width, $b.Height, 0x40) | Out-Null
+  [W]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $b.Width, [Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height, 0x40) | Out-Null
   [W]::SetCursorPos($b.Width - 2, $b.Height - 2) | Out-Null
   Start-Sleep $at; $p.Refresh()
+  if ($sub) {
+    $q = [W]::FindWindow($null, $sub); $w = New-Object W+R; [W]::GetWindowRect($q, [ref]$w) | Out-Null
+    $ww = $w.Rt - $w.L; $wh = [Math]::Min($w.B - $w.T, 860)
+    [W]::SetWindowPos($q, [IntPtr]::Zero, [int](($b.Width - $ww) / 2) + 100, 110, $ww, $wh, 0) | Out-Null; Start-Sleep 2
+  }
   $r = New-Object W+R; [W]::GetClientRect($h, [ref]$r) | Out-Null; $o = New-Object W+P; [W]::ClientToScreen($h, [ref]$o) | Out-Null
   $m = New-Object Drawing.Bitmap $r.Rt, $r.B
   [Drawing.Graphics]::FromImage($m).CopyFromScreen($o.X, $o.Y, 0, 0, $m.Size)
@@ -95,11 +103,12 @@ function Snap($name, $script, $at, $full) {
   for ($i = 0; $i -lt $e.Length; $i += 30000) { "SHOT $name " + $e.Substring($i, [Math]::Min(30000, $e.Length - $i)) }
   $p.Kill(); $p.WaitForExit()
 }
-$tree = '0.7 treeopen E:\'
-Snap 'panes' "0.3 kind 4|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\강의 자료|1.8 active 2|1.9 nav E:\사진\가을 소풍|2.2 active 3|2.3 nav E:\집안일|3 active 0|3.4 sel 발표 자료.pptx|99 show" 8
-Snap 'panes5' "0.3 kind 5|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\강의 자료|1.8 active 2|1.9 nav E:\사진\가을 소풍|2.2 active 3|2.3 nav E:\집안일|3 active 0|3.4 sel 발표 자료.pptx|99 show" 8
+$tree = '0.7 treeopen E:\|0.8 treeopen C:\'
+Snap 'panes' "0.3 kind 5|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\강의 자료|1.8 active 2|1.9 nav E:\사진\가을 소풍|2.2 active 3|2.3 nav E:\집안일|3 active 0|3.4 sel 발표 자료.pptx|99 show" 8
 $env:NDIR_INDEX = '1'
-Snap 'find' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\집안일|100 active 0|101 findin E:\::ㅂㄱㅅ|199 show" 108
+Snap 'find' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\집안일|7 active 0|8 findin E:\::ㅂㄱㅅ|99 show" 12 'N-dir 찾기'
+Snap 'dups' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\집안일|2.2 active 0|6 tool dups|9 tool dupskeep|99 show" 13 '중복 파일 찾기'
 $env:NDIR_INDEX = $null
-Snap 'cmp' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\백업\도서관 행사|2.2 active 0|3 tool cmp|6 tool cmpmark|99 show" 10
-Snap 'usage' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\사진|2.2 active 0|3 tool usage|99 show" 10
+Snap 'cmp' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\도서관 행사|1.4 active 1|1.5 nav E:\백업\도서관 행사|2.2 active 0|4 tool cmp|7 tool cmpmark|99 show" 11 '폴더 비교'
+Snap 'usage' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\사진|2.2 active 0|4 tool usage|99 show" 10 '저장 공간 분석'
+exit 0

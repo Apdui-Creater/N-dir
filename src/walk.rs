@@ -65,6 +65,18 @@ pub fn walk(
     skip: impl Fn(&Path, &str, bool) -> bool + Sync,
     sink: impl Fn(Found) + Sync,
 ) -> Vec<Dir> {
+    walk_if(root, cancel, skip, |f| {
+        sink(f);
+        true
+    })
+}
+/// walk 와 같지만, sink 가 거짓을 돌려준 폴더는 그 아래로 들어가지 않는다 (안에 든 것을 보고 정할 때)
+pub fn walk_if(
+    root: &Path,
+    cancel: &AtomicBool,
+    skip: impl Fn(&Path, &str, bool) -> bool + Sync,
+    sink: impl Fn(Found) -> bool + Sync,
+) -> Vec<Dir> {
     struct Queue {
         all: Vec<Dir>,
         todo: Vec<usize>,
@@ -150,7 +162,9 @@ pub fn walk(
                             }
                         }
                     }
-                    sink(f);
+                    if !sink(f) {
+                        subs.clear();
+                    }
                     let mut g = q.lock().unwrap();
                     for p in subs {
                         let n = g.all.len();

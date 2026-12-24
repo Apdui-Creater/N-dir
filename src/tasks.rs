@@ -580,6 +580,10 @@ pub(crate) fn search_drives() -> (Vec<PathBuf>, Vec<PathBuf>) {
         }
         fast.push(p);
     }
+    if std::env::var_os("NDIR_ZOOM").is_some() {
+        fast.retain(|p| p.starts_with("E:\\"));
+        slow.clear();
+    }
     // 시험용: 느린 드라이브 흉내 (스크립트로 돌릴 때만)
     if std::env::var_os("NDIR_SCRIPT").is_some() {
         if let Some(p) = std::env::var_os("NDIR_SLOW") {

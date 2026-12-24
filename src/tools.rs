@@ -60,7 +60,7 @@ pub(crate) struct DupWin {
     /// 확인 화면이 뜬 시각. 단추를 빠르게 두 번 눌러 확인을 건너뛰지 않도록 잠깐은 실행 단추를 막는다
     since: Option<std::time::Instant>,
     check: Option<Job<dups::Checked, dups::Prog>>,
-    del: Option<Job<Vec<PathBuf>, ()>>, // 휴지통으로 보내는 중 (Windows 는 Windows 가 진행 창을 띄움)
+    del: Option<Job<(std::collections::HashSet<PathBuf>, usize), dups::Prog>>, // 휴지통으로 보내는 중 → (없어진 파일, 그대로 남은 수)
     /// 지우지 않고 찾기만 하는 까닭
     only: Arc<Mutex<Option<&'static str>>>,
     msg: String,
@@ -320,7 +320,11 @@ impl DupWin {
     fn new(root: Option<PathBuf>) -> Self {
         DupWin {
             root,
-            opt: Default::default(),
+            // 작은 파일은 수가 많아 오래 걸리고, 지워도 자리가 거의 나지 않는다
+            opt: dups::Opt {
+                min: 100 << 10,
+                ..Default::default()
+            },
             job: None,
             got: None,
             rows: vec![],
@@ -332,7 +336,7 @@ impl DupWin {
             msg: String::new(),
         }
     }
-    pub(crate) fn start(&mut self, ctx: &egui::Context) {
+    pub(crate) fn start(&mut self, ctx: &egui::Context, ix: Option<Arc<index::Index>>) {
         let Some(r) = self.root.clone() else { return };
         self.got = None;
         self.rows.clear();
@@ -348,7 +352,7 @@ impl DupWin {
                 all_cloud: opt.all_cloud || why.is_some_and(|w| w.starts_with("Google")),
                 ..opt
             };
-            dups::find(&r, &opt, c, p)
+            dups::find(&r, &opt, ix.as_deref(), c, p)
         }));
     }
     fn flatten(&mut self) {
@@ -436,7 +440,7 @@ pub(crate) enum ToolAct {
     UsageOpen,
     DupsOpen,
     DupsDelete(Vec<PathBuf>),
-    DupsGone(Vec<PathBuf>), // 휴지통으로 보내기가 끝남 (보내려던 파일)
+    DupsGone(std::collections::HashSet<PathBuf>, usize), // 휴지통으로 보내기가 끝남 (없어진 파일, 그대로 남은 수)
     CmpOpen,
     CmpCopy,
     Type(String),
@@ -522,15 +526,9 @@ impl App {
                 front("ndir-dups");
             }
             ToolAct::DupsDelete(v) => {
-                // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
-                #[cfg(windows)]
-                {
-                    win::trash_only(&v);
-                    self.tool_act(ctx, ToolAct::DupsGone(v));
-                }
-                #[cfg(not(windows))]
                 if let Some(d) = &mut self.tools.dups {
-                    d.del = Some(Job::start(ctx, move |_, _: &()| {
+                    d.del = Some(Job::start(ctx, move |stop, p: &dups::Prog| {
+                        p.heads.store(v.len(), Ordering::Relaxed);
                         // 고른 폴더 안에 따로 연결해 둔 네트워크 폴더 등이 있을 수 있으므로 파일이 있는 폴더마다 한 번 더 본다
                         let mut seen = std::collections::HashMap::new();
                         let ok: Vec<PathBuf> = v
@@ -541,15 +539,21 @@ impl App {
                             })
                             .cloned()
                             .collect();
-                        ops::to_trash_all(&ok);
-                        v
+                        // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
+                        #[cfg(windows)]
+                        let send = win::trash_only;
+                        #[cfg(not(windows))]
+                        let send = |v: &[PathBuf]| {
+                            ops::to_trash_all(v);
+                            true
+                        };
+                        let gone = dups::trash(&ok, stop, p, send);
+                        let left = v.len() - gone.len();
+                        (gone, left)
                     }));
                 }
             }
-            ToolAct::DupsGone(v) => {
-                let gone: std::collections::HashSet<PathBuf> =
-                    v.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned().collect();
-                let left = v.len() - gone.len();
+            ToolAct::DupsGone(gone, left) => {
                 if let Some(d) = &mut self.tools.dups {
                     let mut freed = 0;
                     if let Some(f) = &mut d.got {
@@ -996,6 +1000,14 @@ impl App {
         if let Some(f) = take(&mut w.job) {
             w.got = Some(f);
             w.flatten();
+        } else if let Some(groups) = w.job.as_ref().and_then(|j| j.prog.take_early()) {
+            // 내용을 비교하는 동안 볼 후보. 끝나면 확인한 결과로 바뀐다
+            w.got = Some(dups::Found {
+                groups,
+                guess: true,
+                ..Default::default()
+            });
+            w.flatten();
         }
         // 확인이 막 끝난 순간에 누른 [중지]도 놓치지 않는다
         let halted = w.check.as_ref().is_some_and(|j| j.cancel.load(Ordering::Relaxed));
@@ -1016,11 +1028,11 @@ impl App {
                 acts.push(Act::Tool(ToolAct::DupsDelete(c.ok)));
             }
         }
-        if let Some(v) = take(&mut w.del) {
-            acts.push(Act::Tool(ToolAct::DupsGone(v)));
+        if let Some((gone, left)) = take(&mut w.del) {
+            acts.push(Act::Tool(ToolAct::DupsGone(gone, left)));
         }
         hold(ctx, w.confirm, &mut w.since);
-        if w.job.is_some() || w.check.is_some() {
+        if w.job.is_some() || w.check.is_some() || w.del.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let only = w.only.lock().ok().and_then(|o| *o);
@@ -1057,10 +1069,22 @@ impl App {
                         }
                     });
                     ui.checkbox(&mut w.opt.same_name, "이름도 같은 것만");
+                    ui.checkbox(&mut w.opt.dev, "개발 폴더도 찾기").on_hover_text(
+                        "프로그램을 개발하는 폴더(package.json, .git 등이 있는 폴더)와 node_modules 같은 부품 폴더입니다.\n같은 파일이 자리마다 있어야 해서, 지우면 프로그램이 깨질 수 있습니다.",
+                    );
                 });
-                if w.del.is_some() {
+                if let Some(j) = &w.del {
+                    let halt = j.cancel.load(Ordering::Relaxed);
+                    if ui.add_enabled(!halt, egui::Button::new("중지")).clicked() {
+                        j.stop();
+                    }
                     ui.spinner();
-                    ui.label("휴지통으로 보내는 중…");
+                    let n = |a: &std::sync::atomic::AtomicUsize| a.load(Ordering::Relaxed);
+                    let (done, all) = (n(&j.prog.files), n(&j.prog.heads));
+                    ui.label(format!(
+                        "휴지통으로 보내는 중… {done} / {all}개{}",
+                        j.prog.left(done as u64, all as u64)
+                    ));
                 }
                 let j = w.job.as_ref().map(|j| (&j.cancel, &j.prog));
                 if let Some((stop, p)) = j.or(w.check.as_ref().map(|j| (&j.cancel, &j.prog))) {
@@ -1070,11 +1094,37 @@ impl App {
                     ui.spinner();
                     let (done, all) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
                     ui.label(if w.check.is_some() {
-                        format!("지우기 전에 다시 비교하는 중… {} / {}", fsx::human(done), fsx::human(all))
+                        format!(
+                            "지우기 전에 다시 비교하는 중… {} / {}{}",
+                            fsx::human(done),
+                            fsx::human(all),
+                            p.left(done, all)
+                        )
+                    } else if p.reading.load(Ordering::Relaxed) && all == 0 {
+                        let n = |a: &std::sync::atomic::AtomicUsize| a.load(Ordering::Relaxed);
+                        let (done, all) = (n(&p.headed), n(&p.heads));
+                        format!(
+                            "2/3 크기가 같은 파일을 비교하는 중… {done} / {all}개{}",
+                            p.left(done as u64, all as u64)
+                        )
                     } else if p.reading.load(Ordering::Relaxed) {
-                        format!("내용을 비교하는 중… {} / {}", fsx::human(done), fsx::human(all))
+                        format!(
+                            "3/3 내용을 끝까지 비교하는 중… {} / {}{}",
+                            fsx::human(done),
+                            fsx::human(all),
+                            p.left(done, all)
+                        )
                     } else {
-                        format!("파일 목록을 읽는 중… {}개", p.files.load(Ordering::Relaxed))
+                        // 전체 수는 색인에 있는 파일 수라 조금 다를 수 있다
+                        let (done, all) = (p.files.load(Ordering::Relaxed), p.expect.load(Ordering::Relaxed));
+                        if done < all {
+                            format!(
+                                "1/3 파일 목록을 읽는 중… {done} / 약 {all}개{}",
+                                p.left(done as u64, all as u64)
+                            )
+                        } else {
+                            format!("1/3 파일 목록을 읽는 중… {done}개")
+                        }
                     });
                 }
             });
@@ -1096,6 +1146,10 @@ impl App {
                             "숨김 파일과 Windows·Program Files 같은 시스템 폴더는 찾지 않습니다."
                         },
                     );
+                    note(
+                        ui,
+                        "크기를 '모두'로 바꾸면 100 KB보다 작은 파일도 찾지만, 파일이 많아 오래 걸립니다.",
+                    );
                 }
                 return;
             };
@@ -1103,18 +1157,34 @@ impl App {
             let waste: u64 = f.groups.iter().map(dups::Group::waste).sum();
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(if sure == 0 {
+                    egui::RichText::new(if f.guess {
+                        format!("확인 전 후보 {}묶음", f.groups.len())
+                    } else if sure == 0 {
                         format!("파일 {}개 가운데 내용이 같은 파일이 없습니다", f.files)
                     } else {
                         format!("{sure}묶음, 하나씩만 남기면 {} 확보", fsx::human(waste))
                     })
                     .strong(),
                 );
+                if f.guess {
+                    note(ui, "크기가 같아 먼저 보여 줍니다. 내용까지 비교한 뒤에 고를 수 있습니다.");
+                }
                 if f.stopped {
                     ui.colored_label(RED, "중지해서 일부만 찾았습니다");
                 }
                 if f.cloud > 0 {
                     note(ui, format!("내용을 확인하지 못한 온라인 파일 {}개", f.cloud));
+                }
+                if !f.dev.is_empty() {
+                    note(ui, format!("개발 폴더 {}곳 제외", f.dev.len()));
+                    ui.label(egui::RichText::new("(목록)").size(11.5).color(GRAY)).on_hover_text(
+                        f.dev
+                            .iter()
+                            .take(30)
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
                 }
                 unread(ui, &f.unread, f.missed);
             });
@@ -1146,6 +1216,12 @@ impl App {
                     ui.painter().rect_filled(r, 0.0, Color32::from_rgb(232, 238, 244));
                     let s = if g.sure {
                         format!("같은 파일 {}개, 하나에 {}", g.items.len(), fsx::human(g.size))
+                    } else if g.guess {
+                        format!(
+                            "크기가 같은 파일 {}개, 하나에 {} (확인 전)",
+                            g.items.len(),
+                            fsx::human(g.size)
+                        )
                     } else {
                         format!(
                             "크기만 같음 {}개, 하나에 {} (온라인 전용 파일이 있어 내용은 확인 못 함)",
@@ -1204,7 +1280,7 @@ impl App {
             });
         });
         if start {
-            w.start(ctx);
+            w.start(ctx, self.index.clone());
         }
         if check {
             w.check(ctx);
@@ -1521,6 +1597,12 @@ fn dups_confirm(ui: &mut egui::Ui, w: &mut DupWin, check: &mut bool) {
         ui,
         "묶음마다 고르지 않은 파일은 그대로 남습니다. 보내기 직전에 내용을 다시 비교해, 달라진 파일은 지우지 않습니다.",
     );
+    if w.got.as_ref().is_some_and(|f| f.with_dev) {
+        ui.colored_label(
+            RED,
+            "개발 폴더까지 찾은 결과입니다. 개발 폴더의 파일을 지우면 그 프로그램이 실행되지 않을 수 있습니다.",
+        );
+    }
     ui.add_space(4.0);
     let root = w.root.clone().unwrap_or_default();
     list(ui, "dups-confirm", v.len(), 34.0, |ui, i| {
@@ -1618,7 +1700,11 @@ impl App {
                 self.tool_act(ctx, ToolAct::DupsOpen);
                 if let Some(d) = &mut self.tools.dups {
                     d.opt.all_cloud = v == "cloud";
-                    d.start(ctx);
+                    d.opt.dev = v == "dev";
+                    if v != "big" {
+                        d.opt.min = 0;
+                    }
+                    d.start(ctx, self.index.clone());
                 }
             }
             "dupskeep" | "dupsask" | "dupsgo" => {

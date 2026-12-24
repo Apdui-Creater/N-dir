@@ -19,3 +19,6 @@ jobs:
       - run: cargo build --release --locked
       - shell: pwsh
         run: ./shots.ps1
+      - run: cargo test --release --locked trash_warns -- --ignored --nocapture --test-threads 1
+      - run: cargo test --release --locked trash_speed -- --ignored --nocapture --test-threads 1
+        timeout-minutes: 15

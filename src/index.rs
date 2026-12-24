@@ -323,7 +323,9 @@ impl Index {
     }
     /// 방금 훑을 때 맨 위(드라이브) 폴더를 하나라도 아예 열지 못했는가
     pub fn root_failed(&self) -> bool {
-        self.incomplete.iter().any(|&(id, whole)| whole && self.dirs[id as usize].parent == NONE)
+        self.incomplete
+            .iter()
+            .any(|&(id, whole)| whole && self.dirs[id as usize].parent == NONE)
     }
     fn push_dir(&mut self, parent: u32, name: &str) -> Option<u32> {
         if self.dirs.len() as u64 + 1 >= u32::MAX as u64 || self.arena.len() as u64 + name.len() as u64 > u32::MAX as u64 {
@@ -607,6 +609,80 @@ impl Index {
             })
             .collect();
         (out, total)
+    }
+
+    /// scope 아래에서 이름과 수정 시각이 같은 파일끼리 묶는다. 중복 파일 찾기가 확인 전에 먼저 보여 줄 후보.
+    /// 시스템 폴더는 빼고, dev 가 거짓이면 개발 폴더도 뺀다. → (살펴본 파일 수, 묶음마다 (경로, 수정 시각)). 색인에 없는 폴더면 None
+    #[allow(clippy::type_complexity)]
+    pub fn twins(&self, scope: &Path, dev: bool, cancel: &AtomicBool) -> Option<(usize, Vec<Vec<(PathBuf, i64)>>)> {
+        use crate::dups;
+        use std::hash::{Hash, Hasher};
+        let root = self.dir_id(scope)? as usize;
+        let n = self.dirs.len();
+        // 안에 든 파일과 폴더의 이름으로 개발 폴더를 가린다
+        let (mut mark, mut home) = (vec![false; n], vec![false; n]);
+        if !dev {
+            for f in &self.files {
+                if dups::dev_file(self.name(f.off, f.len)) {
+                    mark[f.dir as usize] = true;
+                }
+            }
+            for d in self.dirs.iter().filter(|d| d.parent != NONE) {
+                let name = self.name(d.off, d.len);
+                mark[d.parent as usize] |= name == ".git";
+                home[d.parent as usize] |= dups::home_sub(name);
+            }
+        }
+        // 하위 폴더는 상위 폴더보다 뒤에 있으므로 한 번 훑으면 된다
+        let mut on = vec![false; n];
+        for i in root..n {
+            let d = self.dirs[i];
+            let top = d.parent == NONE;
+            if i != root && (top || !on[d.parent as usize]) {
+                continue;
+            }
+            let name = self.name(d.off, d.len);
+            let system = !top && self.dirs[d.parent as usize].parent == NONE && {
+                let p = self.dir_path(d.parent);
+                dups::system_dir(&p, name)
+            };
+            on[i] = !(system || (!dev && !top && (dups::dev_parts(name) || (mark[i] && !home[i]))));
+        }
+        let mut count = 0;
+        let mut v: Vec<(u64, u32)> = vec![];
+        for (i, f) in self.files.iter().enumerate() {
+            if i % 8192 == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if !on[f.dir as usize] {
+                continue;
+            }
+            count += 1;
+            let name = self.name(f.off, f.len);
+            if !crate::fsx::is_temp(name) {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (name.to_lowercase(), f.when).hash(&mut h);
+                v.push((h.finish(), i as u32));
+            }
+        }
+        v.sort_unstable();
+        let mut out: Vec<&[(u64, u32)]> = v.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1).collect();
+        // 최근 것부터, 화면에 보여 줄 만큼만
+        out.sort_by_key(|g| std::cmp::Reverse(self.files[g[0].1 as usize].when));
+        let out = out
+            .into_iter()
+            .take(5000)
+            .map(|g| {
+                g.iter()
+                    .take(100)
+                    .map(|&(_, i)| {
+                        let f = &self.files[i as usize];
+                        (self.dir_path(f.dir).join(self.name(f.off, f.len)), f.when as i64)
+                    })
+                    .collect()
+            })
+            .collect();
+        Some((count, out))
     }
 
     // ---- 파일로 저장하고 읽기 (다음 실행 때 다시 훑지 않고 바로 쓰기 위해). 형식: 표식 + 개수들 + 내용
@@ -1503,7 +1579,13 @@ mod tests {
         for p in ["나스/끊김/하위", "나스/일부", "나스/정상"] {
             std::fs::create_dir_all(d.join(p)).unwrap();
         }
-        for p in ["나스/끊김/투심_a.pdf", "나스/끊김/하위/투심_b.pdf", "나스/일부/투심_c.pdf", "나스/일부/투심_d.pdf", "나스/정상/투심_e.pdf"] {
+        for p in [
+            "나스/끊김/투심_a.pdf",
+            "나스/끊김/하위/투심_b.pdf",
+            "나스/일부/투심_c.pdf",
+            "나스/일부/투심_d.pdf",
+            "나스/정상/투심_e.pdf",
+        ] {
             std::fs::write(d.join(p), "x").unwrap();
         }
         let (never, count) = (AtomicBool::new(false), AtomicUsize::new(0));
@@ -1525,7 +1607,14 @@ mod tests {
         new.fill_from(&old);
         assert_eq!(
             plain_names(&new, "투심", None),
-            vec!["투심_a.pdf", "투심_b.pdf", "투심_c.pdf", "투심_d.pdf", "투심_e.pdf", "투심_f.pdf"],
+            vec![
+                "투심_a.pdf",
+                "투심_b.pdf",
+                "투심_c.pdf",
+                "투심_d.pdf",
+                "투심_e.pdf",
+                "투심_f.pdf"
+            ],
             "못 읽은 부분은 이전 것으로 채우고, 이번에 읽은 것은 두 번 넣지 않는다"
         );
         assert_eq!(plain_names(&new, "투심", Some(&d.join("나스/끊김/하위"))), vec!["투심_b.pdf"]);
