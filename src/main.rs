@@ -712,9 +712,11 @@ fn hex(s: &str) -> Option<Color32> {
 enum Loaded {
     Image(usize, usize, Vec<u8>),
     Text(String, bool),
+    Gone, // 파일이 없음
 }
 enum PvBody {
     Loading,
+    Later, // 작업 중인 USB 의 파일: 끝난 뒤에 읽는다
     Image(egui::TextureHandle),
     Text(String, bool),
     Info,
@@ -821,6 +823,7 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
         .iter()
         .map(|s| s.file_name().and_then(|n| stamp(&dest.join(n))))
         .collect();
+    ctl.uncounted.store(true, Ordering::Relaxed);
     let (ok, aborted) = win::shell_transfer(srcs, dest, cut, !cut && same);
     let mut o = ops::Outcome::default();
     for (s, was) in srcs.iter().zip(before) {

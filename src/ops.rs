@@ -9,6 +9,8 @@ pub struct Ctl {
     pub cancel: AtomicBool,
     pub done: AtomicUsize,
     pub total: AtomicUsize,
+    /// 진행 개수를 알 수 없는 일(Windows 에 맡긴 복사, ZIP)이다: 보여 줄 것이 없으므로 화면을 거듭 그리지 않는다
+    pub uncounted: AtomicBool,
     /// 건너뛴 것(돌고 도는 연결 폴더 등)을 작업 스레드가 적어 둠
     pub notes: std::sync::Mutex<Vec<String>>,
 }

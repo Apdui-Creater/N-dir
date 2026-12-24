@@ -213,6 +213,8 @@ impl App {
                     }
                 }
             }
+            // 지금 읽으므로, 복사하는 동안 쌓인 '바뀜' 표시로 또 읽지 않는다
+            self.dirty.retain(|p, _| !dirs.contains(p));
             self.reload_dirs(ctx, &dirs, &d.out.made);
             let (ok, ng, left) = (d.out.done.len(), d.out.failed.len(), d.out.left.len());
             if self.running == 0 {
@@ -458,7 +460,7 @@ impl App {
             if let Some(pv) = &mut self.pv {
                 if pv.path == p {
                     pv.body = match r {
-                        Ok(Loaded::Image(..)) | Ok(Loaded::Text(..)) => {
+                        Ok(_) => {
                             self.pv_ready = Some(r);
                             PvBody::Loading
                         }

@@ -295,11 +295,7 @@ impl App {
                             }
                             b.push(ch);
                         }
-                        format!(
-                            "항목 유형: {}  ·  {}  ·  {b}바이트",
-                            fsx::kind_name(false, &e.ext),
-                            e.name
-                        )
+                        format!("항목 유형: {}  ·  {}  ·  {b}바이트", fsx::kind_name(false, &e.ext), e.name)
                     }
                     None => sel[0].to_string_lossy().into_owned(),
                 }
@@ -395,7 +391,8 @@ impl App {
         if vresp.clicked() {
             self.about = true;
         }
-        ui.painter().vline(vr.min.x, rect.y_range(), Stroke::new(1.0, Color32::from_rgb(210, 210, 210)));
+        ui.painter()
+            .vline(vr.min.x, rect.y_range(), Stroke::new(1.0, Color32::from_rgb(210, 210, 210)));
         ui.painter().galley(
             Pos2::new(vr.min.x + 8.0, rect.center().y - ver.size().y / 2.0),
             ver,
@@ -458,22 +455,36 @@ impl App {
                 self.pv = None;
             }
             Some(e) => {
-                if self.pv.as_ref().map_or(true, |v| v.path != e.path || v.mtime != e.mtime) {
+                // 쓰느라 바쁜 USB 에는 묻지 않는다. 한참 뒤에야 답할 수 있고 복사도 느려진다
+                let wait = drives::busy() && drives::polled(&e.path);
+                if self
+                    .pv
+                    .as_ref()
+                    .is_none_or(|v| v.path != e.path || v.mtime != e.mtime || (!wait && matches!(v.body, PvBody::Later)))
+                {
                     let kind = !e.dir
                         && (e.ext == "pdf" || PV_IMG.contains(&e.ext.as_str()) || PV_TXT.contains(&e.ext.as_str()))
-                        && (e.size <= 60 * 1024 * 1024 || e.ext == "pdf")
-                        && e.path.exists();
+                        && (e.size <= 60 * 1024 * 1024 || e.ext == "pdf");
                     self.pv = Some(Preview {
                         path: e.path.clone(),
                         size: e.size,
                         mtime: e.mtime,
-                        body: if kind { PvBody::Loading } else { PvBody::Info },
+                        body: match kind {
+                            true if wait => PvBody::Later,
+                            true => PvBody::Loading,
+                            false => PvBody::Info,
+                        },
                     });
                     self.pv_ready = None;
-                    if kind {
+                    if kind && !wait {
                         let (tx, p, ext, c2) = (self.pv_tx.clone(), e.path.clone(), e.ext.clone(), ui.ctx().clone());
                         std::thread::spawn(move || {
-                            let r = load_preview(&p, &ext);
+                            // 디스크에 묻는 일은 여기서: 화면을 그리면서 물으면 느린 디스크가 답할 때까지 창이 멈춘다
+                            let r = if p.exists() {
+                                load_preview(&p, &ext)
+                            } else {
+                                Ok(Loaded::Gone)
+                            };
                             let _ = tx.send((p, r));
                             c2.request_repaint();
                         });
@@ -489,6 +500,7 @@ impl App {
                     egui::TextureOptions::LINEAR,
                 )),
                 Ok(Loaded::Text(t, more)) => PvBody::Text(t, more),
+                Ok(Loaded::Gone) => PvBody::Info,
                 Err(e) => PvBody::Error(e),
             };
         }
@@ -553,12 +565,15 @@ impl App {
             PvBody::Loading => {
                 pu.label("읽는 중…");
             }
+            PvBody::Later => {
+                pu.label("복사가 끝나면 보여 줍니다.");
+            }
             PvBody::Error(e) => {
                 pu.colored_label(Color32::from_rgb(170, 50, 0), format!("미리 볼 수 없습니다: {e}"));
             }
             PvBody::Info => {
                 pu.label(
-                    egui::RichText::new("그림(PNG·JPG·GIF·BMP), PDF 첫 쪽, 글자 파일을 미리 볼 수 있습니다.")
+                    egui::RichText::new("그림(PNG·JPG·GIF·BMP), PDF 첫 페이지, 글자 파일을 미리 볼 수 있습니다.")
                         .size(11.0)
                         .color(Color32::GRAY),
                 );
