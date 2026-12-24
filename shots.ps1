@@ -82,7 +82,7 @@ Remove-Item 'E:\백업\도서관 행사\행사 예산.xlsx'; F '백업\도서관
 F '백업\도서관 행사\초대장 초안.docx' 36 '12-03 11:30'
 Get-ChildItem E:\ -Directory -Recurse | % { $_.LastWriteTime = [datetime]'2026-12-22 17:51' }
 function Snap($name, $script, $at, $sub) {
-  $env:NDIR_DATA = "$pwd\d_$name"; $env:NDIR_ZOOM = '1.5'; $env:NDIR_SCRIPT = $script
+  $env:NDIR_DATA = "$pwd\d_$name"; $env:NDIR_ZOOM = '1.5'; $env:NDIR_SCRIPT = $script; $env:USERNAME = '도서관'
   $p = Start-Process target\release\ndir.exe -PassThru
   Start-Sleep 1.5; $p.Refresh(); $h = $p.MainWindowHandle
   $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -90,7 +90,7 @@ function Snap($name, $script, $at, $sub) {
   [W]::SetCursorPos($b.Width - 2, $b.Height - 2) | Out-Null
   Start-Sleep $at; $p.Refresh()
   if ($sub) {
-    $q = [W]::FindWindow($null, $sub); $w = New-Object W+R; [W]::GetWindowRect($q, [ref]$w) | Out-Null
+    $q = [W]::FindWindow([NullString]::Value, $sub); $w = New-Object W+R; [W]::GetWindowRect($q, [ref]$w) | Out-Null
     $ww = $w.Rt - $w.L; $wh = [Math]::Min($w.B - $w.T, 860)
     [W]::SetWindowPos($q, [IntPtr]::Zero, [int](($b.Width - $ww) / 2) + 100, 110, $ww, $wh, 0) | Out-Null; Start-Sleep 2
   }
@@ -122,6 +122,6 @@ G 'Users\나\Downloads\프린터 설치.exe' 0.31 120; G 'Users\나\Downloads\�
 G 'Users\나\Videos\2023 가족 여행.mp4' 4.2 1100
 Snap 'usage' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\사진|2.2 active 0|4 tool usage|99 show" 10 '저장 공간 분석'
 Snap 'tips' "0.3 kind 1|$tree|1 active 0|1.1 nav E:\|1.4 active 1|1.5 nav E:\사진|2.2 active 0|4 tool usage 5|99 show" 10 '저장 공간 분석'
-Snap 'cdrive' "0.3 kind 1|1 active 0|1.1 nav C:\|4 tool usage|99 show" 60 '저장 공간 분석'
-Snap 'cbig' "0.3 kind 1|1 active 0|1.1 nav C:\|4 tool usage 1|99 show" 60 '저장 공간 분석'
+Snap 'cdrive' "0.3 kind 1|1 active 0|1.1 nav C:\|4 tool usage|299 show" 170 '저장 공간 분석'
+Snap 'cbig' "0.3 kind 1|1 active 0|1.1 nav C:\|4 tool usage 1|299 show" 120 '저장 공간 분석'
 exit 0

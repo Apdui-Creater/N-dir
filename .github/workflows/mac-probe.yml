@@ -27,3 +27,7 @@ jobs:
       - run: cargo test --locked trash_warns -- --ignored --nocapture --test-threads 1
       - run: cargo test --locked trash_speed -- --ignored --nocapture --test-threads 1
         timeout-minutes: 8
+      - run: |
+          reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket" /v NukeOnDelete /t REG_DWORD /d 1 /f
+          reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v NoRecycleFiles /t REG_DWORD /d 1 /f
+          cargo test --locked trash_off -- --ignored --nocapture --test-threads 1

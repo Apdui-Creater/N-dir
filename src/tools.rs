@@ -362,8 +362,6 @@ impl UsageWin {
 type Sent = Job<(HashSet<PathBuf>, String), dups::Prog>;
 /// 휴지통이 있는 자리의 파일만 다른 스레드에서 휴지통으로 보낸다 → (없어진 파일, 남은 파일이 있으면 그 까닭)
 fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
-    #[cfg(windows)]
-    let owner = win::own_window();
     Job::start(ctx, move |stop, p: &dups::Prog| {
         p.heads.store(v.len(), Ordering::Relaxed);
         // 고른 폴더 안에 따로 연결해 둔 네트워크 폴더 등이 있을 수 있으므로 파일이 있는 폴더마다 한 번 더 본다
@@ -372,33 +370,24 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
             let d = f.parent().unwrap_or(f);
             *seen.entry(d.to_path_buf()).or_insert_with(|| find_only(d).is_none())
         };
-        #[cfg(windows)]
-        let long = |f: &Path| win::too_long(f);
-        #[cfg(not(windows))]
-        let long = |_: &Path| false;
-        let (mut ok, mut far, mut nobin) = (vec![], 0, 0);
+        let (mut ok, mut nobin) = (vec![], 0);
         for s in &v {
-            if long(&s.path) {
-                far += 1;
-            } else if !place(&s.path) {
+            if !place(&s.path) {
                 nobin += 1;
             } else {
                 ok.push(s.clone());
             }
         }
-        // Windows: 휴지통에 넣을 수 없어 완전히 지워질 파일이 있으면 Windows 가 먼저 묻는다
         #[cfg(windows)]
-        let send = |v: &[PathBuf]| win::trash_only(v, owner);
+        let send = win::trash_only;
         #[cfg(not(windows))]
         let send = |v: &[PathBuf]| {
             ops::to_trash_all(v);
-            true
         };
         let gone = dups::trash(&ok, stop, p, send);
         let left = ok.len() - gone.len();
         let why = [
-            (left, "쓰는 중이거나 그사이 바뀌었거나 취소해서"),
-            (far, "경로가 너무 길어서"),
+            (left, "쓰는 중이거나, 그사이 바뀌었거나, 휴지통에 넣을 수 없거나, 중지해서"),
             (nobin, "휴지통이 없는 곳에 있어서"),
         ];
         let why = why
