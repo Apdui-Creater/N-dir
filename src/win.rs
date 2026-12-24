@@ -493,59 +493,6 @@ fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
     }
 }
 
-/// 복사·이동을 따로 띄운 N-dir(--copy)에게 시킨다. Windows 의 복사 기능을 이 프로그램 안에서 돌리면, 느린 USB 에 쓰느라
-/// 멈출 때 창까지 함께 멈출 수 있다. 띄우지 못하면 예전처럼 여기서 직접 한다. 돌려주는 값은 shell_transfer 와 같다
-pub fn transfer_apart(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) -> (bool, bool) {
-    use std::io::Write;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
-    let started = (|| {
-        std::env::var_os("NDIR_APART")?;
-        let job = serde_json::to_vec(&(srcs, dest, mv, keep_both)).ok()?;
-        let mut c = std::process::Command::new(std::env::current_exe().ok()?)
-            .arg(COPY_ARG)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .ok()?;
-        // 진행 창과 '이미 있습니다' 창이 우리 창 뒤에 숨지 않게
-        unsafe { AllowSetForegroundWindow(c.id()) };
-        // 다 받아야 시작하므로, 여기서 실패했으면 아직 아무것도 복사하지 않은 것이다
-        if c.stdin.take()?.write_all(&job).is_err() {
-            let _ = c.kill();
-            let _ = c.wait();
-            return None;
-        }
-        Some(c)
-    })();
-    let Some(mut c) = started else {
-        return shell_transfer(srcs, dest, mv, keep_both);
-    };
-    let set = |h: isize| COPIER.lock().map(|mut x| *x = h).unwrap_or_default();
-    set(c.as_raw_handle() as isize);
-    let code = c.wait().ok().and_then(|s| s.code()).unwrap_or(0);
-    set(0);
-    // 도중에 꺼졌으면(COPY_DONE 이 없음) 다 됐다고 하지 않는다. 부른 쪽이 항목마다 실제로 됐는지 본다
-    let done = code & !3 == COPY_DONE;
-    (done && code & 1 != 0, done && code & 2 != 0)
-}
-const COPY_ARG: &str = "--copy";
-const COPY_DONE: i32 = 0x4E440; // 그 아래 두 비트: 1 = 전부 끝남, 2 = 취소하거나 건너뜀
-/// 지금 복사하는 다른 N-dir 의 핸들 (없으면 0). 얼마나 썼는지 물을 때만 쓴다
-static COPIER: std::sync::Mutex<isize> = std::sync::Mutex::new(0);
-/// --copy 로 불렸으면 시킨 복사만 하고 끝낸다
-pub fn copy_if_asked() {
-    if std::env::args_os().nth(1).is_none_or(|a| a != COPY_ARG) {
-        return;
-    }
-    let mut v = vec![];
-    let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut v);
-    let Ok((srcs, dest, mv, keep)) = serde_json::from_slice::<(Vec<PathBuf>, PathBuf, bool, bool)>(&v) else {
-        std::process::exit(1);
-    };
-    let (ok, aborted) = shell_transfer(&srcs, &dest, mv, keep);
-    std::process::exit(COPY_DONE | i32::from(ok) | i32::from(aborted) << 1);
-}
-
 /// 복사·이동을 Windows 에 맡김: 탐색기와 같은 진행 창·이름 충돌 창이 그대로 뜬다. → (전부 끝남, 사용자가 취소하거나 일부를 건너뜀)
 /// keep_both = 같은 폴더에 복사할 때 "이름 - 복사본" 으로 만들기
 pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) -> (bool, bool) {
@@ -1611,13 +1558,11 @@ pub fn disk_kind(p: &Path) -> String {
         String::from_utf16_lossy(&fs[..n])
     )
 }
-/// 복사하는 쪽이 지금까지 파일에 쓴 양. 디스크에 묻지 않고 Windows 가 세어 둔 것을 읽는다
+/// 이 프로그램이 지금까지 파일에 쓴 양. 디스크에 묻지 않고 Windows 가 세어 둔 것을 읽는다
 pub fn written_bytes() -> Option<u64> {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
     let mut c: IO_COUNTERS = unsafe { zeroed() };
-    let h = COPIER.lock().ok()?; // 읽는 동안 핸들이 닫히지 않게 쥐고 있는다
-    let who = if *h == 0 { unsafe { GetCurrentProcess() } } else { *h as _ };
-    (unsafe { GetProcessIoCounters(who, &mut c) } != 0).then_some(c.WriteTransferCount)
+    (unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut c) } != 0).then_some(c.WriteTransferCount)
 }
 /// 본 창이 말을 걸었을 때 대답하는 데 걸린 시간 (길어도 10초까지 기다림). 창을 아직 모르면 None
 pub fn ping_window() -> Option<std::time::Duration> {

@@ -71,9 +71,9 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let _lag = lag::frame();
+        let _lag = lag::frame(f.info().cpu_usage);
         self.receive();
         self.drop_hidden_rename();
         self.icons.budget = 8;
@@ -642,7 +642,11 @@ impl eframe::App for App {
                     Some((d, t)) => format!("작업 중… {d}/{t}"),
                     None => "작업 중…".to_string(),
                 });
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                // 개수가 늘어나는 것을 보여 줄 때만 거듭 그린다. Windows 는 진행 창이 따로 뜨고 여기는 바뀌는 것이 없다.
+                // 화면 전체를 그리는 일이라, 느린 화면 장치에서는 복사하는 내내 창이 버벅일 수 있다. 끝나면 작업 스레드가 깨운다
+                if prog.is_some() || cfg!(not(windows)) {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                }
             }
         }
 
@@ -1135,8 +1139,8 @@ impl eframe::App for App {
 
         if !self.script.is_empty() {
             // 시험용 명령 실행 (NDIR_SCRIPT)
-            ctx.request_repaint();
             let now = self.t0.elapsed().as_secs_f32();
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32((self.script[0].0 - now).max(0.02)));
             while self.script.first().map_or(false, |c| c.0 <= now) {
                 let (_, cmd) = self.script.remove(0);
                 let a = self.active;

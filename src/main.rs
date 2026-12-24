@@ -821,7 +821,7 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
         .iter()
         .map(|s| s.file_name().and_then(|n| stamp(&dest.join(n))))
         .collect();
-    let (ok, aborted) = win::transfer_apart(srcs, dest, cut, !cut && same);
+    let (ok, aborted) = win::shell_transfer(srcs, dest, cut, !cut && same);
     let mut o = ops::Outcome::default();
     for (s, was) in srcs.iter().zip(before) {
         let there = s.file_name().map(|n| dest.join(n));
@@ -829,14 +829,9 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
         // 전부 끝났다고 Windows 가 알려 준 경우가 아니면 증거가 있어야 '됨'으로 침:
         //  이동 = 원본이 없어짐 / 복사 = 받는 자리에 새로 생겼거나, 원래 있던 파일이 이번에 바뀜(크기·수정 시각이 달라짐).
         //  원래 있던 것이 그대로면(건너뜀·취소·실패) 된 것이 아님. 원래 있던 '폴더'는 안쪽이 어디까지 복사됐는지 알 수 없어 된 것으로 치지 않음
-        // 도중에 끊겨 덜 써진 파일은 됐다고 하지 않는다
-        let whole = match (stamp(s), &now) {
-            (Some(a), Some(b)) => a.2 || a.0 == b.0,
-            _ => true,
-        };
         let changed = match (&was, &now) {
-            (None, Some(_)) => whole,
-            (Some(a), Some(b)) => whole && !a.2 && (a.0 != b.0 || a.1 != b.1),
+            (None, Some(_)) => true,
+            (Some(a), Some(b)) => !a.2 && (a.0 != b.0 || a.1 != b.1),
             _ => false,
         };
         let finished = ok || if cut { !s.exists() } else { !same && changed };
@@ -1123,10 +1118,7 @@ pub(crate) fn fonts(ctx: &egui::Context) {
 }
 fn main() -> eframe::Result {
     #[cfg(windows)]
-    {
-        win::no_disk_popups();
-        win::copy_if_asked();
-    }
+    win::no_disk_popups();
     if setup::is_installer() {
         setup::install();
         return Ok(());
@@ -1159,6 +1151,10 @@ fn main() -> eframe::Result {
             fonts(&cc.egui_ctx);
             #[cfg(windows)]
             win::guard_window(cc);
+            if let Some(g) = &cc.wgpu_render_state {
+                let i = g.adapter.get_info();
+                lag::device(format!("{} ({:?}, {:?})", i.name, i.backend, i.device_type));
+            }
             Ok(Box::new(App::new()))
         }),
     )

@@ -341,15 +341,16 @@ impl App {
                 }
             }
         }
-        if self.dirty.is_empty() || self.rename.is_some() {
+        // 복사해 넣는 중인 폴더는 끝난 뒤에 한 번만 읽는다. 쓰는 동안 거듭 읽으면 느린 디스크가 더 느려진다
+        let held = |d: &Path| self.dests.iter().any(|x| d.starts_with(x));
+        if self.dirty.keys().all(|d| held(d)) || self.rename.is_some() {
             return;
         } // 이름을 고치는 중에는 목록을 건드리지 않음
         let due: Vec<PathBuf> = self
             .dirty
             .iter()
             .filter(|(_, t)| now - t.1 >= 0.4 || now - t.0 >= 2.0)
-            // 복사해 넣는 중인 폴더는 끝난 뒤에 한 번만 읽는다. 쓰는 동안 거듭 읽으면 느린 디스크가 더 느려진다
-            .filter(|(d, _)| !self.dests.iter().any(|x| d.starts_with(x)))
+            .filter(|(d, _)| !held(d))
             .map(|(d, _)| d.clone())
             .collect();
         for d in &due {

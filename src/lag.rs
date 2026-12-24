@@ -25,7 +25,9 @@ struct Frames {
     spent: Duration,
     slow: u32,
     longest: (Duration, &'static str),
-    gap: Duration, // 화면과 화면 사이가 가장 길었던 것 (작업 중에는 0.2초마다 그린다)
+    gap: Duration,   // 화면과 화면 사이가 가장 길었던 것
+    drawn: Duration, // 화면 장치에 그리는 것까지 더한 시간
+    drawn_max: Duration,
 }
 impl Frames {
     fn text(&self) -> String {
@@ -41,7 +43,18 @@ impl Frames {
         if self.slow > 0 {
             t += &format!(" ({}), 100ms 넘은 것 {}번", self.longest.1, self.slow);
         }
-        t
+        t + &format!(
+            ", 그리기까지 평균 {:.1}ms, 가장 길게 {}ms",
+            self.drawn.as_secs_f64() * 1000.0 / f64::from(self.count),
+            self.drawn_max.as_millis()
+        )
+    }
+}
+/// 화면을 그리는 장치 이름
+static DEVICE: Mutex<String> = Mutex::new(String::new());
+pub(crate) fn device(name: String) {
+    if let Ok(mut d) = DEVICE.lock() {
+        *d = name;
     }
 }
 static NOW: Mutex<Now> = Mutex::new(Now {
@@ -55,6 +68,8 @@ static NOW: Mutex<Now> = Mutex::new(Now {
         slow: 0,
         longest: (Duration::ZERO, ""),
         gap: Duration::ZERO,
+        drawn: Duration::ZERO,
+        drawn_max: Duration::ZERO,
     },
 });
 /// 지금까지 센 것을 돌려주고 처음부터 다시 센다
@@ -70,12 +85,17 @@ fn take_frames() -> Frames {
 pub(crate) const DRAG: &str = "창 밖으로 끌기";
 /// 화면 한 장을 그리는 동안 살아 있는다. 오래 걸렸으면 무엇 때문이었는지 적는다
 pub(crate) struct Frame(Instant);
-pub(crate) fn frame() -> Frame {
+/// drawn = 앞 화면을 계산하고 그리는 데 걸린 시간(초). 화면 장치가 느리면 이것만 길다
+pub(crate) fn frame(drawn: Option<f32>) -> Frame {
     at("결과 받기");
     if let Ok(mut n) = NOW.lock() {
         let t = Instant::now();
         if let Some(l) = n.last.replace(t) {
             n.sum.gap = n.sum.gap.max(t - l);
+            if let Some(d) = drawn {
+                n.sum.drawn += Duration::from_secs_f32(d.clamp(0.0, 60.0));
+                n.sum.drawn_max = n.sum.drawn_max.max(Duration::from_secs_f32(d.clamp(0.0, 60.0)));
+            }
         }
         n.worst = (Duration::ZERO, ""); // 앞 화면과 이 화면 사이에 쉰 시간은 치지 않는다
     }
@@ -140,7 +160,8 @@ impl Job {
             mb(bytes),
             disk(dest)
         ));
-        write(format!("시작하기 전: {}", take_frames().text()));
+        let dev = DEVICE.lock().map(|d| d.clone()).unwrap_or_default();
+        write(format!("시작하기 전: {}, 화면 장치 {dev}", take_frames().text()));
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
         Job {
@@ -176,7 +197,6 @@ impl Job {
                 ),
             };
         }
-        write(format!("늦은 응답 모두: {:?}", s.stalls));
         write(t);
         let f = take_frames();
         write(format!(

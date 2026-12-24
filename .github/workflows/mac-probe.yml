@@ -40,7 +40,7 @@ jobs:
           }
           mkdir V:\dst | Out-Null
           foreach ($try in 1..2) {
-            if ($try -eq 2) { $env:NDIR_APART = '1' }
+            if ($try -eq 2) { '== 두 번째' }
             Remove-Item V:\dst\* -Force -ErrorAction SilentlyContinue
             $env:NDIR_DATA = "$pwd\data$try"
             $env:NDIR_SCRIPT = '1 kind 1|2 active 0|2.5 nav C:\src|4 sel big.exe|5 copy|5.5 active 1|6 nav V:\dst|8 paste|50 show'
