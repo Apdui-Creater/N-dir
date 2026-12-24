@@ -200,6 +200,7 @@ struct Reading {
     key: String,
     lane: (String, bool),
     since: std::time::Instant,
+    age: u64, // 시작할 때의 새로 고침 번호
 }
 /// 아이콘을 읽을 때 서는 줄: 드라이브(또는 네트워크 공유 폴더)와 바로 가기인지.
 /// 바로 가기는 내 디스크에 있어도 끊긴 네트워크를 가리키면 답이 늦으므로 실행 파일 같은 것과 줄을 나눈다
@@ -224,6 +225,7 @@ pub struct Icons {
     /// 파일마다 다른 아이콘을 읽는 함수. 파일을 직접 열어 느릴 수 있어 다른 스레드에서 부른다. None 이면 종류별 아이콘만 쓴다
     read: Option<fn(&Path, bool) -> Option<Rgba>>,
     reading: Vec<Reading>,
+    age: u64, // 새로 고칠 때마다 하나씩 는다. 그 전에 시작한 읽기의 결과는 버린다
     own: Option<(Sender<(String, Option<Rgba>)>, Receiver<(String, Option<Rgba>)>)>,
     chan: Option<(
         Sender<(PathBuf, Option<(usize, usize, Vec<u8>)>)>,
@@ -310,7 +312,10 @@ impl Icons {
     fn pick_own(&mut self, ctx: &egui::Context, e: &Entry, large: bool) -> Option<egui::TextureId> {
         let read = self.read?;
         while let Some((key, r)) = self.own.as_ref().and_then(|c| c.1.try_recv().ok()) {
-            self.reading.retain(|r| r.key != key);
+            let i = self.reading.iter().position(|r| r.key == key);
+            if i.is_none_or(|i| self.reading.swap_remove(i).age != self.age) {
+                continue; // 새로 고치기 전에 읽은 것. 아래에서 다시 읽는다
+            }
             let t = r.map(|(w, h, px)| {
                 let im = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
                 ctx.load_texture(&key, im, egui::TextureOptions::LINEAR)
@@ -331,15 +336,17 @@ impl Icons {
         if self.reading.iter().any(|r| r.key == key) || (drives::busy() && drives::polled(&e.path)) {
             return None; // 읽던 것이 끝나면 그 스레드가 화면을 다시 그리게 한다
         }
-        // 줄마다 한 번에 3개씩. 5초 넘게 답이 없는 것은 빼고 세되, 스레드가 끝없이 늘지 않게 한 줄에 12개까지만 둔다.
-        // 줄이 드라이브마다 따로라서 끊긴 네트워크 드라이브의 줄이 꽉 차도 다른 드라이브의 아이콘은 나온다
+        // 줄마다 한 번에 3개씩. 5초 넘게 답이 없는 것은 빼고 세되, 한 줄에 12개까지만 둔다.
+        // 줄이 드라이브마다 따로라서 끊긴 네트워크 드라이브의 줄이 꽉 차도 다른 드라이브의 아이콘은 나온다.
+        // 여러 드라이브가 함께 끊겨 모두 24개가 되면, 그때부터는 읽는 것이 하나도 없는 줄만 하나씩 읽는다.
+        // 그래서 스레드는 많아야 24개에 줄마다 하나를 더한 만큼이고, 멀쩡한 드라이브는 그때도 차례를 기다리지 않는다
         let lane = lane(e);
         let (mut live, mut all) = (0, 0);
         for r in self.reading.iter().filter(|r| r.lane == lane) {
             all += 1;
             live += usize::from(r.since.elapsed().as_secs() < 5);
         }
-        if live >= 3 || all >= 12 {
+        if live >= 3 || all >= 12 || (all > 0 && self.reading.len() >= 24) {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
             return None;
         }
@@ -349,6 +356,7 @@ impl Icons {
             key: key.clone(),
             lane,
             since: std::time::Instant::now(),
+            age: self.age,
         });
         let (tx, p, c2) = (self.own.get_or_insert_with(channel).0.clone(), e.path.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -359,6 +367,7 @@ impl Icons {
     }
     /// 새로 고침: 크기와 수정 시각이 똑같은 파일로 바뀌었어도 다시 읽게 한다
     fn forget_own(&mut self) {
+        self.age += 1;
         self.map.retain(|k, _| !k.starts_with(OWN));
     }
     fn trim(&mut self) {
@@ -1247,6 +1256,91 @@ mod tests {
         }
         assert_eq!(ic.reading.len(), 24);
         assert!(until(&mut ic, &ctx, &ok("새 파일")));
+    }
+
+    /// 여러 드라이브가 함께 끊겨도 읽는 스레드가 끝없이 늘지 않고, 모든 드라이브에 차례가 가며, 멀쩡한 드라이브는 그대로 나온다
+    #[test]
+    fn many_stuck_drives_stay_bounded() {
+        fn read(p: &Path, _: bool) -> Option<Rgba> {
+            if !p.ends_with("ok.exe") {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+            Some((1, 1, vec![1, 2, 3, 255]))
+        }
+        let ctx = egui::Context::default();
+        let mut ic = Icons {
+            read: Some(read),
+            ..Icons::default()
+        };
+        let at = |d: char, name: &str| {
+            let mut e = exe(Path::new(&if cfg!(windows) {
+                format!("{d}:/a/{name}")
+            } else {
+                format!("/{d}/{name}")
+            }));
+            e.ext = name.rsplit('.').next().unwrap().into();
+            e
+        };
+        for round in 0..6 {
+            for d in 'k'..='t' {
+                for i in 0..20 {
+                    assert!(ic.pick(&ctx, &at(d, &format!("{i}.exe")), false).is_none());
+                    assert!(ic.pick(&ctx, &at(d, &format!("{i}.lnk")), false).is_none());
+                }
+            }
+            let lanes: std::collections::HashSet<_> = ic.reading.iter().map(|r| r.lane.clone()).collect();
+            assert_eq!(lanes.len(), 20, "차례가 가지 않은 드라이브가 있음");
+            assert!(ic.reading.len() <= 24 + lanes.len(), "{}개", ic.reading.len());
+            let mut ok = at('c', "ok.exe");
+            ok.size = round;
+            assert!(until(&mut ic, &ctx, &ok), "{round}번째: 멀쩡한 드라이브가 막힘");
+            for r in &mut ic.reading {
+                r.since -= std::time::Duration::from_secs(6);
+            }
+        }
+    }
+
+    /// 새로 고치기 전에 시작한 읽기는, 이미 끝나 결과만 기다리고 있었어도 새로 고친 뒤에 쓰이지 않는다
+    #[test]
+    fn refresh_drops_older_reads() {
+        // 파일 내용의 첫 글자를 그림의 너비로 돌려준다. '3' 은 느리게 읽는다
+        fn read(p: &Path, _: bool) -> Option<Rgba> {
+            let w = usize::from(std::fs::read(p).ok()?[0] - b'0');
+            if w == 3 {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            Some((w, 1, vec![255; w * 4]))
+        }
+        let ctx = egui::Context::default();
+        let mut ic = Icons {
+            read: Some(read),
+            ..Icons::default()
+        };
+        let p = std::env::temp_dir().join(format!("ndir-refresh-{}.exe", std::process::id()));
+        let e = exe(&p); // 크기와 수정 시각은 끝까지 그대로
+        let width = |ic: &mut Icons| {
+            let id = (0..100).find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                ic.pick(&ctx, &e, false)
+            });
+            ctx.tex_manager().read().meta(id.expect("아이콘이 나오지 않음")).unwrap().resolution[0]
+        };
+        // ① 다 읽어 결과가 기다리는 동안 파일이 바뀌고 새로 고침
+        std::fs::write(&p, b"1").unwrap();
+        assert!(ic.pick(&ctx, &e, false).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::write(&p, b"3").unwrap();
+        ic.forget_own();
+        assert_eq!(width(&mut ic), 3);
+        // ② 읽는 도중에 파일이 바뀌고 새로 고침
+        ic.forget_own();
+        assert!(ic.pick(&ctx, &e, false).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::fs::write(&p, b"2").unwrap();
+        ic.forget_own();
+        assert_eq!(width(&mut ic), 2);
+        assert!(ic.reading.is_empty());
+        let _ = std::fs::remove_file(&p);
     }
 
     /// 실제 Windows 에서 다른 스레드로 읽은 아이콘이 나오는지
