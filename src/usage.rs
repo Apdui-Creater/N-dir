@@ -97,6 +97,8 @@ struct Cand {
     name: OsString,
     /// 폴더가 드는 곳에 따른 답 (Guess)
     zones: Guess,
+    /// 가까이에 실행 파일이 있는 폴더로 정해져도 권할 것인가 (다운로드 폴더의 iso 등)
+    near_ok: bool,
 }
 /// 큰 것부터 cap 개쯤만 남기는 자리. 파일이 아무리 많아도 커지지 않는다
 #[derive(Clone)]
@@ -188,7 +190,8 @@ struct Sum {
 struct Raw {
     fact: zone::Fact,
     sums: Vec<Sum>,
-    tips: Vec<(Why, usize, u64)>,
+    /// (까닭, near_ok, 파일 수, 크기 합)
+    tips: Vec<(Why, bool, usize, u64)>,
     size: u64,
     files: usize,
     missed: usize,
@@ -259,15 +262,18 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                 } else {
                     [place; 3]
                 };
-                let why = zone::advise(&zone::Look {
-                    at: &at,
-                    dir: place,
-                    near: false,
-                    zone: zones[0],
-                    name,
-                    size: x.size,
-                    idle: idle.filter(|_| !x.hidden && !x.system),
-                });
+                let advise = |near| {
+                    zone::advise(&zone::Look {
+                        at: &at,
+                        dir: place,
+                        near,
+                        zone: zones[near as usize],
+                        name,
+                        size: x.size,
+                        idle: idle.filter(|_| !x.hidden && !x.system),
+                    })
+                };
+                let why = advise(false);
                 // 자리만으로 정해지는 시스템·프로그램 파일은 크기만 더한다
                 if place != Zone::Mine && why.is_none() {
                     continue;
@@ -282,9 +288,20 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                     dir: f.id,
                     name: x.name.clone(),
                     zones,
+                    near_ok: why.is_some() && advise(true) == why,
                 };
                 seen.push((c, why, ext));
             }
+            // 한 폴더에서 목록에 오를 수 있는 것은 큰 것부터 TOP 개까지다. 그만큼만 후보로 보내,
+            // 큰 게임 자료가 수만 개 있는 폴더 하나가 다른 폴더의 후보를 밀어내지 않게 한다
+            seen.sort_by(|a, b| b.0.size.cmp(&a.0.size).then_with(|| a.0.name.cmp(&b.0.name)));
+            let mut sent = [[0usize; 4]; 2];
+            let mut room = |c: &Cand, list: usize| {
+                let n = &mut sent[(c.zones[1] == Zone::Mine) as usize][list];
+                *n += 1;
+                *n <= TOP
+            };
+            let mut slot: HashMap<(u32, Guess), usize> = HashMap::new();
             let mut a = acc.lock().unwrap();
             let a = &mut *a;
             a.cloud += cloud;
@@ -296,9 +313,9 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                 let zones = c.zones;
                 if let Some(w) = why {
                     a.tips.entry(w).or_insert_with(|| Top::new(SPARE)).push(&c);
-                    match r.tips.iter_mut().find(|t| t.0 == w) {
-                        Some(t) => (t.1, t.2) = (t.1 + 1, t.2 + c.size),
-                        None => r.tips.push((w, 1, c.size)),
+                    match r.tips.iter_mut().find(|t| (t.0, t.1) == (w, c.near_ok)) {
+                        Some(t) => (t.2, t.3) = (t.2 + 1, t.3 + c.size),
+                        None => r.tips.push((w, c.near_ok, 1, c.size)),
                     }
                 }
                 if place != Zone::Mine {
@@ -316,20 +333,16 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                         *a.ids.entry(ext).or_insert(n)
                     }
                 };
-                let i = r
-                    .sums
-                    .iter()
-                    .position(|s| s.ext == ext && s.zones == zones)
-                    .unwrap_or_else(|| {
-                        r.sums.push(Sum {
-                            zones,
-                            ext,
-                            n: 0,
-                            size: 0,
-                            old: None,
-                        });
-                        r.sums.len() - 1
+                let i = *slot.entry((ext, zones)).or_insert_with(|| {
+                    r.sums.push(Sum {
+                        zones,
+                        ext,
+                        n: 0,
+                        size: 0,
+                        old: None,
                     });
+                    r.sums.len() - 1
+                });
                 let s = &mut r.sums[i];
                 s.n += 1;
                 s.size += c.size;
@@ -337,12 +350,16 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                 if !zones.contains(&Zone::Mine) {
                     continue;
                 }
-                a.big.push(&c);
+                if room(&c, 3) {
+                    a.big.push(&c);
+                }
                 for k in 0..3 {
                     if c.mtime > 0 && now - c.mtime > YEAR * (k as i64 + 1) {
                         let o = &mut s.old.get_or_insert_default()[k];
                         *o = (o.0 + 1, o.1 + c.size);
-                        a.old[k].push(&c);
+                        if room(&c, k) {
+                            a.old[k].push(&c);
+                        }
                     }
                 }
             }
@@ -363,8 +380,8 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
     let (zones, near) = zone::settle(root, &up, &facts);
 
     let of = |c: &Cand| settle(c.zones, zones[c.dir], near[c.dir]);
-    // 내 폴더의 파일은 그 폴더가 정말 내 폴더이고 가까이에 실행 파일이 없을 때만 권한다
-    let advised = |d: usize, w: Why| w == Why::Temp || zones[d] == Zone::Mine && !near[d];
+    // 내 폴더의 파일은 그 폴더가 정말 내 폴더일 때만 권한다
+    let advised = |d: usize, w: Why, near_ok: bool| w == Why::Temp || zones[d] == Zone::Mine && (near_ok || !near[d]);
     let big = a.big.take(&dirs, |c| of(c) == Zone::Mine);
     let mut old = a.old.map(|t| (0, 0, t.take(&dirs, |c| of(c) == Zone::Mine)));
     let mut tips: Vec<Tip> = zone::WHYS
@@ -375,7 +392,7 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                 why: *w,
                 files: 0,
                 size: 0,
-                items: t.take(TIPS, &dirs, |c| advised(c.dir, *w)),
+                items: t.take(TIPS, &dirs, |c| advised(c.dir, *w, c.near_ok)),
             })
         })
         .collect();
@@ -396,8 +413,8 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                 (o.0, o.1) = (o.0 + x.0 as usize, o.1 + x.1);
             }
         }
-        for (w, n, size) in &r.tips {
-            if let Some(t) = tips.iter_mut().find(|t| t.why == *w && advised(i, *w)) {
+        for (w, near_ok, n, size) in &r.tips {
+            if let Some(t) = tips.iter_mut().find(|t| t.why == *w && advised(i, *w, *near_ok)) {
                 (t.files, t.size) = (t.files + n, t.size + size);
             }
         }
@@ -612,6 +629,7 @@ mod tests {
                 dir: 0,
                 name: i.to_string().into(),
                 zones: [Zone::Mine; 3],
+                near_ok: true,
             });
             assert!(t.v.len() < 20, "파일이 많아도 커지지 않는다");
         }
@@ -621,5 +639,37 @@ mod tests {
         }];
         let v: Vec<u64> = t.take(5, &d, |c| c.size != 998).iter().map(|b| b.size).collect();
         assert_eq!(v, [999, 997, 996, 995, 994]);
+    }
+    /// 게임 자료가 아주 많아도, 그보다 작은 내 파일이 큰 파일 목록에서 밀려나지 않는다
+    #[test]
+    fn many_game_files_do_not_push_mine_out() {
+        let d = walk::temp("usage_many");
+        std::fs::create_dir_all(d.join("Game/data")).unwrap();
+        std::fs::create_dir_all(d.join("일")).unwrap();
+        std::fs::write(d.join("Game/g.exe"), "1").unwrap();
+        for i in 0..SPARE * 2 + 50 {
+            std::fs::write(d.join(format!("Game/data/{i}.pak")), "123456").unwrap();
+        }
+        std::fs::write(d.join("일/메일.pst"), "123").unwrap();
+        let u = measure(&d, crate::index::now(), &AtomicBool::new(false), &Prog::default());
+        assert!(u.big.iter().any(|b| b.path.ends_with("일/메일.pst")));
+        assert!(!u.big.iter().any(|b| b.path.extension().is_some_and(|e| e == "pak")));
+        assert_eq!(u.of(Zone::Program), (SPARE as u64 * 2 + 50) * 6 + 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// 받은 설치 묶음 안에서는 setup.exe 옆의 iso 도 설치 파일로 권한다
+    #[test]
+    fn iso_next_to_exe_is_an_installer() {
+        let d = walk::temp("usage_iso");
+        std::fs::create_dir_all(d.join("Downloads/묶음")).unwrap();
+        for n in ["setup.exe", "disk.iso"] {
+            std::fs::write(d.join("Downloads/묶음").join(n), "1234").unwrap();
+        }
+        let later = crate::index::now() + 40 * 86400;
+        let u = measure(&d, later, &AtomicBool::new(false), &Prog::default());
+        let t = u.tips.iter().find(|t| t.why == Why::Installer).unwrap();
+        assert_eq!((t.files, t.size, t.items.len()), (1, 4, 1));
+        assert!(t.items[0].path.ends_with("disk.iso"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
