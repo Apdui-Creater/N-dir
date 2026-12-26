@@ -132,8 +132,15 @@ jobs:
           done
           case "$VER" in *alpha*|*beta*) PRE="--prerelease --latest=false"; KIND="시험판(미리보기)";; *) PRE="--latest"; KIND="정식";; esac
           NOTES="N-dir $VER ($KIND) — Windows: N-dir_Setup.exe 실행 / 설치 없이 쓰려면 N-dir_windows.zip / Mac(Intel, Apple Silicon 은 Rosetta): N-dir_mac_intel.dmg"
+          MAC=N-dir_mac_intel.dmg
+          [ -s "out/$MAC" ] || NOTES="N-dir $VER ($KIND, Windows 용만) — N-dir_Setup.exe 실행 / 설치 없이 쓰려면 N-dir_windows.zip / Mac 용은 아직 없습니다"
           if gh release view "v$VER" >/dev/null 2>&1; then
+            # 이번에 Mac 용을 만들지 않았으면, 예전 코드로 만든 Mac 파일이 새 Windows 파일과 섞이지 않게 먼저 지운다
+            if [ ! -s "out/$MAC" ] && gh release view "v$VER" --json assets --jq '.assets[].name' | grep -qx "$MAC"; then
+              gh release delete-asset "v$VER" "$MAC" --yes
+            fi
             gh release upload "v$VER" out/* --clobber
+            gh release edit "v$VER" --notes "$NOTES"
           else
             gh release create "v$VER" out/* --title "N-dir $VER" --notes "$NOTES" --target "$SHA" $PRE
           fi

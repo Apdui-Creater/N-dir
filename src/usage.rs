@@ -2,7 +2,8 @@
 //! 큰 파일·유형·오래된 파일은 내 파일만 다룬다. 여기서는 세기만 하고 파일은 건드리지 않는다.
 use crate::walk;
 use crate::zone::{self, Why, Zone};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -87,35 +88,136 @@ pub fn kind_of(ext: &str) -> &'static str {
     }
 }
 
-fn keep(h: &mut BinaryHeap<std::cmp::Reverse<Big>>, top: usize, size: u64, path: impl FnOnce() -> PathBuf, mtime: i64) {
-    if h.len() >= top && h.peek().is_some_and(|x| x.0.size >= size) {
-        return;
+/// 큰 파일 후보. 폴더가 드는 곳은 다 훑은 뒤에야 정해지므로 그때까지만 들고 있는다
+#[derive(Clone)]
+struct Cand {
+    size: u64,
+    mtime: i64,
+    dir: usize,
+    name: OsString,
+    /// 폴더가 드는 곳에 따른 답 (Guess)
+    zones: Guess,
+}
+/// 큰 것부터 cap 개쯤만 남기는 자리. 파일이 아무리 많아도 커지지 않는다
+#[derive(Clone)]
+struct Top {
+    v: Vec<Cand>,
+    cap: usize,
+    floor: u64,
+}
+impl Top {
+    fn new(cap: usize) -> Self {
+        Top {
+            v: vec![],
+            cap,
+            floor: 0,
+        }
     }
-    h.push(std::cmp::Reverse(Big {
-        size,
-        path: path(),
-        mtime,
-    }));
-    if h.len() > top {
-        h.pop();
+    fn push(&mut self, c: &Cand) {
+        if c.size < self.floor {
+            return;
+        }
+        self.v.push(c.clone());
+        if self.v.len() >= self.cap * 2 {
+            self.v.select_nth_unstable_by(self.cap - 1, |a, b| b.size.cmp(&a.size));
+            self.v.truncate(self.cap);
+            self.v.shrink_to(self.cap * 2);
+            self.floor = self.v.iter().map(|x| x.size).min().unwrap_or(0);
+        }
+    }
+    /// 폴더가 정해진 뒤, 맞는 것만 큰 것부터 n 개
+    fn take(self, n: usize, dirs: &[walk::Dir], ok: impl Fn(&Cand) -> bool) -> Vec<Big> {
+        let mut v: Vec<Big> = self
+            .v
+            .into_iter()
+            .filter(ok)
+            .map(|c| Big {
+                size: c.size,
+                path: dirs[c.dir].path.join(c.name),
+                mtime: c.mtime,
+            })
+            .collect();
+        v.sort_by(|a, b| b.size.cmp(&a.size).then(a.path.cmp(&b.path)));
+        v.truncate(n);
+        v
     }
 }
-fn sorted(h: BinaryHeap<std::cmp::Reverse<Big>>) -> Vec<Big> {
-    let mut v: Vec<Big> = h.into_iter().map(|x| x.0).collect();
-    v.sort_by(|a, b| b.size.cmp(&a.size).then(a.path.cmp(&b.path)));
-    v
+/// 큰 파일 목록의 후보. 게임 자료처럼 프로그램 파일로 밝혀질 수 있는 것이 아무리 많아도
+/// 틀림없는 내 파일이 밀려나지 않게 따로 모은다
+struct Bigs {
+    sure: Top,
+    maybe: Top,
 }
+impl Bigs {
+    fn new() -> Self {
+        Bigs {
+            sure: Top::new(SPARE),
+            maybe: Top::new(SPARE),
+        }
+    }
+    fn push(&mut self, c: &Cand) {
+        // 문서·사진처럼 가까이에 실행 파일이 있어도 내 파일인 것
+        let sure = c.zones[1] == Zone::Mine;
+        if sure { &mut self.sure } else { &mut self.maybe }.push(c);
+    }
+    fn take(mut self, dirs: &[walk::Dir], ok: impl Fn(&Cand) -> bool) -> Vec<Big> {
+        self.maybe.v.append(&mut self.sure.v);
+        self.maybe.take(TOP, dirs, ok)
+    }
+}
+/// 폴더가 [내 폴더, 실행 파일이 가까운 내 폴더, 개발 폴더] 일 때 그 파일이 드는 곳. 프로그램 폴더면 언제나 프로그램
+type Guess = [Zone; 3];
+fn settle(g: Guess, dir: Zone, near: bool) -> Zone {
+    match dir {
+        Zone::Mine => g[near as usize],
+        Zone::Dev => g[2],
+        z => z,
+    }
+}
+/// 한 폴더에서 드는 곳과 확장자가 같은 파일을 더한 값
+struct Sum {
+    zones: Guess,
+    ext: u32,
+    n: u32,
+    size: u64,
+    /// 1년·2년·3년 넘게 고치지 않은 것 (없으면 자리를 쓰지 않는다)
+    old: Option<Box<[(u32, u64); 3]>>,
+}
+/// 폴더 하나에서 읽은 것. 파일마다의 정보는 남기지 않는다
+#[derive(Default)]
+struct Raw {
+    fact: zone::Fact,
+    sums: Vec<Sum>,
+    tips: Vec<(Why, usize, u64)>,
+    size: u64,
+    files: usize,
+    missed: usize,
+    unread: bool,
+}
+/// 후보를 넉넉히 남겨 두는 수. 이 가운데 프로그램 파일로 밝혀진 것을 뺀 뒤 TOP 개를 보인다
+const SPARE: usize = 5000;
+/// 서로 다른 확장자를 따로 세는 최대 수. 넘으면 '그 밖의 확장자'로 묶는다
+const EXTS: usize = 20_000;
 
 pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage {
-    /// 폴더 하나에서 읽은 것
-    #[derive(Default)]
-    struct Raw {
-        fact: zone::Fact,
-        files: Vec<walk::File>,
-        missed: usize,
-        unread: bool,
+    struct Acc {
+        raw: Vec<Raw>,
+        zones: [(u64, usize); zone::ZONES],
+        ids: HashMap<String, u32>,
+        big: Bigs,
+        old: [Bigs; 3],
+        tips: HashMap<Why, Top>,
+        cloud: usize,
     }
-    let raw: Mutex<Vec<Raw>> = Mutex::default();
+    let acc = Mutex::new(Acc {
+        raw: vec![],
+        zones: Default::default(),
+        ids: HashMap::new(),
+        big: Bigs::new(),
+        old: std::array::from_fn(|_| Bigs::new()),
+        tips: HashMap::new(),
+        cloud: 0,
+    });
     let dirs = walk::walk(
         root,
         cancel,
@@ -125,122 +227,202 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
             let files: Vec<&str> = names.iter().map(|n| &**n).collect();
             let subs: Vec<_> = f.subs.iter().map(|n| n.to_string_lossy()).collect();
             let subs: Vec<&str> = subs.iter().map(|n| &**n).collect();
-            let fact = zone::fact(f.dir, &files, &subs);
-            drop(names);
-            let sum = f.files.iter().filter(|x| !x.cloud).map(|x| x.size).sum();
-            prog.files.fetch_add(f.files.len(), Ordering::Relaxed);
-            prog.bytes.fetch_add(sum, Ordering::Relaxed);
-            let mut a = raw.lock().unwrap();
-            if a.len() <= f.id {
-                a.resize_with(f.id + 1, Raw::default);
-            }
-            a[f.id] = Raw {
-                fact,
-                files: f.files,
+            let mut r = Raw {
+                fact: zone::fact(f.dir, &files, &subs),
                 missed: f.missed,
                 unread: f.unread,
+                ..Default::default()
             };
+            let place = r.fact.place;
+            let at = zone::place_names(f.dir);
+            let mut cloud = 0;
+            // 이름을 살피는 일은 여러 스레드가 따로 하고, 더하는 일만 차례로 한다
+            let mut seen: Vec<(Cand, Option<Why>, String)> = vec![];
+            for (x, name) in f.files.iter().zip(&names) {
+                if x.cloud {
+                    cloud += 1;
+                    continue;
+                }
+                r.size += x.size;
+                r.files += 1;
+                // 고치거나 이 PC에 생긴 때 가운데 나중 것부터 센다. 어느 하나라도 모르면 권하지 않는다
+                let idle = (x.mtime > 0 && x.made > 0).then(|| now - x.mtime.max(x.made));
+                #[cfg(debug_assertions)] // 화면 시험용 파일은 방금 만든 것이라 수정 시각만 본다
+                let idle = if std::env::var_os("NDIR_SYSROOT").is_some() {
+                    Some(now - x.mtime)
+                } else {
+                    idle
+                };
+                let mine = |dir, near| zone::file(dir, near, f.dir, name, x.system);
+                let zones = if place == Zone::Mine {
+                    [mine(Zone::Mine, false), mine(Zone::Mine, true), mine(Zone::Dev, false)]
+                } else {
+                    [place; 3]
+                };
+                let why = zone::advise(&zone::Look {
+                    at: &at,
+                    dir: place,
+                    near: false,
+                    zone: zones[0],
+                    name,
+                    size: x.size,
+                    idle: idle.filter(|_| !x.hidden && !x.system),
+                });
+                // 자리만으로 정해지는 시스템·프로그램 파일은 크기만 더한다
+                if place != Zone::Mine && why.is_none() {
+                    continue;
+                }
+                let ext = Path::new(&**name)
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let c = Cand {
+                    size: x.size,
+                    mtime: x.mtime,
+                    dir: f.id,
+                    name: x.name.clone(),
+                    zones,
+                };
+                seen.push((c, why, ext));
+            }
+            let mut a = acc.lock().unwrap();
+            let a = &mut *a;
+            a.cloud += cloud;
+            if place != Zone::Mine {
+                a.zones[place as usize].0 += r.size;
+                a.zones[place as usize].1 += r.files;
+            }
+            for (c, why, ext) in seen {
+                let zones = c.zones;
+                if let Some(w) = why {
+                    a.tips.entry(w).or_insert_with(|| Top::new(SPARE)).push(&c);
+                    match r.tips.iter_mut().find(|t| t.0 == w) {
+                        Some(t) => (t.1, t.2) = (t.1 + 1, t.2 + c.size),
+                        None => r.tips.push((w, 1, c.size)),
+                    }
+                }
+                if place != Zone::Mine {
+                    continue;
+                }
+                let ext = match a.ids.get(&ext) {
+                    Some(i) => *i,
+                    None => {
+                        let ext = if a.ids.len() < EXTS || kind_of(&ext) != "그 밖" {
+                            ext
+                        } else {
+                            "그 밖의 확장자".into()
+                        };
+                        let n = a.ids.len() as u32;
+                        *a.ids.entry(ext).or_insert(n)
+                    }
+                };
+                let i = r
+                    .sums
+                    .iter()
+                    .position(|s| s.ext == ext && s.zones == zones)
+                    .unwrap_or_else(|| {
+                        r.sums.push(Sum {
+                            zones,
+                            ext,
+                            n: 0,
+                            size: 0,
+                            old: None,
+                        });
+                        r.sums.len() - 1
+                    });
+                let s = &mut r.sums[i];
+                s.n += 1;
+                s.size += c.size;
+                // 어떻게 정해져도 내 파일이 아니면 목록에 넣지 않는다
+                if !zones.contains(&Zone::Mine) {
+                    continue;
+                }
+                a.big.push(&c);
+                for k in 0..3 {
+                    if c.mtime > 0 && now - c.mtime > YEAR * (k as i64 + 1) {
+                        let o = &mut s.old.get_or_insert_default()[k];
+                        *o = (o.0 + 1, o.1 + c.size);
+                        a.old[k].push(&c);
+                    }
+                }
+            }
+            r.sums.shrink_to_fit();
+            r.tips.shrink_to_fit();
+            prog.files.fetch_add(f.files.len(), Ordering::Relaxed);
+            prog.bytes.fetch_add(r.size, Ordering::Relaxed);
+            if a.raw.len() <= f.id {
+                a.raw.resize_with(f.id + 1, Raw::default);
+            }
+            a.raw[f.id] = r;
         },
     );
-    let mut raw = raw.into_inner().unwrap();
-    raw.resize_with(dirs.len(), Raw::default);
+    let mut a = acc.into_inner().unwrap();
+    a.raw.resize_with(dirs.len(), Raw::default);
     let up: Vec<usize> = dirs.iter().map(|d| d.parent).collect();
-    let facts: Vec<zone::Fact> = raw.iter().map(|r| r.fact).collect();
+    let facts: Vec<zone::Fact> = a.raw.iter().map(|r| r.fact).collect();
     let (zones, near) = zone::settle(root, &up, &facts);
 
-    #[derive(Default)]
-    struct Acc {
-        zones: [(u64, usize); zone::ZONES],
-        tips: HashMap<Why, (usize, u64, BinaryHeap<std::cmp::Reverse<Big>>)>,
-        big: BinaryHeap<std::cmp::Reverse<Big>>,
-        old: [(usize, u64, BinaryHeap<std::cmp::Reverse<Big>>); 3],
-        exts: HashMap<String, (u64, usize)>,
-        cloud: usize,
-        unread: Vec<PathBuf>,
-        shut: usize,
-        missed: usize,
-    }
-    let mut a = Acc::default();
+    let of = |c: &Cand| settle(c.zones, zones[c.dir], near[c.dir]);
+    // 내 폴더의 파일은 그 폴더가 정말 내 폴더이고 가까이에 실행 파일이 없을 때만 권한다
+    let advised = |d: usize, w: Why| w == Why::Temp || zones[d] == Zone::Mine && !near[d];
+    let big = a.big.take(&dirs, |c| of(c) == Zone::Mine);
+    let mut old = a.old.map(|t| (0, 0, t.take(&dirs, |c| of(c) == Zone::Mine)));
+    let mut tips: Vec<Tip> = zone::WHYS
+        .iter()
+        .filter_map(|w| {
+            let t = a.tips.remove(w)?;
+            Some(Tip {
+                why: *w,
+                files: 0,
+                size: 0,
+                items: t.take(TIPS, &dirs, |c| advised(c.dir, *w)),
+            })
+        })
+        .collect();
+    let mut exts = vec![(0u64, 0usize); a.ids.len()];
+    let (mut unread, mut shut, mut missed) = (vec![], 0, 0);
     let mut nodes: Vec<Node> = vec![];
-    for (i, (d, r)) in dirs.into_iter().zip(raw).enumerate() {
-        let dir = zones[i];
-        let at = zone::place_names(&d.path);
-        let (mut sum, mut n) = (0u64, 0usize);
-        for x in &r.files {
-            if x.cloud {
-                a.cloud += 1;
-                continue;
-            }
-            sum += x.size;
-            n += 1;
-            let name = x.name.to_string_lossy();
-            let z = zone::file(dir, near[i], &d.path, &name, x.system);
-            a.zones[z as usize].0 += x.size;
-            a.zones[z as usize].1 += 1;
-            // 고치거나 이 PC에 생긴 때 가운데 나중 것부터 센다. 어느 하나라도 모르면 권하지 않는다
-            let idle = (x.mtime > 0 && x.made > 0).then(|| now - x.mtime.max(x.made));
-            #[cfg(debug_assertions)] // 화면 시험용 파일은 방금 만든 것이라 수정 시각만 본다
-            let idle = if std::env::var_os("NDIR_SYSROOT").is_some() {
-                Some(now - x.mtime)
-            } else {
-                idle
-            };
-            let look = zone::Look {
-                at: &at,
-                dir,
-                near: near[i],
-                zone: z,
-                name: &name,
-                size: x.size,
-                idle: idle.filter(|_| !x.hidden && !x.system),
-            };
-            if let Some(why) = zone::advise(&look) {
-                let t = a.tips.entry(why).or_default();
-                t.0 += 1;
-                t.1 += x.size;
-                keep(&mut t.2, TIPS, x.size, || d.path.join(&x.name), x.mtime);
-            }
-            // 시스템·프로그램 파일은 지울 거리가 아니므로 아래 목록에는 넣지 않는다
+    for (i, (d, r)) in dirs.into_iter().zip(a.raw).enumerate() {
+        for s in &r.sums {
+            let z = settle(s.zones, zones[i], near[i]);
+            a.zones[z as usize].0 += s.size;
+            a.zones[z as usize].1 += s.n as usize;
             if z != Zone::Mine {
                 continue;
             }
-            keep(&mut a.big, TOP, x.size, || d.path.join(&x.name), x.mtime);
-            for k in 0..3 {
-                if x.mtime > 0 && now - x.mtime > YEAR * (k as i64 + 1) {
-                    a.old[k].0 += 1;
-                    a.old[k].1 += x.size;
-                    keep(&mut a.old[k].2, TOP, x.size, || d.path.join(&x.name), x.mtime);
-                }
+            let e = &mut exts[s.ext as usize];
+            *e = (e.0 + s.size, e.1 + s.n as usize);
+            for (o, x) in old.iter_mut().zip(s.old.iter().flat_map(|x| x.iter())) {
+                (o.0, o.1) = (o.0 + x.0 as usize, o.1 + x.1);
             }
-            let ext = Path::new(&x.name)
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            let e = a.exts.entry(ext).or_default();
-            e.0 += x.size;
-            e.1 += 1;
+        }
+        for (w, n, size) in &r.tips {
+            if let Some(t) = tips.iter_mut().find(|t| t.why == *w && advised(i, *w)) {
+                (t.files, t.size) = (t.files + n, t.size + size);
+            }
         }
         let bad = r.unread || r.missed > 0;
-        if dir != Zone::Mine {
-            a.shut += bad as usize;
+        if zones[i] != Zone::Mine {
+            shut += bad as usize;
         } else {
-            a.missed += r.missed;
+            missed += r.missed;
             if r.unread {
-                a.unread.push(d.path.clone());
+                unread.push(d.path.clone());
             }
         }
         nodes.push(Node {
             path: d.path,
             parent: d.parent,
             kids: vec![],
-            size: sum,
-            files: n,
-            own: sum,
-            own_files: n,
+            size: r.size,
+            files: r.files,
+            own: r.size,
+            own_files: r.files,
             bad,
-            zone: dir,
+            zone: zones[i],
         });
     }
+    tips.retain(|t| t.files > 0);
     // 아래 폴더의 번호가 언제나 더 크므로, 뒤에서부터 위 폴더에 더해 가면 된다
     for i in (1..nodes.len()).rev() {
         let (p, s, f, b) = (nodes[i].parent, nodes[i].size, nodes[i].files, nodes[i].bad);
@@ -254,7 +436,11 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
         n.kids.sort_by(|a, b| sizes[*b].cmp(&sizes[*a]).then(a.cmp(b)));
     }
     let mut kinds: HashMap<&'static str, Kind> = HashMap::new();
-    for (e, (s, n)) in a.exts {
+    for (e, i) in a.ids {
+        let (s, n) = exts[i as usize];
+        if n == 0 {
+            continue;
+        }
         let name = kind_of(&e);
         let k = kinds.entry(name).or_insert(Kind {
             name,
@@ -271,31 +457,19 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
     for k in &mut kinds {
         k.exts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     }
-    a.unread.sort();
-    let tips = zone::WHYS
-        .iter()
-        .filter_map(|w| {
-            let (files, size, h) = a.tips.remove(w)?;
-            Some(Tip {
-                why: *w,
-                files,
-                size,
-                items: sorted(h),
-            })
-        })
-        .collect();
+    unread.sort();
     Usage {
         root: root.to_path_buf(),
         zones: a.zones,
         tips,
-        shut: a.shut,
+        shut,
         nodes,
-        big: sorted(a.big),
+        big,
         kinds,
-        old: a.old.map(|(n, s, h)| (n, s, sorted(h))),
+        old,
         cloud: a.cloud,
-        unread: a.unread,
-        missed: a.missed,
+        unread,
+        missed,
         stopped: cancel.load(Ordering::Relaxed),
     }
 }
@@ -427,5 +601,25 @@ mod tests {
         assert!(near[0], "위쪽 실행 파일도 본다");
         assert_eq!(go(&d.join("Downloads/자료")), ["글.pdf"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn top_keeps_the_largest() {
+        let mut t = Top::new(10);
+        for i in 0..1000u64 {
+            t.push(&Cand {
+                size: i * 7919 % 1000,
+                mtime: 0,
+                dir: 0,
+                name: i.to_string().into(),
+                zones: [Zone::Mine; 3],
+            });
+            assert!(t.v.len() < 20, "파일이 많아도 커지지 않는다");
+        }
+        let d = [walk::Dir {
+            path: "/".into(),
+            parent: 0,
+        }];
+        let v: Vec<u64> = t.take(5, &d, |c| c.size != 998).iter().map(|b| b.size).collect();
+        assert_eq!(v, [999, 997, 996, 995, 994]);
     }
 }
