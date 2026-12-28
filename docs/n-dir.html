@@ -18,7 +18,7 @@
   .nav a.on { border-color:var(--accent); color:var(--accent); }
   .nav a:hover { color:var(--accent); }
   header { padding:36px 0 36px; text-align:center; }
-  header img { width:128px; height:128px; border-radius:28px; box-shadow:0 12px 40px rgba(0,0,0,.45); }
+  header img { width:128px; height:128px; border-radius:21px; box-shadow:0 12px 40px rgba(0,0,0,.45); }
   h1 { font-size:2.4rem; margin:20px 0 6px; letter-spacing:-.02em; }
   .tag { font-size:1.15rem; color:var(--mute); margin:0 auto; max-width:34em; }
   .ver { display:inline-block; margin-top:14px; padding:3px 12px; border:1px solid var(--line); border-radius:99px; font-size:.9rem; color:var(--mute); }
@@ -161,8 +161,11 @@
 
 <section>
   <!-- 정식판을 낼 때마다 아래 버전과 항목을 바꾸고, 같은 내용을 버전 이력 맨 위에도 넣는다 -->
-  <h2>최신 버전 변경 내역<span class="h2sub">3.1.0 · 2026.12.28</span></h2>
+  <h2>최신 버전 변경 내역<span class="h2sub">3.1.1 · 2026.12.28</span></h2>
   <ul class="news">
+    <li><span class="badge fix">개선</span><div><b>새 아이콘</b>
+      <dl class="ba"><dt class="new">개선</dt><dd class="new">프로그램 아이콘을 새 그림으로 바꿨습니다. 나머지 기능은 3.1.0과 같습니다.</dd></dl>
+    </div></li>
     <li><span class="badge add">추가</span><div><b>폴더 비교</b>
       <dl class="ba"><dt class="new">추가</dt><dd class="new">두 폴더에서 한쪽에만 있는 파일과 크기·날짜가 다른 파일을 나눠 보여 줍니다. 한쪽에만 있는 파일은 골라서 다른 폴더로 복사합니다. 이미 있는 파일을 덮어쓰거나 지우지 않습니다.</dd></dl>
     </div></li>
@@ -261,6 +264,14 @@
   <p class="sub" style="text-align:left;margin:0 0 12px">버전을 누르면 주요 내용이 펼쳐집니다.</p>
   <div class="hist">
     <details open>
+      <summary><span class="v">3.1.1</span><span class="d">2026.12.28</span><span class="t">새 아이콘</span></summary>
+      <div class="in">
+        <div class="it"><b>새 아이콘</b>
+          <dl class="ba"><dt class="new">개선</dt><dd class="new">프로그램 아이콘을 새 그림으로 바꿨습니다. 나머지 기능은 3.1.0과 같습니다.</dd></dl>
+        </div>
+      </div>
+    </details>
+    <details>
       <summary><span class="v">3.1.0</span><span class="d">2026.12.28</span><span class="t">폴더 비교, 중복 파일 찾기, 저장 공간 분석</span></summary>
       <div class="in">
         <div class="it"><b>폴더 비교</b>
