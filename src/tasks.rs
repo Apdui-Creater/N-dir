@@ -5,6 +5,7 @@ impl App {
     /// 폴더 읽기를 다른 스레드에 맡김. 결과는 세대 번호가 맞을 때만 반영됨
     pub(crate) fn nav(&mut self, ctx: &egui::Context, pid: PaneId, path: PathBuf, record: bool) {
         let path = fsx::clean(&path);
+        self.tools.typed.clear();
         let Some(p) = self.panes.get_mut(&pid) else { return };
         p.err = None;
         let t = p.tab();
@@ -64,6 +65,11 @@ impl App {
                         let live: BTreeSet<&PathBuf> = t.entries.iter().map(|e| &e.path).collect();
                         t.sel = t.sel.iter().filter(|s| live.contains(s)).cloned().collect();
                         t.dsized.clear();
+                        if let Some(f) = t.follow.take().filter(|f| t.sel.contains(f)) {
+                            if let Some(i) = t.shown.iter().position(|&k| t.entries[k].path == f) {
+                                (t.anchor, t.cursor, t.want) = (Some(i), Some(i), Some(i));
+                            }
+                        }
                         if let Some(want) = t.select_after.take() {
                             if let Some(i) = t.shown.iter().position(|&k| t.entries[k].path == want) {
                                 t.sel = [want].into_iter().collect();
@@ -83,6 +89,44 @@ impl App {
         }
     }
 
+    /// 이름을 바꿀 항목이 목록에 보이지 않으면(필터에 가려진 새 폴더 등) 이름 바꾸기를 끝낸다.
+    /// 남겨 두면 입력 칸은 없는데 방향키와 자동 새로 고침이 막힌다. 폴더를 읽는 중에는 아직 모르므로 기다린다
+    pub(crate) fn drop_hidden_rename(&mut self) {
+        // 입력 칸이 이미 떴던 것은 여기서 버리지 않는다: 탭을 바꾸는 등으로 사라지면 고친 이름을 저장하고 닫아야 한다(frame.rs)
+        let Some(r) = self.rename.as_ref().filter(|r| r.focus) else {
+            return;
+        };
+        let Some(pp) = self.panes.get(&self.active) else { return };
+        let t = &pp.tabs[pp.cur.min(pp.tabs.len() - 1)];
+        if t.pending.is_some() || t.shown.iter().any(|&i| t.entries[i].path == r.path) {
+            return;
+        }
+        if t.entries.iter().any(|e| e.path == r.path) {
+            let name = r.path.file_name().unwrap_or_default().to_string_lossy();
+            self.notice = Some(Notice {
+                text: format!("'{name}'은(는) 필터에 가려 보이지 않습니다. 필터를 지우면 나타납니다"),
+                bad: true,
+                retry: None,
+            });
+        }
+        self.rename = None;
+    }
+    /// 이름 바꾸기가 됐으면 앞서 뜬 이름 바꾸기 실패 안내를 지운다
+    pub(crate) fn rename_ok(&mut self) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.text.starts_with("이름을 바꾸지 못했습니다"))
+        {
+            self.notice = None;
+        }
+    }
+    /// 지금 쓰는 창의 보이는 탭 번호
+    pub(crate) fn tab_id(&self) -> u64 {
+        self.panes
+            .get(&self.active)
+            .map_or(0, |pp| pp.tabs[pp.cur.min(pp.tabs.len() - 1)].id)
+    }
     pub(crate) fn cur_dir(&self, p: PaneId) -> Option<PathBuf> {
         self.panes
             .get(&p)
@@ -113,11 +157,19 @@ impl App {
     ) {
         let (tx, ctx) = (self.op_tx.clone(), ctx.clone());
         self.running += 1;
+        drives::set_busy(true);
         let ctl = Arc::new(ops::Ctl::default());
         self.ctl = Some(ctl.clone());
         self.ctls.push(ctl.clone());
+        self.dests.push(dest.clone());
         std::thread::spawn(move || {
+            let job = lag::Job::start(if cut { "이동" } else { "복사" }, &srcs, &dest);
             let out = transfer_os(&srcs, &dest, cut, &ctl);
+            job.finish(match () {
+                _ if out.cancelled => "취소",
+                _ if !out.failed.is_empty() => "일부 실패",
+                _ => "완료",
+            });
             #[cfg(windows)]
             if cut && clip_seq.is_none() && out.failed.is_empty() && !out.cancelled {
                 win::clip_clear();
@@ -134,6 +186,11 @@ impl App {
     pub(crate) fn ops_done(&mut self, ctx: &egui::Context) {
         while let Ok(d) = self.op_rx.try_recv() {
             self.running = self.running.saturating_sub(1);
+            drives::set_busy(self.running > 0);
+            ctx.request_repaint(); // 작업 중이라 미뤄 둔 아이콘과 여유 공간을 읽게
+            if let Some(i) = self.dests.iter().position(|x| d.dest.as_ref() == Some(x)) {
+                self.dests.swap_remove(i);
+            }
             // 잘라낸 목록은 "실제로 옮겨진 것"만 뺀다. 그 사이 사용자가 새로 복사했으면(번호가 다르면) 건드리지 않는다
             if let (Some(seq), Some(c)) = (d.cut, &mut self.clip) {
                 if c.cut && c.seq == seq {
@@ -156,6 +213,8 @@ impl App {
                     }
                 }
             }
+            // 지금 읽으므로, 복사하는 동안 쌓인 '바뀜' 표시로 또 읽지 않는다
+            self.dirty.retain(|p, _| !dirs.contains(p));
             self.reload_dirs(ctx, &dirs, &d.out.made);
             let (ok, ng, left) = (d.out.done.len(), d.out.failed.len(), d.out.left.len());
             if self.running == 0 {
@@ -227,6 +286,10 @@ impl App {
         if self.watcher.is_none() && self.watch_rx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel::<PathBuf>();
             let c2 = ctx.clone();
+            let c3 = ctx.clone();
+            drives::poll_dirs(self.polled.clone(), tx.clone(), move || {
+                c3.request_repaint_after(std::time::Duration::from_millis(420))
+            });
             self.watch_rx = Some(rx); // 감시기를 못 만들어도 다시 시도하지 않도록 먼저 채워 둠
             self.watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(ev) = res {
@@ -251,12 +314,20 @@ impl App {
             .map(|t| t.path.clone())
             .collect();
         for d in self.watched.difference(&want).cloned().collect::<Vec<_>>() {
-            let _ = w.unwatch(&d);
+            if !self.polled.lock().is_ok_and(|mut v| v.remove(&d)) {
+                let _ = w.unwatch(&d);
+            }
             self.watched.remove(&d);
             self.dirty.remove(&d);
         }
         for d in want.difference(&self.watched).cloned().collect::<Vec<_>>() {
-            let _ = w.watch(&d, notify::RecursiveMode::NonRecursive);
+            if drives::polled(&d) {
+                if let Ok(mut v) = self.polled.lock() {
+                    v.insert(d.clone());
+                }
+            } else {
+                let _ = w.watch(&d, notify::RecursiveMode::NonRecursive);
+            }
             self.watched.insert(d);
         } // 감시할 수 없는 곳(일부 네트워크 폴더)은 그냥 넘어감
         let now = ctx.input(|i| i.time);
@@ -272,13 +343,16 @@ impl App {
                 }
             }
         }
-        if self.dirty.is_empty() || self.rename.is_some() {
+        // 복사해 넣는 중인 폴더는 끝난 뒤에 한 번만 읽는다. 쓰는 동안 거듭 읽으면 느린 디스크가 더 느려진다
+        let held = |d: &Path| self.dests.iter().any(|x| d.starts_with(x));
+        if self.dirty.keys().all(|d| held(d)) || self.rename.is_some() {
             return;
         } // 이름을 고치는 중에는 목록을 건드리지 않음
         let due: Vec<PathBuf> = self
             .dirty
             .iter()
             .filter(|(_, t)| now - t.1 >= 0.4 || now - t.0 >= 2.0)
+            .filter(|(d, _)| !held(d))
             .map(|(d, _)| d.clone())
             .collect();
         for d in &due {
@@ -297,7 +371,8 @@ impl App {
             .panes
             .get(&pid)
             .map(|pp| &pp.tabs[pp.cur.min(pp.tabs.len() - 1)])
-            .filter(|t| t.loaded && t.real)
+            // 빈 목록은 드라이브가 빠져 비운 것일 수 있으므로 다시 읽어 본다
+            .filter(|t| t.loaded && (t.real || t.entries.is_empty()))
             .map(|t| t.path.clone());
         if let Some(d) = d {
             self.reload_dirs(ctx, &[d], &[]);
@@ -314,7 +389,13 @@ impl App {
                         continue;
                     }
                     if i == cur {
-                        go = Some(t.path.clone());
+                        // 다른 폴더를 여는 중이면 다시 읽지 않는다: 읽으면 그 이동이 취소된다
+                        if t.pending.as_ref().is_none_or(|x| x.0 == t.path) {
+                            go = Some(t.path.clone());
+                        } else if self.watched.contains(&t.path) {
+                            // 그 이동이 실패해 여기 남으면 자동 새로 고침이 다시 읽는다 (옮겨 가면 감시가 풀리며 지워진다)
+                            self.dirty.insert(t.path.clone(), (0.0, 0.0));
+                        }
                         if active && !select.is_empty() {
                             t.sel = select.iter().cloned().collect();
                         }
@@ -324,7 +405,12 @@ impl App {
                 }
             }
             if let Some(path) = go {
+                // 다른 폴더를 열지 못했다는 안내는 새로 고침으로 지우지 않는다
+                let err = self.panes.get_mut(&id).and_then(|p| p.err.take()).filter(|e| e.0 != path);
                 self.nav(ctx, id, path, false);
+                if let (Some(e), Some(p)) = (err, self.panes.get_mut(&id)) {
+                    p.err = Some(e);
+                }
             }
         }
     }
@@ -349,6 +435,10 @@ impl App {
         if self.tree_kids.contains_key(&p) || !self.tree_wait.insert(p.clone()) {
             return;
         }
+        self.tree_read(ctx, p);
+    }
+    /// 트리의 한 폴더를 다시 읽는다. 읽는 동안에는 전에 읽어 둔 것이 그대로 보인다
+    pub(crate) fn tree_read(&self, ctx: &egui::Context, p: PathBuf) {
         let (tx, c2) = (self.tree_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let mut v: Vec<(String, PathBuf)> = fsx::scan(&p)
@@ -370,7 +460,7 @@ impl App {
             if let Some(pv) = &mut self.pv {
                 if pv.path == p {
                     pv.body = match r {
-                        Ok(Loaded::Image(..)) | Ok(Loaded::Text(..)) => {
+                        Ok(_) => {
                             self.pv_ready = Some(r);
                             PvBody::Loading
                         }

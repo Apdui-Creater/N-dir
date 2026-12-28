@@ -9,6 +9,8 @@ pub struct Ctl {
     pub cancel: AtomicBool,
     pub done: AtomicUsize,
     pub total: AtomicUsize,
+    /// 진행 개수를 알 수 없는 일(Windows 에 맡긴 복사, ZIP)이다: 보여 줄 것이 없으므로 화면을 거듭 그리지 않는다
+    pub uncounted: AtomicBool,
     /// 건너뛴 것(돌고 도는 연결 폴더 등)을 작업 스레드가 적어 둠
     pub notes: std::sync::Mutex<Vec<String>>,
 }
@@ -58,7 +60,7 @@ fn stopped() -> std::io::Error {
 /// 파일 하나 복사. 받는 자리를 '없을 때만 만들기'로 잡고, 그 열린 파일에 끝까지 직접 쓴다
 /// (이름 확인과 쓰기 사이에 다른 프로그램이 같은 이름을 만들어도 덮어쓰지 않고 실패). 조금씩 쓰면서 취소 신호를 확인하고,
 /// 취소·오류면 쓰다 만 파일을 지운다. 속성(수정 시각·읽기 전용·숨김)은 다 쓴 뒤에 맞춘다.
-fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
+pub fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
     use std::io::{Read, Write};
     let md = std::fs::metadata(src)?;
     let mut i = std::fs::File::open(src)?;
@@ -97,8 +99,8 @@ fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
 }
 #[cfg(windows)]
 fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) -> bool {
-    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
-    let w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    use std::os::windows::fs::MetadataExt;
+    let w: Vec<u16> = crate::win::long_wide(dst).into_iter().chain(Some(0)).collect();
     let a = md.file_attributes() & (0x1 | 0x2 | 0x4 | 0x20); // 읽기 전용·숨김·시스템·보관
     a == 0 || unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(w.as_ptr(), a) } != 0
 }
@@ -307,6 +309,18 @@ pub fn to_trash(paths: &[PathBuf]) -> Outcome {
         }
     }
     o
+}
+
+/// 여러 파일을 한 번에 휴지통으로 (파일마다 따로 보내면 Mac 에서는 하나씩 Finder 를 불러 매우 느리다).
+/// 한꺼번에 보내다 실패하면 남은 것만 하나씩 보낸다. 지워졌는지는 부른 쪽이 파일이 남았는지로 확인한다
+#[cfg(not(windows))]
+pub fn to_trash_all(paths: &[PathBuf]) {
+    for v in paths.chunks(200) {
+        if trash::delete_all(v).is_err() {
+            let left: Vec<PathBuf> = v.iter().filter(|p| p.symlink_metadata().is_ok()).cloned().collect();
+            to_trash(&left);
+        }
+    }
 }
 
 /// 휴지통을 거치지 않고 바로 지움 (되돌릴 수 없음)

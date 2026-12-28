@@ -13,11 +13,11 @@ jobs:
           - os: windows-latest
             file: target/release/ndir.exe
             name: N-dir-rust-test-windows
-          - os: macos-15-intel
+          - os: macos-26-intel
             file: target/release/ndir
             name: N-dir-rust-test-mac-intel
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -36,5 +36,5 @@ jobs:
           hdiutil create -size 64m -fs "Case-sensitive APFS" -volname NDIRCS -type SPARSE "$RUNNER_TEMP/cs.sparseimage"
           hdiutil attach "$RUNNER_TEMP/cs.sparseimage" -mountpoint /Volumes/NDIRCS
           mkdir -p /Volumes/NDIRCS/tmp
-          NDIR_EXPECT_CASE_SENSITIVE=1 TMPDIR=/Volumes/NDIRCS/tmp cargo test case_sensitive_folders -- --nocapture
+          NDIR_EXPECT_CASE_SENSITIVE=1 TMPDIR=/Volumes/NDIRCS/tmp cargo test case_ -- --nocapture
           hdiutil detach /Volumes/NDIRCS

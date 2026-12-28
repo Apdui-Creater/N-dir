@@ -135,6 +135,7 @@ impl App {
                         Ok(_) => {
                             self.reload_dirs(ctx, &[dir], &[f.clone()]);
                             self.rename = Some(Rename {
+                                tab: self.tab_id(),
                                 text: f.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                                 path: f,
                                 focus: true,
@@ -425,6 +426,7 @@ impl App {
                     let (tx, c2) = (self.op_tx.clone(), ctx.clone());
                     self.running += 1;
                     let ctl = Arc::new(ops::Ctl::default());
+                    ctl.uncounted.store(true, Ordering::Relaxed);
                     self.ctl = Some(ctl.clone());
                     self.ctls.push(ctl.clone());
                     std::thread::spawn(move || {
@@ -1145,6 +1147,7 @@ impl App {
                 ctx.set_zoom_factor(self.zoom);
             }
             // 찾기 창 열기. FindOpen = 디스크 전체에서, FindIn(폴더) = 그 폴더 아래에서만
+            Act::Tool(t) => self.tool_act(ctx, t),
             Act::FindOpen | Act::FindIn(_) => {
                 let (root, here) = match a {
                     Act::FindIn(p) => (p, true),
@@ -1405,21 +1408,83 @@ impl App {
                 if let Some(p) = self.selection(self.active).first() {
                     let text = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     self.rename = Some(Rename {
+                        tab: self.tab_id(),
                         path: p.clone(),
                         text,
                         focus: true,
                     });
                 }
             }
+            // 같은 화면에서 이미 저장하고 옆 파일로 넘어갔으면 할 일이 없다
+            Act::CommitRename(path, _) if self.rename.as_ref().is_none_or(|r| r.path != path) => {}
             Act::CommitRename(path, name) => {
                 self.rename = None;
                 match ops::rename(&path, &name) {
                     Ok(to) => {
+                        self.renamed = None;
+                        self.rename_ok();
+                        // 활성 창이 그사이 바뀌었을 수 있으므로(탭 전환, 다른 창 누르기) 그 파일을 고르고 있던 탭을 찾아 고친다
+                        for t in self.panes.values_mut().flat_map(|p| p.tabs.iter_mut()) {
+                            if t.sel.remove(&path) {
+                                t.sel.insert(to.clone());
+                                t.follow = Some(to.clone());
+                            }
+                        }
                         if let Some(par) = to.parent() {
-                            self.reload_dirs(ctx, &[par.to_path_buf()], &[to.clone()]);
+                            self.reload_dirs(ctx, &[par.to_path_buf()], &[]);
                         }
                     }
                     Err(e) => {
+                        self.notice = Some(Notice {
+                            text: format!("이름을 바꾸지 못했습니다: {e}"),
+                            bad: true,
+                            retry: None,
+                        })
+                    }
+                }
+            }
+            Act::RenameStep(d) => {
+                let Some((path, text)) = self.rename.as_ref().map(|r| (r.path.clone(), r.text.clone())) else {
+                    return;
+                };
+                let Some(t) = self.panes.get_mut(&self.active).map(|p| p.tab()) else {
+                    return;
+                };
+                if self.rename.as_ref().is_some_and(|r| r.tab != t.id) {
+                    return; // 그사이 탭이 바뀜: 저장하고 끝내는 쪽(frame.rs)에 맡긴다
+                }
+                let Some(i) = t.shown.iter().position(|&k| t.entries[k].path == path) else {
+                    return;
+                };
+                let Some(j) = i.checked_add_signed(d as isize).filter(|&j| j < t.shown.len()) else {
+                    return; // 맨 위·맨 아래: 고치던 이름을 그대로 둔다
+                };
+                match ops::rename(&path, &text) {
+                    Ok(to) => {
+                        self.rename_ok();
+                        let Some(t) = self.panes.get_mut(&self.active).map(|p| p.tab()) else {
+                            return;
+                        };
+                        if to != path {
+                            // 차례는 그대로 두고 이 줄만 고친다. 여기서 다시 정렬하면 다음에 갈 파일이 뒤바뀐다
+                            t.renamed(t.shown[i], to);
+                            self.renamed = Some(t.path.clone());
+                        }
+                        let e = &t.entries[t.shown[j]];
+                        self.rename = Some(Rename {
+                            tab: t.id,
+                            path: e.path.clone(),
+                            text: e.name.clone(),
+                            focus: true,
+                        });
+                        t.sel = [e.path.clone()].into_iter().collect();
+                        (t.anchor, t.cursor) = (Some(j), Some(j));
+                        ctx.memory_mut(|m| m.interrupt_ime());
+                    }
+                    // 저장하지 못했으면 옮겨 가지 않고, 고치던 이름을 그대로 두어 다시 고치게 한다
+                    Err(e) => {
+                        // 다음 파일에 쓰려고 미리 친 글자가 이 파일 이름에 붙지 않게 버린다(뗀 키는 남겨 눌린 채로 굳지 않게)
+                        self.held.retain(|e| matches!(e, egui::Event::Key { pressed: false, .. }));
                         self.notice = Some(Notice {
                             text: format!("이름을 바꾸지 못했습니다: {e}"),
                             bad: true,
@@ -1434,6 +1499,7 @@ impl App {
                         Ok(p) => {
                             self.reload_dirs(ctx, &[dir], &[p.clone()]);
                             self.rename = Some(Rename {
+                                tab: self.tab_id(),
                                 text: p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                                 path: p,
                                 focus: true,
@@ -1495,6 +1561,7 @@ impl App {
                 }
             }
             Act::Reload(p) => {
+                self.icons.forget_own();
                 if let Some(pp) = self.panes.get_mut(&p) {
                     let path = pp.tab().path.clone();
                     self.nav(ctx, p, path, false);

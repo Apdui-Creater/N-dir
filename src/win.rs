@@ -23,7 +23,14 @@ pub fn type_name(ext: &str) -> Option<String> {
         let mut info: SHFILEINFOW = zeroed();
         let w = wide(std::ffi::OsStr::new(&format!("x.{ext}")));
         let flags = SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES;
-        if SHGetFileInfoW(w.as_ptr(), FILE_ATTRIBUTE_NORMAL, &mut info, size_of::<SHFILEINFOW>() as u32, flags) == 0 {
+        if SHGetFileInfoW(
+            w.as_ptr(),
+            FILE_ATTRIBUTE_NORMAL,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        ) == 0
+        {
             return None;
         }
         let n = info.szTypeName.iter().position(|&x| x == 0).unwrap_or(info.szTypeName.len());
@@ -53,6 +60,17 @@ pub fn icon_rgba(target: &Path, by_name: bool, dir: bool, large: bool) -> Option
         DestroyIcon(info.hIcon);
         out
     }
+}
+
+/// 파일을 열어 그 파일만의 아이콘을 읽음. 느린 디스크에서 오래 걸릴 수 있으므로 화면 스레드에서 부르지 말 것
+pub fn own_icon(p: &Path, large: bool) -> Option<(usize, usize, Vec<u8>)> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let out = icon_rgba(p, false, false, large);
+    if co.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    out
 }
 
 unsafe fn hicon_rgba(h: HICON) -> Option<(usize, usize, Vec<u8>)> {
@@ -139,6 +157,38 @@ pub fn drives() -> Vec<(String, PathBuf)> {
                 },
                 PathBuf::from(root),
             )
+        })
+        .collect()
+}
+
+/// 드라이브마다 안에 든 디스크를 가리는 번호. 뺐다 꽂을 수 있는 드라이브만 디스크에 물어보고(빈 카드 슬롯이면 0), 나머지는 1.
+/// 이름을 묻지 않으므로 잠든 디스크나 끊긴 네트워크 드라이브를 깨우지 않는다
+/// known 이 번호를 알려 주면 디스크에 묻지 않고 그것을 쓴다
+pub fn drive_marks(known: impl Fn(&Path) -> Option<u32>) -> Vec<(PathBuf, u32)> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    let mask = unsafe { GetLogicalDrives() };
+    for i in (0..26).filter(|i| mask & (1 << i) == 0) {
+        USB[i].store(0, Relaxed); // 다음에 다른 드라이브가 이 글자를 쓸 수 있다
+    }
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| {
+            let root = format!("{}:\\", (b'A' + i as u8) as char);
+            if let Some(n) = known(Path::new(&root)) {
+                return (PathBuf::from(root), n);
+            }
+            let w = wide(std::ffi::OsStr::new(&root));
+            let mut serial = 1u32;
+            // 2 = 뺐다 꽂을 수 있는 드라이브
+            let usb = unsafe { GetDriveTypeW(w.as_ptr()) } == 2;
+            USB[i as usize].store(1 + u8::from(usb), Relaxed);
+            if usb {
+                let ok = unsafe {
+                    GetVolumeInformationW(w.as_ptr(), null_mut(), 0, &mut serial, null_mut(), null_mut(), null_mut(), 0)
+                };
+                serial = if ok == 0 { 0 } else { serial.max(1) };
+            }
+            (PathBuf::from(root), serial)
         })
         .collect()
 }
@@ -318,13 +368,16 @@ fn drag_out_now(paths: &[PathBuf]) -> Result<u32, i32> {
             // 커서에 붙는 그림을 작은 아이콘으로 정해 준다. 정해 주지 않으면 Windows 가 큰 미리보기 크기의 그림을 만들어 붙인다.
             // 실패해도 끌기는 그대로 진행(그때는 Windows 기본 그림)
             set_drag_image(&data, &paths[0]);
+            let wait = crate::lag::Dropped::new();
             let eff = SHDoDragDrop(
                 Some(GetActiveWindow()),
                 &data,
                 None,
                 DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-            )?;
-            Ok(eff.0)
+            );
+            let own = OWN_DROP.lock().is_ok_and(|d| d.is_some());
+            wait.finish(paths.len(), own, eff.as_ref().map_or(0, |e| e.0));
+            Ok(eff?.0)
         })();
         for p in pidls {
             ILFree(Some(p as *const ITEMIDLIST));
@@ -422,6 +475,10 @@ pub fn shift_down() -> bool {
 /// 탐색기와 같은 방식으로 삭제. to_trash 면 휴지통으로, 아니면 완전 삭제. 확인 창과 진행 표시는 Windows 가 띄움.
 /// 돌려주는 값: 끝까지 했으면 true (사용자가 "아니요"를 누르거나 실패하면 false)
 pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
+    delete_with(paths, if to_trash { 0x40 } else { 0 }) // FOF_ALLOWUNDO = 휴지통
+}
+fn delete_with(paths: &[PathBuf], flags: u16) -> bool {
+    let _quiet = crate::drives::Quiet::new();
     use windows_sys::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
     unsafe {
         let mut from: Vec<u16> = vec![];
@@ -434,7 +491,7 @@ pub fn shell_delete(paths: &[PathBuf], to_trash: bool) -> bool {
         op.hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from.as_ptr();
-        op.fFlags = if to_trash { 0x40 } else { 0 }; // FOF_ALLOWUNDO = 휴지통
+        op.fFlags = flags;
         SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
     }
 }
@@ -473,7 +530,7 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, mv: bool, keep_both: bool) 
 
 /// Windows 에 직접 물을 때 쓰는 경로 글자열. 드라이브 글자로 시작하는 경로에는 긴 경로용 표기(\\\\?\\)를 붙인다 —
 /// 붙이지 않으면 전체 길이가 260자쯤 넘는 경로는 실제로 있어도 "경로 없음"으로 답이 와서, 멀쩡한 폴더를 없는 것으로 오해하게 된다
-fn long_wide(p: &Path) -> Vec<u16> {
+pub(crate) fn long_wide(p: &Path) -> Vec<u16> {
     let raw: Vec<u16> = p.as_os_str().encode_wide().collect();
     let bs = b'\\' as u16;
     if raw.len() >= 4 && raw[0] == bs && raw[1] == bs && (raw[2] == b'?' as u16 || raw[2] == b'.' as u16) {
@@ -1262,7 +1319,39 @@ pub fn install_drop_target(wake: impl Fn() + Send + Sync + 'static) -> bool {
     }
     let _ = DROP_WAKE.set(Box::new(wake));
     DROP_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(shown_hook), 0x4E45, 0);
+    }
     droptarget::install(hwnd)
+}
+/// 화면 계산이 끝났을 때 본 창에 보내 두는 쪽지. 창은 그린 것을 화면 장치에 다 넘긴 뒤에야 받으므로, 그때까지가 내보내는 데 걸린 시간이다
+const SHOWN: u32 = 0x8000 + 0x2E45; // WM_APP + 우리 번호
+pub fn post_shown() {
+    let h = DROP_HWND.load(Relaxed);
+    if h != 0 {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, SHOWN, 0, 0) };
+    }
+}
+unsafe extern "system" fn shown_hook(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    if msg == SHOWN {
+        crate::lag::shown();
+        return windows::Win32::Foundation::LRESULT(0);
+    }
+    unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp) }
+}
+/// 마우스 단추를 하나라도 누르고 있는지
+pub fn mouse_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    [VK_LBUTTON, VK_RBUTTON]
+        .iter()
+        .any(|&k| unsafe { GetAsyncKeyState(i32::from(k)) } < 0)
 }
 
 /// 파일·폴더를 연결된 프로그램으로 엶 (탐색기에서 더블클릭한 것과 같게).
@@ -1439,6 +1528,257 @@ pub fn is_remote(p: &Path) -> bool {
     }
 }
 
+fn drive_root(p: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    match p.components().next() {
+        Some(Component::Prefix(pre)) => match pre.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(PathBuf::from(format!("{}:\\", d as char))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// USB 메모리·메모리 카드처럼 뺐다 꽂을 수 있는 드라이브 (외장 하드는 고정 디스크로 나오기도 한다)
+/// 화면을 그리면서도 부르므로, 한 번 안 것은 디스크에 다시 묻지 않는다: 쓰느라 바쁜 USB 는 이것도 한참 뒤에야 답할 수 있다
+pub fn is_removable(p: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(r) = drive_root(p) else { return false };
+    let i = (r.as_os_str().as_encoded_bytes()[0].to_ascii_uppercase().wrapping_sub(b'A')) as usize;
+    let Some(known) = USB.get(i) else { return false };
+    match known.load(Relaxed) {
+        0 => {
+            let usb = unsafe { GetDriveTypeW(wide(r.as_os_str()).as_ptr()) } == 2;
+            known.store(1 + u8::from(usb), Relaxed);
+            usb
+        }
+        n => n == 2,
+    }
+}
+/// 드라이브 글자마다: 0 = 모름, 1 = 뺐다 꽂는 것이 아님, 2 = 뺐다 꽂을 수 있음. drive_marks 가 1초마다 고쳐 적는다
+static USB: [std::sync::atomic::AtomicU8; 26] = [const { std::sync::atomic::AtomicU8::new(0) }; 26];
+use std::sync::atomic::Ordering::Relaxed;
+
+// ---------------------------------------------------------------- 복사가 느릴 때 원인을 가르는 기록(lag.rs)에 쓰는 것
+/// "E: 이동식 FAT32" 처럼. 네트워크 공유 폴더면 "네트워크"
+pub fn disk_kind(p: &Path) -> String {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    let Some(r) = drive_root(p) else {
+        return "네트워크".into();
+    };
+    let w = wide(r.as_os_str());
+    let mut fs = [0u16; 32];
+    let kind = match unsafe { GetDriveTypeW(w.as_ptr()) } {
+        2 => "이동식",
+        3 => "고정",
+        4 => "네트워크",
+        _ => "기타",
+    };
+    unsafe {
+        GetVolumeInformationW(
+            w.as_ptr(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            fs.as_mut_ptr(),
+            32,
+        );
+    }
+    let n = fs.iter().position(|&c| c == 0).unwrap_or(fs.len());
+    let letter = r.to_string_lossy();
+    format!(
+        "{} {kind} {}",
+        letter.trim_end_matches('\\'),
+        String::from_utf16_lossy(&fs[..n])
+    )
+}
+/// 이 프로그램이 지금까지 파일에 쓴 양. 디스크에 묻지 않고 Windows 가 세어 둔 것을 읽는다
+pub fn written_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
+    let mut c: IO_COUNTERS = unsafe { zeroed() };
+    (unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut c) } != 0).then_some(c.WriteTransferCount)
+}
+/// 본 창이 말을 걸었을 때 대답하는 데 걸린 시간 (길어도 10초까지 기다림). 창을 아직 모르면 None
+pub fn ping_window() -> Option<std::time::Duration> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SMTO_NORMAL, SendMessageTimeoutW, WM_NULL};
+    let h = DROP_HWND.load(Relaxed);
+    if h == 0 {
+        return None;
+    }
+    let t = std::time::Instant::now();
+    unsafe { SendMessageTimeoutW(h as _, WM_NULL, 0, 0, SMTO_NORMAL, 10_000, null_mut()) };
+    Some(t.elapsed())
+}
+/// 빈 카드 리더기 등에 물었을 때 Windows 가 "디스크가 없습니다" 창을 띄우지 않고 오류만 돌려주게 한다. 켤 때 한 번 부른다
+pub fn no_disk_popups() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode};
+    unsafe {
+        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+    }
+}
+/// 이 PC에 붙어 있는 디스크인가 (USB 메모리·네트워크·CD 가 아님). 휴지통이 있는 드라이브만 참
+pub fn is_fixed(p: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    drive_root(p).is_some_and(|r| unsafe { GetDriveTypeW(wide(r.as_os_str()).as_ptr()) == 3 }) // 3 = 고정 디스크
+}
+pub fn on_google_drive(p: &Path) -> bool {
+    drive_root(p).is_some_and(|r| volume_label(&r).to_lowercase().contains("google drive"))
+}
+/// 여러 파일을 묻지 않고 휴지통으로 보냄. 휴지통에 들어가지 못하고 완전히 지워질 파일(휴지통을 끈 드라이브, 네트워크, 너무 큰 파일)은
+/// 지우지 않고 그대로 둔다. SHFileOperationW 는 조용히 부르면 그런 파일을 경고 없이 완전히 지우므로 쓰지 않는다(실제로 시험함).
+/// N-dir 의 확인 화면을 거친 뒤 작업 스레드에서 조금씩 나눠 부른다. 무엇이 남았는지는 부른 쪽이 확인한다
+pub fn trash_only(paths: &[PathBuf]) {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    let _quiet = crate::drives::Quiet::new();
+    let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _ = recycle(paths);
+    // 쓰는 중이거나 휴지통에 못 넣는 파일 하나 때문에 묶음이 통째로 멈췄을 수 있으므로, 남은 것은 하나씩 다시 보낸다
+    if paths.len() > 1 {
+        for p in paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()) {
+            let _ = recycle(std::slice::from_ref(p));
+        }
+    }
+    if co.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+}
+fn recycle(paths: &[PathBuf]) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    use windows::Win32::UI::Shell::{
+        FOF_ALLOWUNDO, FOF_NO_UI, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem,
+        SHCreateItemFromParsingName,
+    };
+    unsafe {
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NO_UI | FOFX_RECYCLEONDELETE)?;
+        let guard: IFileOperationProgressSink = bin_only::Guard.into();
+        op.Advise(&guard)?;
+        for p in paths {
+            let w = wide(p.as_os_str());
+            if let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem>(windows::core::PCWSTR(w.as_ptr()), None) {
+                op.DeleteItem(&i, None)?;
+            }
+        }
+        op.PerformOperations()
+    }
+}
+/// 이 파일이 있는 드라이브의 휴지통에 남은 자리(바이트). 이보다 많이 보내면 새 파일이나 먼저 버린 파일이 묻지 않고 완전히 지워진다.
+/// 한도를 정한 값이 없으면 Windows 가 기본으로 쓰는 값보다 조금 작게 드라이브의 5%로 본다. 알 수 없으면 0
+pub fn bin_room(p: &Path) -> u64 {
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
+    unsafe {
+        let (mut top, mut vol) = ([0u16; 300], [0u16; 60]);
+        if GetVolumePathNameW(wide(p.as_os_str()).as_ptr(), top.as_mut_ptr(), 300) == 0
+            || GetVolumeNameForVolumeMountPointW(top.as_ptr(), vol.as_mut_ptr(), 60) == 0
+        {
+            return 0;
+        }
+        let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
+        // \\?\Volume{...}\ 에서 {...}
+        let id = text(&vol);
+        let id = id.split_once("Volume").map_or("", |x| x.1).trim_end_matches('\\');
+        let key = format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{id}");
+        let num = |key: &str, name: &str| {
+            let (mut n, mut size) = (0u32, 4u32);
+            let (k, v) = (wide(std::ffi::OsStr::new(key)), wide(std::ffi::OsStr::new(name)));
+            let to = &mut n as *mut u32 as _;
+            let got = RegGetValueW(
+                HKEY_CURRENT_USER,
+                k.as_ptr(),
+                v.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                to,
+                &mut size,
+            );
+            (got == 0).then_some(n as u64)
+        };
+        let all = disk_free(Path::new(&text(&top))).map_or(0, |x| x.1);
+        let mut limit = num(&key, "MaxCapacity").map_or(all / 20, |mb| mb << 20);
+        // 회사 PC 처럼 정책으로 한도(%)를 정해 두었으면 더 작은 쪽
+        if let Some(n) = num(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+            "RecycleBinSize",
+        ) {
+            limit = limit.min(all / 100 * n.min(100));
+        }
+        let mut info: SHQUERYRBINFO = zeroed();
+        info.cbSize = size_of::<SHQUERYRBINFO>() as u32;
+        if SHQueryRecycleBinW(top.as_ptr(), &mut info) != 0 {
+            return 0;
+        }
+        limit.saturating_sub(info.i64Size as u64)
+    }
+}
+/// 휴지통으로 가지 않는 삭제를 막는 감시자
+mod bin_only {
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::UI::Shell::{
+        IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    };
+    use windows::core::{HRESULT, PCWSTR, Ref, Result, implement};
+    #[implement(IFileOperationProgressSink)]
+    pub struct Guard;
+    type Item<'a> = Ref<'a, IShellItem>;
+    impl IFileOperationProgressSink_Impl for Guard_Impl {
+        // 휴지통에 넣을 수 있는 파일에만 이 표시가 붙어 온다. 표시가 없으면 완전 삭제이므로 멈춘다
+        fn PreDeleteItem(&self, flags: u32, _: Item) -> Result<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                return Err(E_ABORT.into());
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(&self, _: u32, _: Item, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn StartOperations(&self) -> Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(&self, _: u32, _: Item, _: &PCWSTR, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(&self, _: u32, _: Item, _: Item, _: &PCWSTR, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Item, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(&self, _: u32, _: Item, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Item) -> Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+}
+
 /// (여유, 전체) 바이트
 pub fn disk_free(root: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -1552,4 +1892,187 @@ pub fn pdf_first_page(path: &Path) -> Result<Vec<u8>, String> {
         Ok(buf)
     };
     run().map_err(|e| e.message().to_string())
+}
+
+/// 창이 너무 작아 잡을 수 없거나(96dpi 로 200x140 미만) 어느 화면에도 걸치지 않으면 새로 놓을 자리(왼쪽, 위, 너비, 높이).
+/// r = 지금 창, area = 옮겨 놓을 화면의 작업 영역 (둘 다 왼쪽, 위, 오른쪽, 아래), k = 화면 배율
+/// home = 최소화하기 전 자리로 Windows 가 기억하는 창 (화면 안에 있을 때만). 쓸 만하면 그 자리와 크기로 돌려놓는다
+fn rescue_rect(r: [i32; 4], home: Option<[i32; 4]>, area: [i32; 4], on_screen: bool, k: f32) -> Option<[i32; 4]> {
+    let small = |r: [i32; 4]| ((r[2] - r[0]) as f32) < 200.0 * k || ((r[3] - r[1]) as f32) < 140.0 * k;
+    let tiny = small(r);
+    if !tiny && on_screen {
+        return None;
+    }
+    if let Some(m) = home.filter(|&m| !small(m)) {
+        return Some([m[0], m[1], m[2] - m[0], m[3] - m[1]]);
+    }
+    let (w, h) = ((r[2] - r[0]) as f32, (r[3] - r[1]) as f32);
+    let (aw, ah) = (area[2] - area[0], area[3] - area[1]);
+    // 작아진 창은 처음 여는 크기로, 화면 밖으로 나간 창은 크기를 그대로 두고 가운데로
+    let (w, h) = if tiny { (1200.0 * k, 790.0 * k) } else { (w, h) };
+    let (w, h) = ((w as i32).min(aw), (h as i32).min(ah));
+    Some([area[0] + (aw - w) / 2, area[1] + (ah - h) / 2, w, h])
+}
+/// 창을 되돌린 기록을 설정 폴더의 window.log 에 한 줄 남긴다 (왜 작아졌는지 나중에 찾으려고). 커지면 비우고 다시 쓴다
+fn log_rescue(line: &str) {
+    use std::io::Write;
+    let dir = crate::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("window.log");
+    let big = std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024);
+    let mut o = std::fs::OpenOptions::new();
+    if big {
+        o.write(true).truncate(true);
+    } else {
+        o.append(true).create(true);
+    }
+    if let Ok(mut f) = o.open(&p) {
+        let _ = writeln!(
+            f,
+            "{} N-dir {} {line}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
+/// 창이 최소화된 채 열리거나, 최소화가 풀리면서 손댈 수 없게 작아지거나, 화면 밖에 놓이면 바로잡는다.
+/// 그런 창은 화면을 그리지 않을 수 있으므로 따로 도는 스레드에서 본다. 사용자가 최소화해 둔 창은 건드리지 않는다
+pub fn guard_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromRect,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) else {
+        return;
+    };
+    let h = h.hwnd.get();
+    std::thread::spawn(move || {
+        let hwnd = h as windows_sys::Win32::Foundation::HWND;
+        let ms = std::time::Duration::from_millis;
+        let mut shown = 0; // 창이 보이기 시작한 뒤 지난 횟수 (0.1초마다)
+        let mut opened = false; // 최소화된 채 열린 창을 이미 한 번 폈는지
+        let mut bad = 0; // 잇따라 잘못된 것으로 나온 횟수: 창이 움직이는 도중의 한순간은 넘긴다
+        while unsafe { IsWindow(hwnd) } != 0 {
+            std::thread::sleep(ms(if shown < 20 { 100 } else { 1000 }));
+            unsafe {
+                if IsWindowVisible(hwnd) == 0 {
+                    continue;
+                }
+                shown += 1;
+                if IsIconic(hwnd) != 0 {
+                    // 켠 뒤 2초 안에 최소화돼 있으면 한 번만 편다
+                    if shown <= 20 && !opened {
+                        opened = true;
+                        ShowWindowAsync(hwnd, SW_RESTORE);
+                        log_rescue(&format!("최소화된 채 열림: 보인 지 {}번째 확인", shown));
+                        std::thread::sleep(ms(1000));
+                    }
+                    bad = 0;
+                    continue;
+                }
+                let mut r = std::mem::zeroed();
+                if IsZoomed(hwnd) != 0 || GetWindowRect(hwnd, &mut r) == 0 {
+                    bad = 0;
+                    continue;
+                }
+                let on = !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null();
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                // 화면 밖에 있으면 가까운 화면(왼쪽 끝 모니터가 되기 쉬움) 대신 주 모니터로
+                let near = if on {
+                    MONITOR_DEFAULTTONEAREST
+                } else {
+                    MONITOR_DEFAULTTOPRIMARY
+                };
+                if GetMonitorInfoW(MonitorFromRect(&r, near), &mut mi) == 0 {
+                    continue;
+                }
+                let k = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                let a = mi.rcWork;
+                let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                let known = GetWindowPlacement(hwnd, &mut wp) != 0;
+                let mut m = wp.rcNormalPosition;
+                // 이 좌표는 작업 영역 기준이라, 작업 표시줄이 위나 왼쪽에 있으면 그만큼 밀어야 화면 좌표가 된다
+                let mut hm: MONITORINFO = std::mem::zeroed();
+                hm.cbSize = mi.cbSize;
+                if GetMonitorInfoW(MonitorFromRect(&m, MONITOR_DEFAULTTONEAREST), &mut hm) != 0 {
+                    let (dx, dy) = (hm.rcWork.left - hm.rcMonitor.left, hm.rcWork.top - hm.rcMonitor.top);
+                    m.left += dx;
+                    m.right += dx;
+                    m.top += dy;
+                    m.bottom += dy;
+                }
+                let m = (known && !MonitorFromRect(&m, MONITOR_DEFAULTTONULL).is_null())
+                    .then_some([m.left, m.top, m.right, m.bottom]);
+                let Some(n) = rescue_rect(
+                    [r.left, r.top, r.right, r.bottom],
+                    m,
+                    [a.left, a.top, a.right, a.bottom],
+                    on,
+                    k,
+                ) else {
+                    bad = 0;
+                    continue;
+                };
+                bad += 1;
+                if bad >= 2 {
+                    bad = 0;
+                    let f = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED;
+                    log_rescue(&format!(
+                        "창 되돌림: {}x{} ({},{}) 화면 안={on} 배율={k} -> {}x{} ({},{})",
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        r.left,
+                        r.top,
+                        n[2],
+                        n[3],
+                        n[0],
+                        n[1]
+                    ));
+                    SetWindowPos(hwnd, std::ptr::null_mut(), n[0], n[1], n[2], n[3], f);
+                    // 옮기기가 끝나기 전에 다시 재어 같은 기록을 또 남기지 않게 쉰다
+                    std::thread::sleep(ms(1000));
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::rescue_rect;
+    #[test]
+    fn rescues_only_unusable_windows() {
+        let area = [0, 0, 1920, 1040];
+        // 보통 창, 가장 작게 줄인 창은 그대로
+        assert_eq!(rescue_rect([10, 10, 1210, 800], None, area, true, 1.0), None);
+        assert_eq!(rescue_rect([10, 10, 446, 349], None, area, true, 1.0), None);
+        assert_eq!(rescue_rect([10, 10, 446, 349], None, area, true, 2.0), None);
+        // 최소화된 크기로 남은 창은 처음 여는 크기로, 화면이 작으면 화면에 맞춰
+        assert_eq!(
+            rescue_rect([-32000, -32000, -31840, -31972], None, area, false, 1.0),
+            Some([360, 125, 1200, 790])
+        );
+        assert_eq!(
+            rescue_rect([0, 0, 160, 28], None, [0, 0, 1024, 728], true, 1.0),
+            Some([0, 0, 1024, 728])
+        );
+        // 최소화가 풀리는 도중이면 쓰던 자리와 크기로. 기억한 크기도 작으면 처음 여는 크기로
+        let away = [-32000, -32000, -31840, -31972];
+        assert_eq!(
+            rescue_rect(away, Some([50, 60, 950, 760]), area, false, 1.0),
+            Some([50, 60, 900, 700])
+        );
+        assert_eq!(
+            rescue_rect(away, Some([50, 60, 210, 88]), area, false, 1.0),
+            Some([360, 125, 1200, 790])
+        );
+        // 화면 밖으로 나간 창은 크기를 지키고 가운데로
+        assert_eq!(
+            rescue_rect([3000, 100, 3800, 700], None, area, false, 1.0),
+            Some([560, 220, 800, 600])
+        );
+    }
 }

@@ -14,6 +14,10 @@ on:
         description: '이미 만들어 둔 파일을 게시할 때: 그 실행(run) 번호'
         type: string
         default: ''
+      windows_only:
+        description: '시험판만: Mac 기계가 배정되지 않을 때 Windows 용을 먼저 게시'
+        type: boolean
+        default: false
   push:
     tags: ['v3*']
 permissions:
@@ -25,11 +29,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        # Mac 기계는 배정되지 않을 때가 있다(2026-12: macos-15·macos-15-intel). 그때는 다른 이름으로 바꾼다. ARM 기계여도 Intel 용으로 만들어진다
+        os: ${{ fromJSON(inputs.windows_only && '["windows-latest"]' || '["windows-latest", "macos-26-intel"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Target (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          echo CARGO_BUILD_TARGET=x86_64-apple-darwin >> "$GITHUB_ENV"
+          # ARM 기계에서는 시험(Intel 용 실행 파일)을 돌리는 데 Rosetta 가 필요하다
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
       - name: Build
         run: cargo build --release
       - name: Test
@@ -51,7 +63,8 @@ jobs:
           VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           APP=dmgroot/N-dir.app
           mkdir -p $APP/Contents/MacOS $APP/Contents/Resources out
-          cp target/release/ndir $APP/Contents/MacOS/N-dir
+          cp target/x86_64-apple-darwin/release/ndir $APP/Contents/MacOS/N-dir
+          test "$(lipo -archs $APP/Contents/MacOS/N-dir)" = x86_64
           sed -e "s/@VER@/$VER/g" packaging/Info.plist > $APP/Contents/Info.plist
           mkdir ndir.iconset
           for s in 16 32 128 256 512; do
@@ -106,17 +119,28 @@ jobs:
       - name: Publish
         env:
           SHA: ${{ steps.src.outputs.sha }}
+          WINDOWS_ONLY: ${{ inputs.windows_only }}
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           ls -la out || true
-          for f in N-dir_Setup.exe N-dir_windows.zip N-dir_mac_intel.dmg; do
+          NEED="N-dir_Setup.exe N-dir_windows.zip N-dir_mac_intel.dmg"
+          # 정식판은 언제나 세 파일이 다 있어야 한다
+          case "$WINDOWS_ONLY:$VER" in true:*alpha*|true:*beta*) NEED="N-dir_Setup.exe N-dir_windows.zip";; esac
+          for f in $NEED; do
             if [ ! -s "out/$f" ]; then echo "배포 파일이 빠졌습니다: $f — 게시하지 않습니다"; exit 1; fi
           done
           case "$VER" in *alpha*|*beta*) PRE="--prerelease --latest=false"; KIND="시험판(미리보기)";; *) PRE="--latest"; KIND="정식";; esac
           NOTES="N-dir $VER ($KIND) — Windows: N-dir_Setup.exe 실행 / 설치 없이 쓰려면 N-dir_windows.zip / Mac(Intel, Apple Silicon 은 Rosetta): N-dir_mac_intel.dmg"
+          MAC=N-dir_mac_intel.dmg
+          [ -s "out/$MAC" ] || NOTES="N-dir $VER ($KIND, Windows 용만) — N-dir_Setup.exe 실행 / 설치 없이 쓰려면 N-dir_windows.zip / Mac 용은 아직 없습니다"
           if gh release view "v$VER" >/dev/null 2>&1; then
+            # 이번에 Mac 용을 만들지 않았으면, 예전 코드로 만든 Mac 파일이 새 Windows 파일과 섞이지 않게 먼저 지운다
+            if [ ! -s "out/$MAC" ] && gh release view "v$VER" --json assets --jq '.assets[].name' | grep -qx "$MAC"; then
+              gh release delete-asset "v$VER" "$MAC" --yes
+            fi
             gh release upload "v$VER" out/* --clobber
+            gh release edit "v$VER" --notes "$NOTES"
           else
             gh release create "v$VER" out/* --title "N-dir $VER" --notes "$NOTES" --target "$SHA" $PRE
           fi

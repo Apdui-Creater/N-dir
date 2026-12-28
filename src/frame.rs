@@ -5,7 +5,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.save_state();
     }
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.inject);
         // 시험용: 창 관리자가 없는 가상 화면에서는 창이 활성으로 잡히지 않아, 초점에 기대는 동작(메뉴의 하위 메뉴 열기 등)을 시험할 수 없다
         // 시험 명령(NDIR_SCRIPT)으로 돌릴 때만 듣는다 — 평소 실행에서는 이 값이 설정돼 있어도 아무 영향이 없다
@@ -13,8 +13,48 @@ impl eframe::App for App {
             raw.focused = true;
         }
         if raw.viewport_id == egui::ViewportId::ROOT {
+            let mut all = std::mem::take(&mut self.held);
+            all.append(&mut raw.events);
+            (raw.events, self.held) = match &self.rename {
+                Some(r) => keys::split_rename_keys(all, r.focus),
+                // F2 바로 뒤에 친 글자도 입력 칸이 뜬 뒤에 준다
+                None => match all.iter().position(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::F2,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                }) {
+                    Some(i) => {
+                        let rest = all.split_off(i + 1);
+                        let (now, later) = keys::split_rename_keys(rest, true);
+                        all.extend(now);
+                        (all, later)
+                    }
+                    None => (all, vec![]),
+                },
+            };
+            if !self.held.is_empty() {
+                ctx.request_repaint();
+            }
             let tabs = &mut self.tabs_in;
+            // 이름을 바꾸는 중의 위·아래는 먼저 가로챈다 (egui 가 받으면 초점을 옆 단추 등으로 옮길 수 있다)
+            let (renaming, steps) = (self.rename.is_some(), &mut self.steps_in);
             raw.events.retain(|e| match e {
+                egui::Event::Key {
+                    key: k @ (Key::ArrowUp | Key::ArrowDown),
+                    pressed,
+                    modifiers,
+                    ..
+                } if renaming && !modifiers.any() => {
+                    if *pressed {
+                        steps.push(if *k == Key::ArrowUp { -1 } else { 1 });
+                    }
+                    false
+                }
                 egui::Event::Key {
                     key: Key::Tab,
                     pressed,
@@ -33,16 +73,22 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let _lag = lag::frame();
         self.receive();
+        self.drop_hidden_rename();
         self.icons.budget = 8;
         self.ops_done(&ctx);
         self.background();
         self.update.auto(&ctx);
         let newer = self.update.newer();
+        drives::set_busy(self.running > 0);
+        lag::at("자동 새로 고침");
+        self.drives_changed(&ctx);
         self.auto_refresh(&ctx);
         let mut acts: Vec<Act> = vec![];
         self.keys(&ctx, &mut acts);
 
+        lag::at("메뉴와 상태줄");
         // 맨 위 줄: 배치 단추
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, Color32::from_rgb(205, 210, 216));
@@ -169,6 +215,9 @@ impl eframe::App for App {
                         }
                         if mi(ui, "선택 반전", "Ctrl+Shift+A") {
                             acts.push(Act::InvertSel);
+                        }
+                        if mi(ui, "조건으로 선택…", "") {
+                            acts.push(Act::Tool(ToolAct::PickOpen));
                         }
                         ui.separator();
                         if mi(ui, "잘라내기", "Ctrl+X") {
@@ -434,6 +483,16 @@ impl eframe::App for App {
                 self.menu_slot(ui, &mr, 'Q', &mut bar);
                 let mr = ui
                     .menu_button("추가 기능(X)", |ui| {
+                        if mi(ui, "폴더 비교…", "") {
+                            acts.push(Act::Tool(ToolAct::CmpOpen));
+                        }
+                        if mi(ui, "중복 파일 찾기…", "") {
+                            acts.push(Act::Tool(ToolAct::DupsOpen));
+                        }
+                        if mi(ui, "저장 공간 분석…", "") {
+                            acts.push(Act::Tool(ToolAct::UsageOpen));
+                        }
+                        ui.separator();
                         if mi(ui, &chk(self.ontop, "N-dir 를 항상 위에"), "") {
                             acts.push(Act::OnTop);
                         }
@@ -555,16 +614,21 @@ impl eframe::App for App {
                 self.menu_slot(ui, &mr, 'H', &mut bar);
             });
             self.menu_side_keys(ui.ctx(), &bar);
+        }
+        // 진행 표시와 [취소]: 배치 단추 왼쪽에 (오른쪽부터 놓으므로 단추가 먼저)
+        {
+            let ui = &mut bar;
+            ui.add_space(8.0);
+            if self.notice.as_ref().is_some_and(|n| n.retry.is_some()) && ui.small_button("남은 것만 다시 시도").clicked()
+            {
+                acts.push(Act::Retry);
+            }
             if self.running > 0 {
                 let prog = self
                     .ctl
                     .as_ref()
                     .map(|c| (c.done.load(Ordering::Relaxed), c.total.load(Ordering::Relaxed)))
                     .filter(|p| p.1 > 0);
-                ui.label(match prog {
-                    Some((d, t)) => format!("작업 중… {d}/{t}"),
-                    None => "작업 중…".to_string(),
-                });
                 if self.ctl.is_some()
                     && ui
                         .small_button("취소")
@@ -573,11 +637,15 @@ impl eframe::App for App {
                 {
                     acts.push(Act::CancelOp);
                 }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            }
-            if let Some(n) = &self.notice {
-                if n.retry.is_some() && ui.small_button("남은 것만 다시 시도").clicked() {
-                    acts.push(Act::Retry);
+                ui.add_space(4.0);
+                ui.label(match prog {
+                    Some((d, t)) => format!("작업 중… {d}/{t}"),
+                    None => "작업 중…".to_string(),
+                });
+                // 개수가 늘어나는 것을 보여 줄 때만 거듭 그린다. Windows 에 맡긴 복사는 진행 창이 따로 뜨고 여기는 바뀌는 것이 없다.
+                // 화면 전체를 그리는 일이라, 느린 화면 장치에서는 복사하는 내내 창이 버벅일 수 있다. 끝나면 작업 스레드가 깨운다
+                if self.ctl.as_ref().is_some_and(|c| !c.uncounted.load(Ordering::Relaxed)) {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 }
             }
         }
@@ -638,6 +706,7 @@ impl eframe::App for App {
             outer.min + vec2(if self.show_tree { tree_w + 4.0 } else { 0.0 }, 0.0),
             outer.max - vec2(15.0 + if self.preview { pv_w + 4.0 } else { 0.0 }, 15.0),
         );
+        lag::at("미리보기와 폴더 트리");
         if self.preview {
             self.preview_ui(ui, Rect::from_min_max(Pos2::new(outer.max.x - pv_w, outer.min.y), outer.max));
         }
@@ -846,6 +915,7 @@ impl eframe::App for App {
         self.tree_load(&ctx, PathBuf::from(fsx::PC));
         let mut zones: Vec<(Rect, PathBuf)> = vec![];
         self.pane_at.clear();
+        lag::at("파일 목록");
         for (pid, r) in rects {
             self.pane_at.push((to_rect(r), pid));
             let Some(mut pane) = self.panes.remove(&pid) else { continue };
@@ -883,6 +953,7 @@ impl eframe::App for App {
             }
         }
 
+        lag::at("끌어다 놓기");
         // 파일을 끌어다 놓기: 폴더 줄 위면 그 폴더로, 아니면 그 창의 폴더로. Ctrl 을 누르면 복사, 다른 드라이브면 복사, 그 밖에는 이동
         if let Some(files) = self.file_drag.clone() {
             let (pos, down, ctrl, shift) = ui.input(|i| {
@@ -1032,13 +1103,41 @@ impl eframe::App for App {
         for g in groups {
             self.take_in(&ctx, g, &drop_to);
         }
+        lag::at("도구 창");
         self.windows_ui(&ctx, &mut acts);
+        self.tools_ui(&ctx, &mut acts);
+        // 다른 탭으로 옮겼거나, 이름 칸이 초점을 잃은 채 남으면(보이지 않게 굴러감 등) 고친 이름을 저장하고 닫는다
+        if let Some(r) = self.rename.as_ref().filter(|r| !r.focus) {
+            if (r.tab != self.tab_id() || !ctx.memory(|m| m.has_focus(rename_id())))
+                && !acts.iter().any(|a| matches!(a, Act::CommitRename(..) | Act::RenameStep(_)))
+            {
+                acts.push(Act::CommitRename(r.path.clone(), r.text.clone()));
+            }
+        }
+        if self.rename.is_none() {
+            if let Some(d) = self.renamed.take() {
+                for t in self
+                    .panes
+                    .values_mut()
+                    .flat_map(|p| p.tabs.iter_mut())
+                    .filter(|t| t.path == d)
+                {
+                    t.follow = t.sel.iter().next().cloned().filter(|_| t.sel.len() == 1);
+                }
+                self.reload_dirs(&ctx, &[d], &[]);
+            }
+        }
         for a in acts {
             let a = match a {
                 Act::CloseTab(p, usize::MAX) => Act::CloseTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),
                 Act::DupTab(p, usize::MAX) => Act::DupTab(p, self.panes.get(&p).map_or(0, |pp| pp.cur)),
                 x => x,
             };
+            lag::at(if matches!(a, Act::DragOut(_)) {
+                lag::DRAG
+            } else {
+                "명령 실행"
+            });
             self.apply(&ctx, a);
         }
 
@@ -1071,6 +1170,7 @@ impl eframe::App for App {
                         self.apply(&ctx, Act::SelTab(a, i));
                     }
                     "reopen" => self.apply(&ctx, Act::ReopenTab(a)),
+                    "nav" if arg == fsx::PC => self.apply(&ctx, Act::Nav(a, arg.into())),
                     "nav" => self.apply(&ctx, Act::Nav(a, home().join(arg))),
                     "active" => {
                         let v = self.tree.pane_list();
@@ -1134,6 +1234,10 @@ impl eframe::App for App {
                             f.here = false;
                         }
                     }
+                    // type <글자>: 목록에서 글자를 친 것처럼
+                    "type" => self.inject.push(egui::Event::Text(arg.to_string())),
+                    // tool <이름> [값]: 도구 창 시험
+                    "tool" => self.tool_test(&ctx, arg),
                     "reveal" => self.apply(&ctx, Act::Reveal(home().join(arg))),
                     "preview" => self.apply(&ctx, Act::TogglePreview),
                     "zip" => self.apply(&ctx, Act::Zip),
