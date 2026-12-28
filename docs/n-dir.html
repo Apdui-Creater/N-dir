@@ -90,8 +90,6 @@
   .fold[open] .tg::after { content:"숨기기 ▴"; }
   .fold > summary:hover .tg { color:var(--accent); border-color:var(--accent); }
   @media (max-width:640px) {
-    .also { flex-wrap:wrap; }
-    .also a { width:100%; text-align:center; }
     .keys, .keys tbody, .keys tr, .keys td { display:block; width:auto; }
     .keys thead { display:none; }
     .keys td { border:0; padding:0; white-space:normal !important; }
@@ -101,13 +99,7 @@
     .hist summary { grid-template-columns:auto 1fr 14px; }
     .hist .t { grid-column:1/-1; grid-row:2; }
   }
-  .also { display:flex; align-items:center; gap:18px; margin:0 0 34px; padding:18px 22px; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
-  .also img { width:64px; height:64px; flex:none; }
-  .also div { flex:1; }
-  .also h2 { margin:0 0 2px; font-size:1.1rem; }
-  .also p, .tag { text-wrap:balance; }
-  .also p { margin:0; color:var(--mute); font-size:.95rem; }
-  .also a { flex:none; padding:9px 18px; border:1px solid var(--accent); border-radius:10px; text-decoration:none; font-weight:700; }
+  .tag { text-wrap:balance; }
   .shots figure { margin:0 0 22px; }
   .shots img { display:block; width:100%; height:auto; border-radius:12px; border:1px solid var(--line); }
   .shots figcaption { margin-top:8px; color:var(--mute); font-size:.92rem; text-align:center; }
@@ -117,9 +109,7 @@
 <body>
 <div class="wrap">
 
-<!-- N-Vkit 시작 -->
 <nav class="nav"><a href="./">홈</a><a class="on" href="n-dir.html">N-dir</a><a href="n-vkit.html">N-Vkit</a></nav>
-<!-- N-Vkit 끝 -->
 <header>
   <img src="ndir.png" alt="N-dir 로고" width="128" height="128">
   <h1>N-dir</h1>
@@ -133,14 +123,6 @@
   <p class="sub">무료 · 광고 없음 · 관리자 권한 없이 설치·실행 ·
     <a id="dl-zip" href="#">Windows Zip</a> · <span id="dl-intel-wrap" style="display:none"><a id="dl-intel" href="#">Intel Mac용</a> · </span><a id="all" href="#">전체 버전</a></p>
 </header>
-
-<!-- N-Vkit 시작 -->
-<div class="also">
-  <img src="n-vkit.png" alt="N-Vkit 로고" width="64" height="64">
-  <div><h2>N-Vkit 1.0 출시</h2><p>한글, PowerPoint, 엑셀, PDF, Word 문서와 사진을 한곳에서 열고 발표하는 무료 Windows 프로그램</p></div>
-  <a href="n-vkit.html">소개와 다운로드</a>
-</div>
-<!-- N-Vkit 끝 -->
 
 <section>
   <h2>주요 기능</h2>
