@@ -61,7 +61,31 @@
   .app .btn { width:100%; min-height:64px; padding:10px 18px; }
   .app .more { display:flex; flex-wrap:wrap; justify-content:center; gap:4px 20px; font-size:.95rem; }
   .pick td:first-child { font-weight:700; }
+  .fb { padding:22px; }
+  .fb fieldset { border:0; margin:0; padding:0; }
+  .fb legend, .fb .fl { display:block; padding:0; margin:0 0 8px; font-weight:700; }
+  .fb .fl { margin-top:18px; }
+  .fb .fl small { margin-left:4px; font-weight:400; color:var(--mute); }
+  .fb .seg { display:grid; grid-template-columns:1fr 1fr; gap:10px; max-width:360px; }
+  .fb .seg input { position:absolute; opacity:0; }
+  .fb .seg span { display:block; padding:9px 0; text-align:center; font-weight:700; color:var(--mute); background:#0b1524; border:1px solid var(--line); border-radius:10px; cursor:pointer; }
+  .fb .seg label { position:relative; }
+  .fb .seg input:checked + span { color:var(--accent); border-color:var(--accent); background:#12303a; }
+  .fb .seg input:focus-visible + span, .fb textarea:focus-visible, .fb input:focus-visible, .fb button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .fb textarea, .fb input[type=email] { display:block; width:100%; padding:11px 13px; font:inherit; color:var(--ink); background:#0b1524; border:1px solid var(--line); border-radius:10px; }
+  .fb textarea { resize:vertical; min-height:130px; }
+  .fb ::placeholder { color:#7f93ab; }
+  .fb input[type=email] { max-width:360px; }
+  .fb .send { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; margin-top:20px; }
+  .fb .btn { width:180px; min-height:48px; padding:10px 18px; border:0; font-family:inherit; cursor:pointer; }
+  .fb .btn:disabled { opacity:.6; cursor:default; }
+  .fb .send p { flex:1 1 240px; color:var(--ink); }
+  .fb .send p.bad { color:var(--warn); }
+  .fb .fine { margin-top:16px; font-size:.86rem; }
   @media (max-width:720px) {
+    .fb { padding:18px; }
+    .fb .seg, .fb input[type=email] { max-width:none; }
+    .fb .btn { width:100%; }
     .apps { grid-template-columns:1fr; grid-template-rows:none; gap:18px; }
     h1 { font-size:1.6rem; }
     .app { grid-row:auto; grid-template-rows:none; padding:18px; }
@@ -129,9 +153,31 @@
 </section>
 
 <section>
-  <h2>설치와 문의</h2>
+  <h2>설치 안내</h2>
   <p>두 프로그램 모두 무료이며 관리자 권한 없이 설치됩니다. 필요한 프로그램만 골라 설치해도 됩니다.</p>
-  <p>오류 신고와 개선 제안: <a href="mailto:ndir.supply@gmail.com">ndir.supply@gmail.com</a></p>
+</section>
+
+<section id="feedback">
+  <h2>오류 신고 및 개선 제안</h2>
+  <form class="card fb" id="fb">
+    <fieldset>
+      <legend>대상</legend>
+      <div class="seg">
+        <label><input type="radio" name="대상" value="N-dir" required><span>N-dir</span></label>
+        <label><input type="radio" name="대상" value="N-Vkit"><span>N-Vkit</span></label>
+      </div>
+    </fieldset>
+    <label class="fl" for="fb-text">내용</label>
+    <textarea id="fb-text" name="내용" rows="6" maxlength="5000" required placeholder="오류가 난 상황이나 바라는 점"></textarea>
+    <label class="fl" for="fb-mail">답장 받을 이메일 <small>선택</small></label>
+    <input id="fb-mail" type="email" name="email" maxlength="200" autocomplete="email" placeholder="name@example.com">
+    <input type="text" name="honey" tabindex="-1" autocomplete="off" aria-hidden="true" style="display:none">
+    <div class="send">
+      <button class="btn" type="submit" id="fb-go">보내기</button>
+      <p id="fb-msg" role="status"></p>
+    </div>
+    <p class="fine">받는 곳: <a href="mailto:ndir.supply@gmail.com">ndir.supply@gmail.com</a> · 비밀번호나 회사 자료는 적지 마세요.</p>
+  </form>
 </section>
 
 <footer>© 2026 N-dir · N-Vkit</footer>
@@ -143,6 +189,37 @@
   fetch('https://api.github.com/repos/Apdui-Creater/N-dir/releases/latest')
     .then(function (r) { return r.json(); }).then(function (j) { show('v-dir', String(j.tag_name).replace(/^v/, '')); }).catch(function () {});
   fetch('n-vkit.txt').then(function (r) { return r.text(); }).then(function (t) { show('v-vkit', t.trim()); }).catch(function () {});
+
+  // 오류 신고 및 개선 제안: 페이지를 떠나지 않고 보낸다. 실패하면 쓴 내용을 그대로 두고 메일 프로그램으로 보내는 길을 알려 준다
+  // 받는 쪽은 ndir.supply@gmail.com 계정의 Google Apps Script 이고, 그 계정이 자기 자신에게 메일을 보낸다
+  var POST = '@@URL@@';
+  var form = document.getElementById('fb'), go = document.getElementById('fb-go'), msg = document.getElementById('fb-msg');
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var f = new FormData(form), to = f.get('대상'), text = f.get('내용').trim(), mail = f.get('email').trim();
+    if (!text) { msg.className = 'bad'; msg.textContent = '내용을 적어 주세요.'; document.getElementById('fb-text').focus(); return; }
+    var title = '[' + to + '] 오류 신고 및 개선 제안';
+    go.disabled = true; go.textContent = '보내는 중…'; msg.className = ''; msg.textContent = '';
+    var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 30000);
+    fetch(POST, {
+      method: 'POST', signal: stop.signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // Apps Script 는 이 형식이라야 브라우저가 막지 않는다
+      body: JSON.stringify({ target: to, text: text, mail: mail, honey: f.get('honey') })
+    }).then(function (r) { return r.json(); }).then(function (j) { if (!j.ok) throw 0; })
+      .then(function () {
+        document.getElementById('fb-text').value = '';
+        msg.textContent = '보냈습니다. 의견 고맙습니다.';
+      })
+      .catch(function () {
+        msg.className = 'bad';
+        msg.textContent = '보내지 못했습니다. 쓴 내용은 그대로 있습니다. ';
+        var a = document.createElement('a');
+        a.href = 'mailto:ndir.supply@gmail.com?subject=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(text.slice(0, 1500));
+        a.textContent = '메일 프로그램으로 보내기';
+        msg.appendChild(a);
+      })
+      .then(function () { clearTimeout(timer); go.disabled = false; go.textContent = '보내기'; });
+  });
 })();
 </script>
 </body>
