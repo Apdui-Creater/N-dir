@@ -1430,6 +1430,10 @@ mod tests {
         assert!(hit("ㅌㅅ보고", "투심보고서.docx"), "초성과 글자를 섞어도");
         assert!(!hit("ㅌㅅㅂㄱㅅ", "투자보고서.docx"));
         assert!(hit("xntla", "투심보고서.docx"), "한글을 영문 글쇠로 친 것");
+        // 도움말과 다운로드 페이지에 적은 예
+        for q in ["ㅇㅎㄱㅎㅅ", "ㅇㅎ계획", "여행 계획서", "dugod"] {
+            assert!(hit(q, "여행계획서.hwp"), "{q}");
+        }
         assert!(hit("vkdlf_1", "파일_1.txt"), "숫자·기호가 섞여 있어도");
         assert!(
             !hit("report", "ㄱ데ㅐㄱㅅ.txt"),
