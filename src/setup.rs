@@ -123,6 +123,11 @@ pub fn install() {
         );
         return;
     }
+    // Windows 는 아이콘을 기억해 두고 쓴다. 바로가기에 예전 아이콘이 남지 않게 다시 읽으라고 알린다
+    unsafe {
+        use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+        SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null());
+    }
     if let Err(e) = std::process::Command::new(dest.join("N-dir.exe")).arg("--setup").spawn() {
         msg(
             &format!(
