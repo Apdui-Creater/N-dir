@@ -662,7 +662,8 @@ struct App {
     lic: bool,
     sendto: Option<(bool, String)>, // 폴더로 복사/이동 창 (이동인지, 입력한 경로)
     title: String,
-    notice_seen: (String, std::time::Instant),
+    /// 화면에 보이는 알림과 뜬 시각. 새 알림(notice)이 생기면 여기로 옮긴다. 글이 같아도 새로 잰다
+    shown: Option<(Notice, std::time::Instant)>,
     disk: Option<(PathBuf, std::time::Instant, Option<(u64, u64)>)>, // 맨 아래 줄에 보일 드라이브 여유 공간
     disk_in: Arc<std::sync::Mutex<Option<(PathBuf, Option<(u64, u64)>)>>>, // 다른 스레드가 알아 온 디스크 여유 공간
     disk_busy: Arc<std::sync::atomic::AtomicBool>,                   // 디스크 여유 공간을 묻고 답을 기다리는 중

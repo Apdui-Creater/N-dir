@@ -106,7 +106,7 @@ impl App {
             lic: false,
             sendto: None,
             title: String::new(),
-            notice_seen: (String::new(), std::time::Instant::now()),
+            shown: None,
             disk: None,
             disk_in: Default::default(),
             disk_busy: Default::default(),

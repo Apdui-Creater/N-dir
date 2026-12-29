@@ -261,16 +261,11 @@ impl App {
         ui.painter().hline(rect.x_range(), rect.min.y, Stroke::new(1.0, LINE));
         let dir = self.cur_dir(self.active).unwrap_or_default();
         let sel = self.selection(self.active);
-        if let Some(n) = &self.notice {
-            if self.notice_seen.0 != n.text {
-                self.notice_seen = (n.text.clone(), std::time::Instant::now());
-            }
-        }
         let note = self
-            .notice
+            .shown
             .as_ref()
-            .filter(|_| self.notice_seen.1.elapsed().as_secs() < 12)
-            .map(|n| (n.text.clone(), n.bad));
+            .filter(|s| s.1.elapsed().as_secs() < 12)
+            .map(|s| (s.0.text.clone(), s.0.bad));
         if note.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }

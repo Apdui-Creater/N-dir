@@ -1385,7 +1385,7 @@ impl App {
                 if let Some(Notice {
                     retry: Some((srcs, dest, cut)),
                     ..
-                }) = self.notice.take().filter(|n| n.retry.is_some())
+                }) = self.shown.take().map(|s| s.0)
                 {
                     let seq = self.clip.as_ref().map(|c| c.seq);
                     self.run_transfer(ctx, srcs, dest, cut, seq);

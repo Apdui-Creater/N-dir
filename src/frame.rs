@@ -92,7 +92,20 @@ impl eframe::App for App {
         // 맨 위 줄: 배치 단추
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, Color32::from_rgb(205, 210, 216));
-        let top = Rect::from_min_size(full.min, vec2(full.width(), 30.0));
+        if let Some(n) = self.notice.take() {
+            self.shown = Some((n, std::time::Instant::now()));
+        }
+        // 진행 표시·[취소]·[다시 시도]의 너비. 메뉴 옆에 다 들어가지 않으면 그 아래에 한 줄을 더 둔다
+        let retry = self.shown.as_ref().is_some_and(|s| s.0.retry.is_some());
+        let ops_w = if retry { 135.0 } else { 0.0 } + if self.running > 0 { 200.0 } else { 0.0 };
+        let menu_end = egui::Id::new("menu-end");
+        let end: f32 = ctx.data(|d| d.get_temp(menu_end)).unwrap_or(0.0);
+        let second = ops_w > 0.0 && end + ops_w + 8.0 > full.max.x;
+        let mut top = Rect::from_min_size(full.min, vec2(full.width(), 30.0));
+        let ops_row = second.then(|| top.translate(vec2(0.0, 26.0)));
+        if let Some(r) = ops_row {
+            ui.painter().rect_filled(r, 0.0, Color32::from_rgb(243, 243, 243));
+        }
         ui.painter().rect_filled(top, 0.0, Color32::from_rgb(243, 243, 243));
         let mut bar = ui.new_child(
             UiBuilder::new()
@@ -102,9 +115,7 @@ impl eframe::App for App {
         );
         bar.spacing_mut().item_spacing.x = 2.0;
         // 창이 좁아 메뉴와 겹치면 배치 단추를 숨긴다 (배치 메뉴에 같은 것이 있다). 메뉴 끝은 바로 전에 그린 자리로 안다
-        let menu_end = egui::Id::new("menu-end");
-        let end: f32 = ctx.data(|d| d.get_temp(menu_end)).unwrap_or(0.0);
-        let roomy = end + 170.0 < top.max.x;
+        let roomy = end + 170.0 + if second { 0.0 } else { ops_w } < top.max.x;
         for kind in (0..6usize).rev().filter(|_| roomy) {
             if preset_icon(&mut bar, kind).clicked() {
                 acts.push(Act::Preset(kind));
@@ -620,11 +631,20 @@ impl eframe::App for App {
             });
             self.menu_side_keys(ui.ctx(), &bar);
         }
-        // 진행 표시와 [취소]: 배치 단추 왼쪽에 (오른쪽부터 놓으므로 단추가 먼저)
+        // 진행 표시와 [취소]: 배치 단추 왼쪽에 (오른쪽부터 놓으므로 단추가 먼저). 좁으면 아랫줄에
         {
-            let ui = &mut bar;
+            let mut below = ops_row.map(|r| {
+                top.max.y = r.max.y;
+                ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(r.shrink2(vec2(6.0, 1.0)))
+                        .layout(Layout::right_to_left(Align::Center))
+                        .id_salt("ops"),
+                )
+            });
+            let ui = below.as_mut().unwrap_or(&mut bar);
             ui.add_space(8.0);
-            if let Some(n) = self.notice.as_ref().filter(|n| n.retry.is_some())
+            if let Some((n, _)) = self.shown.as_ref().filter(|_| retry)
                 && ui.small_button("남은 것만 다시 시도").on_hover_text(&n.text).clicked()
             {
                 acts.push(Act::Retry);
@@ -1440,7 +1460,7 @@ impl eframe::App for App {
                         c.paths.len(),
                         if c.cut { "(잘라냄)" } else { "" }
                     )),
-                    self.notice.as_ref().map_or("", |n| n.text.as_str())
+                    self.notice.as_ref().or(self.shown.as_ref().map(|s| &s.0)).map_or("", |n| n.text.as_str())
                 );
             }
         }

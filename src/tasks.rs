@@ -113,13 +113,9 @@ impl App {
     }
     /// 이름 바꾸기가 됐으면 앞서 뜬 이름 바꾸기 실패 안내를 지운다
     pub(crate) fn rename_ok(&mut self) {
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|n| n.text.starts_with("이름을 바꾸지 못했습니다"))
-        {
-            self.notice = None;
-        }
+        let old = |n: &Notice| n.text.starts_with("이름을 바꾸지 못했습니다");
+        self.notice.take_if(|n| old(n));
+        self.shown.take_if(|s| old(&s.0));
     }
     /// 지금 쓰는 창의 보이는 탭 번호
     pub(crate) fn tab_id(&self) -> u64 {
