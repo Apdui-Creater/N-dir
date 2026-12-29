@@ -101,7 +101,11 @@ impl eframe::App for App {
                 .id_salt("top"),
         );
         bar.spacing_mut().item_spacing.x = 2.0;
-        for kind in (0..6usize).rev() {
+        // 창이 좁아 메뉴와 겹치면 배치 단추를 숨긴다 (배치 메뉴에 같은 것이 있다). 메뉴 끝은 바로 전에 그린 자리로 안다
+        let menu_end = egui::Id::new("menu-end");
+        let end: f32 = ctx.data(|d| d.get_temp(menu_end)).unwrap_or(0.0);
+        let roomy = end + 170.0 < top.max.x;
+        for kind in (0..6usize).rev().filter(|_| roomy) {
             if preset_icon(&mut bar, kind).clicked() {
                 acts.push(Act::Preset(kind));
             }
@@ -110,7 +114,7 @@ impl eframe::App for App {
             UiBuilder::new()
                 .max_rect(Rect::from_min_max(
                     top.min + vec2(4.0, 3.0),
-                    Pos2::new(top.max.x - 190.0, top.max.y - 2.0),
+                    Pos2::new(top.max.x - if roomy { 170.0 } else { 4.0 }, top.max.y - 2.0),
                 ))
                 .layout(Layout::left_to_right(Align::Center))
                 .id_salt("menu"),
@@ -127,23 +131,23 @@ impl eframe::App for App {
                         if mi(ui, "창 복제 (N-dir 를 하나 더 열기)", "") {
                             acts.push(Act::Run(0));
                         }
-                        submenu(ui, "상태 열기 (*.ndir)", |ui| {
+                        submenu(ui, "저장한 배치 불러오기 (*.ndir)", |ui| {
                             if self.layouts.is_empty() {
-                                menu_note(ui, "저장한 상태가 없습니다");
+                                menu_note(ui, "저장한 배치가 없습니다");
                             }
                             for f in &self.layouts {
                                 if mi(ui, &f.file_stem().unwrap_or_default().to_string_lossy(), "") {
                                     acts.push(Act::LayoutLoad(f.clone()));
                                 }
                             }
-                            if mi(ui, "상태 파일 폴더 열기 (다른 PC 로 옮길 때)", "") {
+                            if mi(ui, "배치 파일 폴더 열기 (다른 PC 로 옮길 때)", "") {
                                 acts.push(Act::LayoutFolder);
                             }
                         });
-                        if mi(ui, "현재 상태 저장… (*.ndir)", "") {
+                        if mi(ui, "현재 배치 저장… (*.ndir)", "") {
                             acts.push(Act::LayoutAsk);
                         }
-                        if cfg!(windows) && mi(ui, "바탕 화면에 현재 상태 바로가기 만들기…", "") {
+                        if cfg!(windows) && mi(ui, "바탕 화면에 현재 배치 바로가기 만들기…", "") {
                             acts.push(Act::ShortcutAsk);
                         }
                         ui.separator();
@@ -497,7 +501,7 @@ impl eframe::App for App {
                             acts.push(Act::OnTop);
                         }
                         submenu(ui, "시작할 때 창 배치", |ui| {
-                            if mi(ui, &chk(self.start < 0, "마지막으로 쓰던 상태 그대로"), "") {
+                            if mi(ui, &chk(self.start < 0, "마지막으로 쓰던 배치 그대로"), "") {
                                 acts.push(Act::StartMode(-1));
                             }
                             for k in 0..6i8 {
@@ -612,6 +616,7 @@ impl eframe::App for App {
                     ui.painter().circle_filled(mr.rect.right_top() + vec2(2.0, 5.0), 3.5, ORANGE);
                 }
                 self.menu_slot(ui, &mr, 'H', &mut bar);
+                ui.ctx().data_mut(|d| d.insert_temp(menu_end, mr.rect.max.x));
             });
             self.menu_side_keys(ui.ctx(), &bar);
         }
@@ -619,7 +624,8 @@ impl eframe::App for App {
         {
             let ui = &mut bar;
             ui.add_space(8.0);
-            if self.notice.as_ref().is_some_and(|n| n.retry.is_some()) && ui.small_button("남은 것만 다시 시도").clicked()
+            if let Some(n) = self.notice.as_ref().filter(|n| n.retry.is_some())
+                && ui.small_button("남은 것만 다시 시도").on_hover_text(&n.text).clicked()
             {
                 acts.push(Act::Retry);
             }

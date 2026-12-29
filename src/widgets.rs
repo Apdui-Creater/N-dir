@@ -175,6 +175,23 @@ pub(crate) fn subwin(
         },
     );
 }
+/// 따로 뜨는 창의 입력 칸. 연회색 바탕에서도 칸이 보이게 옅은 테두리를 두른다
+pub(crate) fn field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
+        ui.add(edit)
+    })
+    .inner
+}
+/// 창에 하나뿐인 입력 칸: 초점이 아무 데도 없으면 이 칸에 둔다. 돌려주는 값: 이 칸에서 Enter 를 눌렀는가
+pub(crate) fn only_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> bool {
+    let r = field(ui, edit);
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if !enter && ui.memory(|m| m.focused().is_none()) {
+        r.request_focus();
+    }
+    enter
+}
 /// 정렬 메뉴 (2.5 와 같은 구성): 기준 열 → 방향 → (날짜일 때) 폴더 위치 → 다른 탭·창에 적용
 pub(crate) fn sort_menu(ui: &mut egui::Ui, pid: PaneId, so: Sort, acts: &mut Vec<Act>) {
     for (col, name) in [(0u8, "이름"), (3, "수정한 날짜"), (1, "크기"), (2, "유형")] {

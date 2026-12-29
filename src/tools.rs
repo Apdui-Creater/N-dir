@@ -805,7 +805,7 @@ impl App {
                     } else {
                         "예: *.jpg;*.pdf  또는  보고서"
                     };
-                    let r = ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(280.0).hint_text(hint));
+                    let r = field(ui, egui::TextEdit::singleline(&mut c.name).desired_width(280.0).hint_text(hint));
                     if std::mem::take(&mut p.focus) {
                         r.request_focus();
                     }
@@ -814,10 +814,10 @@ impl App {
                 ui.end_row();
                 ui.label("크기");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut c.min).desired_width(70.0));
+                    field(ui, egui::TextEdit::singleline(&mut c.min).desired_width(70.0));
                     ui.label("MB 이상");
                     ui.add_space(8.0);
-                    ui.add(egui::TextEdit::singleline(&mut c.max).desired_width(70.0));
+                    field(ui, egui::TextEdit::singleline(&mut c.max).desired_width(70.0));
                     ui.label("MB 이하");
                 });
                 ui.end_row();
@@ -837,14 +837,16 @@ impl App {
                 if c.when == pick::When::Range {
                     ui.label("");
                     ui.horizontal(|ui| {
-                        ui.add(
+                        field(
+                            ui,
                             egui::TextEdit::singleline(&mut c.from)
                                 .desired_width(90.0)
                                 .hint_text("2026-12-01"),
                         );
                         ui.label("부터");
                         ui.add_space(8.0);
-                        ui.add(
+                        field(
+                            ui,
                             egui::TextEdit::singleline(&mut c.to)
                                 .desired_width(90.0)
                                 .hint_text("2026-12-28"),
@@ -1002,7 +1004,7 @@ impl App {
                     let n = &u.nodes[w.at.min(u.nodes.len() - 1)];
                     let mut to = None;
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(w.at != 0, egui::Button::new("위 폴더")).clicked() {
+                        if ui.add_enabled(w.at != 0, egui::Button::new("상위 폴더")).clicked() {
                             to = Some(n.parent);
                         }
                         if ui.button("활성 창에서 열기").clicked() {
@@ -1347,6 +1349,7 @@ impl App {
                             f.groups.iter_mut().flat_map(|g| &mut g.items).for_each(|x| x.pick = false);
                         }
                     });
+                    note(ui, "수정한 날짜가 같으면 다운로드·임시 폴더가 아닌 곳의 파일을 남깁니다");
                 });
             }
             ui.add_space(4.0);

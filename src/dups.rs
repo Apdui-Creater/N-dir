@@ -37,7 +37,7 @@ impl Group {
         self.items[i].pick = on;
         true
     }
-    /// 하나만 남기고 고름. newest 면 가장 최근 것을, 아니면 가장 오래된 것을 남긴다 (같으면 경로가 짧은 것)
+    /// 하나만 남기고 고름. newest 면 가장 최근 것을, 아니면 가장 오래된 것을 남긴다 (같으면 다운로드·임시 폴더가 아닌 것, 그다음 경로가 짧은 것)
     pub fn keep_one(&mut self, newest: bool) {
         if !self.sure {
             return;
@@ -46,6 +46,7 @@ impl Group {
             let x = &self.items[i];
             (
                 if newest { -x.mtime } else { x.mtime },
+                passing(&x.path),
                 x.path.as_os_str().len(),
                 x.path.clone(),
             )
@@ -54,6 +55,15 @@ impl Group {
             x.pick = Some(i) != best;
         }
     }
+}
+/// 잠깐 거쳐 가는 폴더(다운로드, 임시 폴더) 안의 파일인가
+fn passing(p: &Path) -> bool {
+    p.parent().is_some_and(|d| {
+        d.components().any(|c| {
+            let s = c.as_os_str().to_string_lossy().to_lowercase();
+            ["downloads", "다운로드", "temp", "tmp", "임시"].contains(&s.as_str())
+        })
+    })
 }
 #[derive(Default)]
 pub struct Found {
@@ -982,6 +992,12 @@ mod tests {
         assert_eq!(g.items.iter().map(|x| x.pick).collect::<Vec<_>>(), [true, false, true]);
         g.keep_one(false);
         assert_eq!(g.items.iter().map(|x| x.pick).collect::<Vec<_>>(), [false, true, true]);
+        g.items = vec![it("Downloads/사진.jpg", 5), it("일/프로젝트 A/자료/사진.jpg", 5)];
+        g.keep_one(true);
+        assert!(g.items[0].pick && !g.items[1].pick, "날짜가 같으면 다운로드 폴더 것을 남기지 않는다");
+        g.items[0].mtime = 6;
+        g.keep_one(true);
+        assert!(!g.items[0].pick, "날짜가 다르면 날짜대로");
         g.sure = false;
         assert!(!g.set(0, true));
     }

@@ -342,9 +342,73 @@ pub fn purge(paths: &[PathBuf]) -> Outcome {
     o
 }
 
+/// 파일 이름으로 쓸 수 없는가. Windows 는 끝의 마침표를 떼고, CON 같은 장치 이름을 따로 쓴다
+pub fn bad_name(n: &str, windows: bool) -> bool {
+    let n = n.trim();
+    if n.is_empty() || n == "." || n == ".." || n.contains(['/', '\\', '\0']) {
+        return true;
+    }
+    windows && {
+        let stem = n.split('.').next().unwrap_or("").trim_end().to_uppercase();
+        let port = |p: &str| stem.strip_prefix(p).is_some_and(|x| x.len() == 1 && x.as_bytes()[0].is_ascii_digit() && x != "0");
+        n.contains(['<', '>', ':', '"', '|', '?', '*'])
+            || n.contains(|c: char| c < ' ')
+            || n.ends_with('.')
+            || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+            || port("COM")
+            || port("LPT")
+    }
+}
+/// 같은 이름인지 견줄 때 쓰는 글자. Windows 와 Mac 은 대소문자를 가리지 않는다
+pub fn name_key(n: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        n.trim().to_lowercase()
+    } else {
+        n.trim().to_string()
+    }
+}
+/// 여러 개의 이름을 바꾼다. "1 → 2, 2 → 3" 처럼 새 이름을 아직 바꾸지 않은 다른 항목이 쓰고 있으면 그것부터 바꾼다.
+/// 돌려주는 값: 바뀐 새 경로들, 바꾸지 못한 것의 차례와 까닭
+pub fn rename_all(jobs: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<(usize, String)>) {
+    let (mut made, mut bad) = (vec![], vec![]);
+    let mut left: Vec<usize> = (0..jobs.len()).collect();
+    loop {
+        let n = left.len();
+        let mut names: std::collections::HashSet<(Option<&Path>, String)> = left
+            .iter()
+            .map(|&i| {
+                let p = &jobs[i].0;
+                (p.parent(), name_key(&p.file_name().unwrap_or_default().to_string_lossy()))
+            })
+            .collect();
+        let mut wait = vec![];
+        for i in left {
+            let (p, new) = &jobs[i];
+            let own = name_key(&p.file_name().unwrap_or_default().to_string_lossy());
+            let key = name_key(new);
+            if key != own && names.contains(&(p.parent(), key)) {
+                wait.push(i);
+                continue;
+            }
+            match rename(p, new) {
+                Ok(to) => made.push(to),
+                Err(e) => bad.push((i, e)),
+            }
+            names.remove(&(p.parent(), own));
+        }
+        left = wait;
+        if left.is_empty() || left.len() == n {
+            break;
+        }
+    }
+    bad.extend(left.into_iter().map(|i| (i, "서로의 이름으로는 한 번에 바꿀 수 없음".to_string())));
+    bad.sort_by_key(|b| b.0);
+    (made, bad)
+}
+
 pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     let n = new_name.trim();
-    if n.is_empty() || n.contains(['/', '\\']) || (cfg!(windows) && n.contains(['<', '>', ':', '"', '|', '?', '*'])) {
+    if bad_name(n, cfg!(windows)) {
         return Err("쓸 수 없는 이름".into());
     }
     let to = path.parent().ok_or("위치를 알 수 없음")?.join(n);
@@ -837,6 +901,28 @@ mod tests {
             std::fs::write(long.join("a.txt"), "긴 경로").unwrap();
             assert!(rename(&long.join("a.txt"), "b.txt").is_ok());
         }
+    }
+    #[test]
+    fn rename_many() {
+        let d = tmp("renall");
+        for n in ["1", "2", "3", "x"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
+        let job = |a: &str, b: &str| (d.join(a), b.to_string());
+        let (made, bad) = rename_all(&[job("1", "2"), job("2", "3"), job("3", "4")]);
+        assert_eq!((made.len(), bad.len()), (3, 0));
+        assert_eq!((read("2"), read("3"), read("4")), ("1".into(), "2".into(), "3".into()));
+        let (made, bad) = rename_all(&[job("2", "3"), job("3", "2"), job("4", "x"), job("x", "x")]);
+        assert_eq!(bad.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 1, 2], "{made:?}");
+        assert_eq!((read("2"), read("3"), read("4"), read("x")), ("1".into(), "2".into(), "3".into(), "x".into()));
+        for n in ["a?.txt", "a.", "CON", "con.txt", "Lpt1.log", "a:b", "", "..", "a/b"] {
+            assert!(bad_name(n, true), "{n}");
+        }
+        for n in ["a.txt", "console.txt", "COM10", "보고서 (1).docx", ".gitignore"] {
+            assert!(!bad_name(n, true), "{n}");
+        }
+        assert!(!bad_name("a?.txt", false));
     }
     /// 오래 걸려(수십 초) 평소에는 돌리지 않는다: cargo test --release -- --ignored over_4gb
     #[test]

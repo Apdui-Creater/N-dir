@@ -981,7 +981,7 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                         it(ui, "경로 복사", "Ctrl+Shift+C", Act::CopyPath);
                         ui.separator();
                         it(ui, "이름 바꾸기", "F2", Act::StartRename);
-                        it(ui, "삭제(휴지통)", "Del", Act::Delete);
+                        it(ui, "삭제 (휴지통)", "Del", Act::Delete);
                         submenu(ui, "새로 만들기", |ui| {
                             if menu_item(ui, "폴더", "Ctrl+Shift+N") {
                                 acts.push(Act::Activate(pid));

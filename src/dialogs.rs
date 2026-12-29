@@ -98,6 +98,7 @@ impl App {
                             ("chrono", "MIT 또는 Apache-2.0"),
                             ("image", "MIT 또는 Apache-2.0"),
                             ("zip", "MIT"),
+                            ("encoding_rs", "(MIT 또는 Apache-2.0) 및 BSD-3-Clause"),
                             ("trash", "MIT"),
                             ("open", "MIT"),
                             ("windows / windows-sys", "MIT 또는 Apache-2.0"),
@@ -141,23 +142,32 @@ impl App {
                 |ui| {
                     ui.label("보낼 폴더를 고르거나 경로를 입력하세요.");
                     ui.horizontal(|ui| {
-                        let r = ui.add(egui::TextEdit::singleline(text).hint_text("폴더 경로").desired_width(360.0));
-                        if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                            || ui.button(if mv { "이동" } else { "복사" }).clicked()
-                        {
+                        let enter = only_field(
+                            ui,
+                            egui::TextEdit::singleline(text).hint_text("폴더 경로").desired_width(360.0),
+                        );
+                        if ui.button(if mv { "이동" } else { "복사" }).clicked() || (enter && !text.trim().is_empty()) {
                             go = Some(PathBuf::from(text.trim().trim_matches('"')));
                         }
                     });
                     ui.separator();
                     ui.label(
-                        egui::RichText::new("다른 창에 열려 있는 폴더와 즐겨찾기")
+                        egui::RichText::new(if mv {
+                            "다른 창에 열려 있는 폴더와 즐겨찾기 (누르면 위 칸에 채워지고, [이동]을 눌러야 옮깁니다)"
+                        } else {
+                            "다른 창에 열려 있는 폴더와 즐겨찾기 (누르면 바로 복사합니다)"
+                        })
                             .size(11.0)
                             .color(Color32::GRAY),
                     );
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                         for c in &cands {
                             if menu_item(ui, &c.to_string_lossy(), "") {
-                                go = Some(c.clone());
+                                if mv {
+                                    *text = c.to_string_lossy().into_owned();
+                                } else {
+                                    go = Some(c.clone());
+                                }
                             }
                         }
                     });
@@ -213,13 +223,13 @@ impl App {
             let (mut open, mut go) = (true, false);
             subwin(ctx, "ndir-layoutname", "배치 저장", [360.0, 120.0], &mut open, |ui| {
                 ui.label("지금 창 배치와 열린 탭을 이 이름으로 저장합니다.");
-                let r = ui.add(
+                let enter = only_field(
+                    ui,
                     egui::TextEdit::singleline(name)
-                        .hint_text("예: 딜 검토용")
+                        .hint_text("예: 문서 정리용")
                         .desired_width(240.0),
                 );
-                r.request_focus();
-                if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || ui.button("저장").clicked() {
+                if ui.button("저장").clicked() || enter {
                     go = true;
                 }
             });
@@ -235,19 +245,19 @@ impl App {
             subwin(
                 ctx,
                 "ndir-shortcutname",
-                "바탕 화면에 상태 바로가기 만들기",
+                "바탕 화면에 배치 바로가기 만들기",
                 [440.0, 130.0],
                 &mut open,
                 |ui| {
                     ui.label("바로가기 이름 (바탕 화면에 \"N-dir - 이름\" 으로 만들어집니다).");
                     ui.label("이 바로가기로 열면 지금의 창 배치와 폴더로 시작합니다.");
-                    let r = ui.add(
+                    let enter = only_field(
+                        ui,
                         egui::TextEdit::singleline(name)
-                            .hint_text("예: 딜 검토용")
+                            .hint_text("예: 문서 정리용")
                             .desired_width(260.0),
                     );
-                    r.request_focus();
-                    if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || ui.button("만들기").clicked() {
+                    if ui.button("만들기").clicked() || enter {
                         go = true;
                     }
                 },
@@ -361,14 +371,14 @@ impl App {
                 egui::Grid::new("batch").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                     ui.label("찾을 글자");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut b.find).desired_width(150.0));
+                        field(ui, egui::TextEdit::singleline(&mut b.find).desired_width(150.0));
                         ui.label("→ 바꿀 글자");
-                        ui.add(egui::TextEdit::singleline(&mut b.rep).desired_width(150.0));
+                        field(ui, egui::TextEdit::singleline(&mut b.rep).desired_width(150.0));
                     });
                     ui.end_row();
                     ui.label("이름 틀");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut b.pattern).desired_width(200.0));
+                        field(ui, egui::TextEdit::singleline(&mut b.pattern).desired_width(200.0));
                         ui.label(
                             egui::RichText::new("{이름} = 원래 이름, {번호} = 차례 번호")
                                 .size(11.0)
@@ -389,21 +399,39 @@ impl App {
                 let names: Vec<(String, String)> = b
                     .items
                     .iter()
-                    .enumerate()
-                    .map(|(i, (p, d))| {
+                    .map(|(p, d, no)| {
                         let o = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        let n = ops::batch_name(&o, *d, i, &b.find, &b.rep, &b.pattern, b.start, b.digits);
+                        let n = ops::batch_name(&o, *d, *no, &b.find, &b.rep, &b.pattern, b.start, b.digits);
                         (o, n)
                     })
                     .collect();
-                let dup = |n: &str| names.iter().filter(|x| x.1 == n).count() > 1;
-                let (changed, clash) = (names.iter().filter(|x| x.0 != x.1).count(), names.iter().any(|x| dup(&x.1)));
+                // 줄마다 바꿀 수 없는 까닭: 같은 이름이 둘 / 쓸 수 없는 글자 / 고르지 않은 파일의 이름
+                let mut count: HashMap<String, usize> = HashMap::new();
+                for x in &names {
+                    *count.entry(ops::name_key(&x.1)).or_default() += 1;
+                }
+                let why = |o: &str, n: &str| {
+                    let k = ops::name_key(n);
+                    if count.get(&k).is_some_and(|c| *c > 1) {
+                        Some("같은 이름이 둘 이상 생깁니다")
+                    } else if o != n && ops::bad_name(n, cfg!(windows)) {
+                        Some("쓸 수 없는 이름입니다")
+                    } else if o != n && b.taken.contains(&k) {
+                        Some("고르지 않은 파일이 이미 쓰는 이름입니다")
+                    } else {
+                        None
+                    }
+                };
+                let changed = names.iter().filter(|x| x.0 != x.1).count();
+                let clash = names.iter().find_map(|x| why(&x.0, &x.1));
                 ui.horizontal(|ui| {
                     ui.label(format!("{}개 중 {changed}개가 바뀝니다", names.len()));
-                    if clash {
-                        ui.colored_label(Color32::from_rgb(190, 40, 0), "같은 이름이 생깁니다 (빨간 줄)");
+                    if let Some(t) = clash {
+                        ui.colored_label(Color32::from_rgb(190, 40, 0), format!("{t} (빨간 줄)"));
+                    } else if !b.failed.is_empty() {
+                        ui.colored_label(Color32::from_rgb(190, 40, 0), &b.failed);
                     }
-                    if ui.add_enabled(changed > 0 && !clash, egui::Button::new("바꾸기")).clicked() {
+                    if ui.add_enabled(changed > 0 && clash.is_none(), egui::Button::new("바꾸기")).clicked() {
                         go = true;
                     }
                 });
@@ -429,7 +457,7 @@ impl App {
                                 Pos2::new(r.min.x + half, r.center().y),
                                 Align2::LEFT_CENTER,
                                 &format!("→ {n}"),
-                                if dup(n) {
+                                if why(o, n).is_some() {
                                     Color32::from_rgb(190, 40, 0)
                                 } else if o != n {
                                     Color32::from_rgb(0, 110, 90)
@@ -465,7 +493,7 @@ impl App {
                     for (i, (exts, col)) in groups.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             changed |= ui.color_edit_button_srgba(col).changed();
-                            changed |= ui.add(egui::TextEdit::singleline(exts).desired_width(260.0)).changed();
+                            changed |= field(ui, egui::TextEdit::singleline(exts).desired_width(260.0)).changed();
                             ui.label(egui::RichText::new("보기.txt").color(*col));
                             if ui.small_button("빼기").clicked() {
                                 del = Some(i);
@@ -555,7 +583,8 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("이름");
-                            let r = ui.add(
+                            let r = field(
+                                ui,
                                 egui::TextEdit::singleline(&mut f.query)
                                     .desired_width(240.0)
                                     .hint_text("예: 제안서  또는  *.pdf;*.docx"),

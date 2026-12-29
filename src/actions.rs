@@ -1,6 +1,18 @@
 //! 동작 처리: 화면과 단축키가 요청한 동작(Act)을 실제로 수행
 use super::*;
 
+/// 이름을 바꿀 항목과 같은 폴더에 있는, 고르지 않은 항목들의 이름
+fn names_beside(items: &[(PathBuf, bool, usize)]) -> std::collections::HashSet<String> {
+    let own: std::collections::HashSet<&Path> = items.iter().map(|x| x.0.as_path()).collect();
+    let dirs: BTreeSet<&Path> = items.iter().filter_map(|x| x.0.parent()).collect();
+    dirs.iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|r| r.flatten())
+        .filter(|e| !own.contains(e.path().as_path()))
+        .map(|e| ops::name_key(&e.file_name().to_string_lossy()))
+        .collect()
+}
+
 impl App {
     pub(crate) fn apply(&mut self, ctx: &egui::Context, a: Act) {
         match a {
@@ -411,8 +423,21 @@ impl App {
             }
             Act::Zip | Act::Unzip => {
                 let unzip = matches!(a, Act::Unzip);
-                let v = self.selection(self.active);
-                if let (Some(dir), false) = (self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)), v.is_empty()) {
+                let mut v = self.selection(self.active);
+                if unzip {
+                    v.retain(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")));
+                }
+                if v.is_empty() {
+                    self.notice = Some(Notice {
+                        text: if unzip {
+                            "ZIP 파일을 먼저 고르세요".into()
+                        } else {
+                            "ZIP 으로 묶을 항목을 먼저 고르세요".into()
+                        },
+                        bad: true,
+                        retry: None,
+                    });
+                } else if let Some(dir) = self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)) {
                     let (tx, c2) = (self.op_tx.clone(), ctx.clone());
                     self.running += 1;
                     let ctl = Arc::new(ops::Ctl::default());
@@ -422,10 +447,7 @@ impl App {
                     std::thread::spawn(move || {
                         let mut out = ops::Outcome::default();
                         if unzip {
-                            for z in v
-                                .iter()
-                                .filter(|p| p.extension().map_or(false, |x| x.to_string_lossy().to_lowercase() == "zip"))
-                            {
+                            for z in &v {
                                 match ops::zip_extract_free(z, &dir, &ctl, disk_free_of(&dir)) {
                                     Ok(m) => {
                                         out.done.push(z.clone());
@@ -504,7 +526,17 @@ impl App {
             }
             Act::LayoutLoad(p) => self.load_layout_file(&p),
             Act::LayoutDel(p) => {
-                let _ = trash::delete(&p);
+                let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let ok = trash::delete(&p).is_ok();
+                self.notice = Some(Notice {
+                    text: if ok {
+                        format!("저장한 배치를 휴지통으로 옮김: {name}")
+                    } else {
+                        format!("저장한 배치를 지우지 못했습니다: {name}")
+                    },
+                    bad: !ok,
+                    retry: None,
+                });
                 self.scan_layouts();
             }
             Act::LayoutFolder => {
@@ -527,14 +559,18 @@ impl App {
             Act::BatchOpen => {
                 let v = self.selection(self.active);
                 if v.len() >= 1 {
+                    let items: Vec<_> = v
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            let d = p.is_dir();
+                            (p, d, i)
+                        })
+                        .collect();
                     self.batch = Some(Batch {
-                        items: v
-                            .into_iter()
-                            .map(|p| {
-                                let d = p.is_dir();
-                                (p, d)
-                            })
-                            .collect(),
+                        taken: names_beside(&items),
+                        items,
+                        failed: String::new(),
                         find: String::new(),
                         rep: String::new(),
                         pattern: "{이름}".into(),
@@ -550,40 +586,39 @@ impl App {
                 }
             }
             Act::BatchApply => {
-                if let Some(b) = self.batch.take() {
-                    let (mut ok, mut bad, mut dirs, mut made) = (0, vec![], vec![], vec![]);
-                    for (i, (p, d)) in b.items.iter().enumerate() {
-                        let old = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        let new = ops::batch_name(&old, *d, i, &b.find, &b.rep, &b.pattern, b.start, b.digits);
-                        if new == old {
-                            continue;
-                        }
-                        match ops::rename(p, &new) {
-                            Ok(to) => {
-                                ok += 1;
-                                made.push(to);
-                            }
-                            Err(e) => bad.push(format!("{old}: {e}")),
-                        }
-                        if let Some(par) = p.parent() {
-                            if !dirs.contains(&par.to_path_buf()) {
-                                dirs.push(par.to_path_buf());
-                            }
-                        }
-                    }
+                if let Some(mut b) = self.batch.take() {
+                    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let jobs: Vec<(PathBuf, String)> = b
+                        .items
+                        .iter()
+                        .map(|(p, d, no)| {
+                            let new = ops::batch_name(&name(p), *d, *no, &b.find, &b.rep, &b.pattern, b.start, b.digits);
+                            (p.clone(), new)
+                        })
+                        .collect();
+                    // 바뀌지 않는 것도 함께 넘긴다: 그 이름을 새 이름으로 쓰려는 것을 가려내게
+                    let (made, bad) = ops::rename_all(&jobs);
+                    let ok = jobs.iter().filter(|j| name(&j.0) != j.1).count().saturating_sub(bad.len());
+                    let mut dirs: Vec<PathBuf> = jobs.iter().filter_map(|j| j.0.parent().map(Path::to_path_buf)).collect();
+                    dirs.sort();
+                    dirs.dedup();
                     self.reload_dirs(ctx, &dirs, &made);
-                    self.notice = Some(if bad.is_empty() {
-                        Notice {
-                            text: format!("{ok}개 이름 바꿈"),
-                            bad: false,
-                            retry: None,
-                        }
-                    } else {
-                        Notice {
-                            text: format!("{ok}개 이름 바꿈, {}개 실패 — {}", bad.len(), bad[0]),
-                            bad: true,
-                            retry: None,
-                        }
+                    let text = match bad.first() {
+                        None => format!("{ok}개 이름 바꿈"),
+                        Some((i, e)) => format!("{ok}개 이름 바꿈, {}개 실패 — {}: {e}", bad.len(), name(&jobs[*i].0)),
+                    };
+                    if !bad.is_empty() {
+                        // 바꾸지 못한 것만 남겨 창을 그대로 둔다: 적어 넣은 것을 고쳐 다시 할 수 있게
+                        let keep: Vec<usize> = bad.iter().map(|x| x.0).collect();
+                        b.items = keep.into_iter().map(|i| b.items[i].clone()).collect();
+                        b.taken = names_beside(&b.items);
+                        b.failed = text.clone();
+                        self.batch = Some(b);
+                    }
+                    self.notice = Some(Notice {
+                        text,
+                        bad: !bad.is_empty(),
+                        retry: None,
                     });
                 }
             }
@@ -1535,6 +1570,13 @@ impl App {
                     let a = self.active;
                     self.nav(ctx, a, dir, true);
                 } else {
+                    if v.len() > 10 {
+                        self.notice = Some(Notice {
+                        text: format!("한 번에 10개까지만 엽니다. 고른 {}개 가운데 앞의 10개를 열었습니다", v.len()),
+                        bad: true,
+                        retry: None,
+                    });
+                    }
                     for p in v.into_iter().take(10) {
                         open_file(p);
                     }
@@ -1715,11 +1757,20 @@ impl App {
             }
             Act::Preset(k) => self.preset(k),
             Act::Undo => {
-                if let Some((t, h, a)) = self.undo.pop() {
+                // 파일을 옮긴 뒤 누르는 사람도 있으므로, 되돌린 것이 파일이 아님을 알린다
+                let text = if let Some((t, h, a)) = self.undo.pop() {
                     self.tree = t;
                     self.hidden = h;
                     self.active = a;
-                }
+                    "창 배치를 되돌렸습니다. 파일 작업은 되돌리지 않습니다"
+                } else {
+                    "되돌릴 창 배치가 없습니다. 파일 작업은 되돌리지 않습니다"
+                };
+                self.notice = Some(Notice {
+                    text: text.into(),
+                    bad: false,
+                    retry: None,
+                });
             }
         }
     }

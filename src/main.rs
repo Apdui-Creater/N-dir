@@ -922,7 +922,12 @@ fn open_image(p: &Path) -> Result<image::DynamicImage, String> {
     r.decode().map_err(|e| e.to_string())
 }
 struct Batch {
-    items: Vec<(PathBuf, bool)>,
+    /// 경로, 폴더인가, 차례 번호(0부터). 일부만 바뀌고 남은 것도 처음 번호를 그대로 쓴다
+    items: Vec<(PathBuf, bool, usize)>,
+    /// 같은 폴더의 고르지 않은 항목들이 쓰는 이름 (ops::name_key)
+    taken: std::collections::HashSet<String>,
+    /// 바꾸지 못한 것이 있어 창을 닫지 않았을 때의 까닭
+    failed: String,
     find: String,
     rep: String,
     pattern: String,
@@ -1011,11 +1016,11 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+Tab / Ctrl+Shift+Tab", "다음 탭 / 이전 탭"),
     ("Tab / Shift+Tab", "다음 창 / 이전 창"),
     ("Ctrl+1 / 2 / 3 / 4", "1창 / 2창 좌우 / 3창 (좌 1 + 우 2) / 4창"),
-    ("Ctrl+Z", "배치 되돌리기"),
+    ("Ctrl+Z", "창 배치 되돌리기 (파일 작업은 되돌리지 않음)"),
     ("손잡이 끌기", "창을 다른 자리로 옮기기"),
     ("구분선 끌기 / Shift+끌기", "맞춰진 구분선 함께 / 그 줄만"),
-    ("Alt+← / Alt+→ / Alt+↑", "뒤로 / 앞으로 / 위 폴더"),
-    ("Backspace", "위 폴더"),
+    ("Alt+← / Alt+→ / Alt+↑", "뒤로 / 앞으로 / 상위 폴더"),
+    ("Backspace", "상위 폴더"),
     ("Enter", "열기"),
     ("Ctrl+Enter", "기본 탐색기에서 열기"),
     ("Shift+Enter", "새 탭으로 열기"),
@@ -1024,6 +1029,7 @@ const KEYS: &[(&str, &str)] = &[
     ("글자 치기", "그 글자로 시작하는 파일로 이동 (한글은 초성도 됨)"),
     ("Ctrl+C / X / V", "복사 / 잘라내기 / 붙여넣기"),
     ("Del", "삭제 (휴지통)"),
+    ("Shift+Del", "완전히 삭제 (휴지통에 남지 않아 되돌릴 수 없음)"),
     ("F2", "이름 바꾸기 (고치다가 ↑ ↓ 를 누르면 저장하고 옆 파일로)"),
     ("Ctrl+N, Ctrl+Shift+N", "새 폴더"),
     ("Ctrl+Shift+C", "경로 복사"),
@@ -1031,7 +1037,7 @@ const KEYS: &[(&str, &str)] = &[
     ("오른쪽 단추", "메뉴"),
     ("Ctrl+L, Alt+D, Alt+S", "주소 입력"),
     ("F4", "주소 입력 + 지나온 폴더 목록"),
-    ("Alt+F / E / L / A / V / X / G / H", "위쪽 메뉴 열기 (↑ ↓ 로 고르고 Enter)"),
+    ("Alt+F / E / L / A / V / Q / X / G / H", "위쪽 메뉴 열기 (↑ ↓ 로 고르고 Enter)"),
     ("Ctrl+F", "필터 입력"),
     ("Ctrl+M", "필터 입력 / 필터 지우기"),
     ("F8, Ctrl+Q", "바로 가기 메뉴 (내 PC · 자주 쓰는 폴더 · 즐겨찾기)"),
