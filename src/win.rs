@@ -1358,7 +1358,7 @@ pub fn mouse_held() -> bool {
 /// · 작업 폴더는 그 파일이 있는 폴더로 넘김 — 넘기지 않으면 열린 프로그램이 N-dir 설치 폴더를 붙잡아, 새 버전 설치가 막힌다
 /// · 인터넷에서 받은 파일에 붙는 "열기 전 경고"는 탐색기와 같은 기준으로: 실행 파일·스크립트처럼 위험한 종류에만 뜨고,
 ///   그림·문서 같은 종류는 묻지 않고 연다(이 표시를 켜지 않으면 받은 그림을 열 때마다 경고가 뜸)
-/// 파일을 연결된 프로그램으로 엶. 돌려주는 값: false = 여기서 열지 않음(호출한 쪽이 예비 방식 = PowerShell 경유로 엶)
+/// 파일을 연결된 프로그램으로 엶. 돌려주는 값: false = 여기서 열지 않음(호출한 쪽이 sys::open 으로 엶)
 ///
 /// Windows 기본 프로그램(rundll32)에게 열기를 맡긴다. beta.11~16 에서 N-dir 이 직접 ShellExecuteEx 로 여는 방식을 여러 가지로
 /// 써 봤지만(표시 조합, 전용 스레드, 위치 정보, 매니페스트), 그렇게 열면 Windows 사진 앱이 같은 폴더의 다른 사진 정보를 받지 못해
@@ -1371,9 +1371,8 @@ pub fn shell_open(p: &Path) -> bool {
     }
     unblock_image(p);
     // Windows 경로에는 따옴표가 들어갈 수 없으므로 감싸기만 하면 됨
-    std::process::Command::new("rundll32.exe")
+    crate::sys::tool("rundll32.exe")
         .raw_arg(format!("shell32.dll,ShellExec_RunDLL \"{}\"", p.display()))
-        .creation_flags(0x0800_0000) // 창 없이
         .spawn()
         .is_ok()
 }

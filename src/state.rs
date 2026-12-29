@@ -1,6 +1,38 @@
 //! 프로그램 상태: 처음 만들기, 설정 읽기·쓰기, 배치 저장·불러오기, 되돌리기
 use super::*;
 
+const STATE: &str = "state3.json";
+/// 설정 읽기 → (설정, 알릴 것). 파일이 깨졌으면 지난번에 켤 때 남겨 둔 것(state3.bak.json)으로 되찾고,
+/// 깨진 파일은 state3.bad.json 으로 남긴다 (그대로 두면 끝낼 때 덮어써 즐겨찾기를 되찾을 길이 없어진다)
+fn read_state(d: &Path) -> (Option<Saved>, Option<&'static str>) {
+    let (f, bak) = (d.join(STATE), d.join("state3.bak.json"));
+    let read = |p: &Path| {
+        let t = std::fs::read(p)?;
+        Ok::<_, std::io::Error>(serde_json::from_slice::<Saved>(&t).ok().map(|s| (s, t)))
+    };
+    match read(&f) {
+        Ok(Some((s, t))) => {
+            let _ = std::fs::write(&bak, t);
+            return (Some(s), None);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        Ok(None) => {
+            let _ = std::fs::rename(&f, d.join("state3.bad.json"));
+        }
+        // 읽지 못했을 뿐 깨졌는지는 모르므로 그대로 두고 한 벌만 남긴다
+        Err(_) => {
+            let _ = std::fs::copy(&f, d.join("state3.bad.json"));
+        }
+    }
+    match read(&bak) {
+        Ok(Some((s, _))) => (Some(s), Some("설정 파일이 손상되어 지난번에 켰을 때의 설정으로 열었습니다")),
+        _ => (
+            None,
+            Some("설정 파일이 손상되어 처음 상태로 열었습니다. 손상된 파일은 설정 폴더에 state3.bad.json 으로 남겨 두었습니다"),
+        ),
+    }
+}
+
 impl App {
     pub(crate) fn new() -> Self {
         let (tx, rx) = channel();
@@ -120,7 +152,9 @@ impl App {
             t0: std::time::Instant::now(),
         };
         if !a.load() {
-            a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
+            if !data_dir().join(STATE).exists() {
+                a.import_old(); // 2.5 를 쓰던 사람은 즐겨찾기·색상을 이어받음
+            }
             let ids: Vec<PaneId> = start_dirs()
                 .into_iter()
                 .map(|d| a.new_pane(vec![(d, Sort::default())], 0))
@@ -228,12 +262,13 @@ impl App {
         id
     }
     pub(crate) fn load(&mut self) -> bool {
-        let Ok(t) = std::fs::read_to_string(data_dir().join("state3.json")) else {
-            return false;
-        };
-        let Ok(s) = serde_json::from_str::<Saved>(&t) else {
-            return false;
-        };
+        let (s, note) = read_state(&data_dir());
+        self.notice = note.map(|text| Notice {
+            text: text.into(),
+            bad: true,
+            retry: None,
+        });
+        let Some(s) = s else { return false };
         self.show_hidden = s.show_hidden;
         self.favorites = s.favorites.clone();
         self.show_tree = s.show_tree;
@@ -442,8 +477,13 @@ impl App {
         let _ = std::fs::create_dir_all(&d);
         if let Ok(t) = serde_json::to_string_pretty(&s) {
             let tmp = d.join("state3.json.tmp");
-            if std::fs::write(&tmp, t).is_ok() {
-                let _ = std::fs::rename(tmp, d.join("state3.json"));
+            // 디스크에 다 적힌 것을 확인하고 바꾼다: 그러지 않으면 정전 때 빈 파일이 남을 수 있다
+            let wrote = std::fs::File::create(&tmp).and_then(|mut f| {
+                std::io::Write::write_all(&mut f, t.as_bytes())?;
+                f.sync_all()
+            });
+            if wrote.is_ok() {
+                let _ = std::fs::rename(tmp, d.join(STATE));
             }
         }
     }
@@ -487,5 +527,28 @@ impl App {
         if !shown.contains(&self.active) {
             self.active = shown[0];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn broken_state_is_kept_and_recovered() {
+        let d = walk::temp("state");
+        let (f, bad) = (d.join(STATE), d.join("state3.bad.json"));
+        assert!(matches!(read_state(&d), (None, None)), "처음 켤 때는 알림이 없다");
+        std::fs::write(&f, r#"{"tree":{"Pane":0},"hidden":[],"active":0,"panes":[],"show_hidden":false,"favorites":["/즐겨"],"show_tree":true}"#).unwrap();
+        let (s, note) = read_state(&d);
+        assert!(note.is_none() && s.unwrap().favorites == [PathBuf::from("/즐겨")]);
+        std::fs::write(&f, "").unwrap(); // 정전으로 빈 파일이 된 경우
+        let (s, note) = read_state(&d);
+        assert_eq!(s.unwrap().favorites, [PathBuf::from("/즐겨")]);
+        assert!(note.is_some() && bad.exists() && !f.exists());
+        std::fs::write(&f, "{깨짐").unwrap();
+        std::fs::write(d.join("state3.bak.json"), "{").unwrap();
+        let (s, note) = read_state(&d);
+        assert!(s.is_none() && note.is_some());
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{깨짐");
     }
 }

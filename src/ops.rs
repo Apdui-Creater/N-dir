@@ -83,6 +83,10 @@ pub fn copy_file(src: &Path, dst: &Path, ctl: &Ctl) -> std::io::Result<()> {
         let _ = std::fs::remove_file(dst);
         return Err(e);
     } // 우리가 만든 파일이므로 지워도 됨
+    // Windows 의 복사처럼 "인터넷에서 받음" 표시도 옮긴다. 적으면 시각이 바뀌므로 시각은 그 뒤에
+    if let Some(m) = crate::zips::mark(src) {
+        crate::zips::set_mark(dst, &m);
+    }
     if let Ok(t) = md.modified() {
         let _ = o.set_modified(t);
     }
@@ -113,8 +117,7 @@ fn copy_attrs(_src: &Path, dst: &Path, md: &std::fs::Metadata) -> bool {
 /// 다른 드라이브라서 못 옮기는 경우 등은 그 밖의 오류로 돌려주고, 부르는 쪽이 복사 후 삭제로 넘어간다.
 #[cfg(windows)]
 pub fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let w = |p: &Path| crate::win::long_wide(p).into_iter().chain(Some(0)).collect::<Vec<u16>>();
     let (a, b) = (w(from), w(to));
     // 옵션 0: 덮어쓰기(MOVEFILE_REPLACE_EXISTING)도, 드라이브 간 복사(MOVEFILE_COPY_ALLOWED)도 허용하지 않음
     if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } != 0 {
@@ -348,10 +351,27 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if to == path {
         return Ok(to);
     }
-    if to.exists() && !(cfg!(windows) && to.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()) {
-        return Err("같은 이름이 이미 있음".into());
+    #[cfg(target_os = "macos")]
+    if only_case(path, &to) {
+        return std::fs::rename(path, &to).map(|_| to).map_err(|e| e.to_string());
     }
-    std::fs::rename(path, &to).map(|_| to).map_err(|e| e.to_string())
+    let r = rename_noreplace(path, &to);
+    // 한 번에 확인하며 바꾸는 기능이 없는 디스크(일부 USB·네트워크 드라이브)에서는 먼저 보고 바꾼다
+    #[cfg(unix)]
+    let r = r.or_else(|e| match e.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) if to.symlink_metadata().is_err() => std::fs::rename(path, &to),
+        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) => Err(std::io::Error::other("같은 이름이 이미 있음")),
+        _ => Err(e),
+    });
+    r.map(|_| to).map_err(|e| e.to_string())
+}
+
+/// 대소문자만 바꾸는 것인가 (대소문자를 가리지 않는 Mac 디스크에서는 새 이름도 같은 파일로 보인다)
+#[cfg(target_os = "macos")]
+fn only_case(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| p.symlink_metadata().ok().map(|m| (m.dev(), m.ino()));
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() && id(a).is_some() && id(a) == id(b)
 }
 
 /// 이름 일괄 바꾸기에서 i 번째 파일의 새 이름. 확장자는 그대로 두고, 찾을 글자를 바꾼 뒤 틀({이름}, {번호})에 넣음
@@ -382,9 +402,8 @@ pub fn batch_name(
     )
 }
 
-/// 고른 항목들을 ZIP 하나로 묶음. 돌려주는 값: 만든 파일
 /// 조금씩 옮기면서 취소 신호를 확인 (큰 파일 하나를 압축·풀기 하는 중에도 바로 멈추게)
-fn copy_cancel(r: &mut impl std::io::Read, w: &mut impl std::io::Write, ctl: &Ctl) -> std::io::Result<u64> {
+pub fn copy_cancel(r: &mut impl std::io::Read, w: &mut impl std::io::Write, ctl: &Ctl) -> std::io::Result<u64> {
     let (mut buf, mut n) = (vec![0u8; 256 * 1024], 0u64);
     loop {
         if ctl.cancel.load(Ordering::Relaxed) {
@@ -398,6 +417,7 @@ fn copy_cancel(r: &mut impl std::io::Read, w: &mut impl std::io::Write, ctl: &Ct
         n += k as u64;
     }
 }
+/// 고른 항목들을 ZIP 하나로 묶음. 돌려주는 값: 만든 파일
 pub fn zip_make(srcs: &[PathBuf], dir: &Path, ctl: &Ctl) -> Result<PathBuf, String> {
     use std::io::Write;
     let first = srcs.first().ok_or("고른 항목이 없음")?;
@@ -435,6 +455,11 @@ pub fn zip_make(srcs: &[PathBuf], dir: &Path, ctl: &Ctl) -> Result<PathBuf, Stri
                 }
                 continue;
             }
+            let md = std::fs::metadata(&p).ok();
+            let opt = match md.as_ref().and_then(|m| m.modified().ok()).and_then(crate::zips::stamp) {
+                Some(t) => opt.last_modified_time(t),
+                None => opt,
+            };
             if p.is_dir() {
                 zw.add_directory(format!("{name}/"), opt).map_err(|e| e.to_string())?;
                 let (mut kids, mut bad) = (Vec::new(), 0usize);
@@ -456,7 +481,9 @@ pub fn zip_make(srcs: &[PathBuf], dir: &Path, ctl: &Ctl) -> Result<PathBuf, Stri
                     stack.push((k, n));
                 }
             } else {
-                zw.start_file(name, opt).map_err(|e| e.to_string())?;
+                // 4GB 넘는 파일은 큰 파일로 적어야 한다. 압축이 잘 안 되면 조금 커지고, 묶는 동안 파일이 커질 수도 있어 넉넉히 3GB 부터
+                let big = md.is_none_or(|m| m.len() >= 3 << 30);
+                zw.start_file(name, opt.large_file(big)).map_err(|e| e.to_string())?;
                 let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
                 copy_cancel(&mut f, &mut zw, ctl).map_err(|e| e.to_string())?;
             }
@@ -503,6 +530,7 @@ pub fn zip_extract_free(zipf: &Path, dir: &Path, ctl: &Ctl, free: Option<u64>) -
             ));
         }
     }
+    let mark = crate::zips::mark(zipf);
     let out = free_name(dir, &zipf.file_stem().unwrap_or_default().to_string_lossy(), "");
     std::fs::create_dir(&out).map_err(|e| e.to_string())?;
     let r = (|| -> Result<(), String> {
@@ -512,9 +540,15 @@ pub fn zip_extract_free(zipf: &Path, dir: &Path, ctl: &Ctl, free: Option<u64>) -
                 return Err("취소됨 — 풀던 폴더는 지웠습니다".into());
             }
             let mut f = za.by_index(i).map_err(|e| e.to_string())?;
-            let Some(rel) = f.enclosed_name() else { continue };
+            let Some((rel, is_dir)) = crate::zips::place_of(&f) else {
+                if let Ok(mut n) = ctl.notes.lock() {
+                    let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
+                    n.push(format!("폴더 밖을 가리키거나 쓸 수 없는 이름이라 풀지 않음: {name}"));
+                }
+                continue;
+            };
             let mut to = out.join(rel);
-            if f.is_dir() {
+            if is_dir {
                 std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
                 continue;
             }
@@ -547,6 +581,13 @@ pub fn zip_extract_free(zipf: &Path, dir: &Path, ctl: &Ctl, free: Option<u64>) -
             })?;
             if n > size {
                 return Err("ZIP 에 적힌 크기보다 많이 풀려 중단했습니다 (손상되었거나 비정상 ZIP)".into());
+            }
+            if let Some(m) = &mark {
+                crate::zips::set_mark(&to, m);
+            }
+            // 표시를 적으면 시각이 바뀌므로 시각은 맨 뒤에
+            if let Some(t) = crate::zips::time_of(&f) {
+                let _ = o.set_modified(t);
             }
         }
         Ok(())
@@ -733,5 +774,80 @@ mod tests {
             copy_file(&d.join("c.txt"), &d.join("e.txt"), &c).is_err() && !d.join("e.txt").exists(),
             "취소하면 쓰다 만 파일을 남기지 않음"
         );
+    }
+    #[test]
+    fn zip_korean_names_and_times() {
+        use std::io::Write;
+        let d = tmp("zipkr");
+        // 한국어 Windows 방식(CP949, UTF-8 표시 없음)으로 이름을 적은 ZIP: 같은 길이의 이름으로 만든 뒤 바이트를 바꾼다
+        let name = encoding_rs::EUC_KR.encode("계약서/보고서 최종.txt").0.into_owned();
+        let same = "x".repeat(name.len());
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        let t = zip::DateTime::from_date_and_time(2024, 3, 5, 14, 20, 30).unwrap();
+        w.start_file(same.as_str(), zip::write::SimpleFileOptions::default().last_modified_time(t))
+            .unwrap();
+        w.write_all("내용".as_bytes()).unwrap();
+        let mut b = w.finish().unwrap().into_inner();
+        for i in 0..=b.len() - name.len() {
+            if &b[i..i + name.len()] == same.as_bytes() {
+                b[i..i + name.len()].copy_from_slice(&name);
+            }
+        }
+        let z = d.join("받은것.zip");
+        std::fs::write(&z, b).unwrap();
+        let top = crate::fsx::scan(&z).unwrap();
+        assert_eq!(top.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["계약서"]);
+        let one = crate::fsx::zip_extract_one(&z.join("계약서/보고서 최종.txt"), &Ctl::default()).unwrap();
+        let out = zip_extract(&z, &d, &Ctl::default()).unwrap().join("계약서/보고서 최종.txt");
+        for f in [&one, &out] {
+            assert_eq!(std::fs::read_to_string(f).unwrap(), "내용");
+            let m = std::fs::metadata(f).unwrap().modified().unwrap();
+            assert_eq!(crate::zips::stamp(m), Some(t), "{}", f.display());
+        }
+        // 묶을 때도 시각이 남는다
+        let z = zip_make(&[out.clone()], &d, &Ctl::default()).unwrap();
+        let back = zip_extract(&z, &d, &Ctl::default()).unwrap().join("보고서 최종.txt");
+        assert_eq!(
+            std::fs::metadata(back).unwrap().modified().unwrap(),
+            std::fs::metadata(out).unwrap().modified().unwrap()
+        );
+    }
+    #[test]
+    fn rename_never_overwrites() {
+        let d = tmp("ren2");
+        let (a, b) = (d.join("a.txt"), d.join("b.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        assert!(rename(&a, "b.txt").is_err());
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
+        // 대소문자만 바꾸기
+        assert_eq!(rename(&a, "A.txt").unwrap(), d.join("A.txt"));
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.contains(&"A.txt".into()) && !names.contains(&"a.txt".into()));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("없음"), d.join("끊긴 연결")).unwrap();
+            assert!(rename(&b, "끊긴 연결").is_err());
+            assert!(d.join("끊긴 연결").symlink_metadata().unwrap().file_type().is_symlink());
+        }
+        #[cfg(windows)]
+        {
+            let long = (0..5).fold(d.clone(), |p, _| p.join("가".repeat(60)));
+            std::fs::create_dir_all(&long).unwrap();
+            std::fs::write(long.join("a.txt"), "긴 경로").unwrap();
+            assert!(rename(&long.join("a.txt"), "b.txt").is_ok());
+        }
+    }
+    /// 오래 걸려(수십 초) 평소에는 돌리지 않는다: cargo test --release -- --ignored over_4gb
+    #[test]
+    #[ignore]
+    fn zip_over_4gb() {
+        let d = tmp("zip4g");
+        let f = d.join("큰 파일.bin");
+        std::fs::File::create(&f).unwrap().set_len((4 << 30) + 12345).unwrap();
+        let z = zip_make(&[f], &d, &Ctl::default()).unwrap();
+        let out = zip_extract(&z, &d, &Ctl::default()).unwrap();
+        assert_eq!(std::fs::metadata(out.join("큰 파일.bin")).unwrap().len(), (4 << 30) + 12345);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

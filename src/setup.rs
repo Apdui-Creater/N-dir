@@ -20,15 +20,8 @@ fn msg(text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), flags | 0x10000 | 0x40000) } // 맨 앞에, 항상 위에
 }
 #[cfg(windows)]
-fn hidden(program: &str) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    let mut c = std::process::Command::new(program);
-    c.creation_flags(0x0800_0000);
-    c
-} // 검은 창 없이
-#[cfg(windows)]
 fn running() -> bool {
-    hidden("tasklist")
+    crate::sys::tool("tasklist.exe")
         .args(["/fi", "imagename eq N-dir.exe", "/fo", "csv", "/nh"])
         .output()
         .map_or(false, |o| {
@@ -153,7 +146,7 @@ fn register_uninstall() {
     let (exe_s, dir_s) = (exe.to_string_lossy().into_owned(), dest_dir().to_string_lossy().into_owned());
     let kb = std::fs::metadata(&exe).map_or(0, |m| m.len() / 1024).to_string();
     let add = |name: &str, kind: &str, val: &str| {
-        let _ = hidden("reg")
+        let _ = crate::sys::tool("reg.exe")
             .args(["add", UNINSTALL_KEY, "/v", name, "/t", kind, "/d", val, "/f"])
             .output();
     };
@@ -170,7 +163,7 @@ fn register_uninstall() {
 /// 지금 설치되어 있는 버전 (설치할 때 "설치된 앱" 목록에 적어 둔 값). 적힌 것이 없으면 None
 #[cfg(windows)]
 fn installed_version() -> Option<String> {
-    let o = hidden("reg").args(["query", UNINSTALL_KEY, "/v", "DisplayVersion"]).output().ok()?;
+    let o = crate::sys::tool("reg.exe").args(["query", UNINSTALL_KEY, "/v", "DisplayVersion"]).output().ok()?;
     reg_value(&String::from_utf8_lossy(&o.stdout))
 }
 /// `reg query` 가 찍은 글에서 값만 뽑는다: "    DisplayVersion    REG_SZ    3.0.8" → "3.0.8"
@@ -196,7 +189,7 @@ pub fn uninstall() {
         return;
     }
     let others = || {
-        hidden("tasklist")
+        crate::sys::tool("tasklist.exe")
             .args(["/fi", "imagename eq N-dir.exe", "/fo", "csv", "/nh"])
             .output()
             .map_or(0, |o| {
@@ -216,8 +209,8 @@ pub fn uninstall() {
         "내 설정(즐겨찾기·창 배치·저장한 배치)도 함께 지울까요?\n\n[아니요] 를 누르면 설정은 남겨 두어, 다시 설치했을 때 그대로 쓸 수 있습니다.",
         0x24 | 0x100,
     ) == 6;
-    let _ = hidden("powershell").args(["-NoProfile", "-Command", "foreach ($k in 'Desktop','Programs') { Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath($k)) 'N-dir.lnk') -ErrorAction SilentlyContinue }"]).output();
-    let _ = hidden("reg")
+    let _ = crate::sys::tool("powershell.exe").args(["-NoProfile", "-Command", "foreach ($k in 'Desktop','Programs') { Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath($k)) 'N-dir.lnk') -ErrorAction SilentlyContinue }"]).output();
+    let _ = crate::sys::tool("reg.exe")
         .args([
             "delete",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -226,7 +219,7 @@ pub fn uninstall() {
             "/f",
         ])
         .output();
-    let _ = hidden("reg").args(["delete", UNINSTALL_KEY, "/f"]).output();
+    let _ = crate::sys::tool("reg.exe").args(["delete", UNINSTALL_KEY, "/f"]).output();
     if wipe {
         if let Some(d) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("N-dir")) {
             let _ = std::fs::remove_dir_all(d);
@@ -244,17 +237,24 @@ pub fn uninstall() {
     if std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) == Some(dest.clone())
         && dest.ends_with("Programs\\N-dir")
     {
-        let _ = hidden("cmd")
-            .args([
-                "/c",
-                &format!("ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dest.display()),
-            ])
-            .current_dir(std::env::temp_dir())
-            .spawn();
+        remove_later(&dest);
     }
 }
 #[cfg(not(windows))]
 pub fn uninstall() {}
+/// 2초쯤 뒤에 폴더를 지우도록 맡긴다
+#[cfg(windows)]
+fn remove_later(dir: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = crate::sys::tool("cmd.exe")
+        .raw_arg(format!(
+            "/d /s /c \"\"{}\" -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"\"",
+            crate::sys::path("ping.exe").display(),
+            dir.display()
+        ))
+        .current_dir(std::env::temp_dir())
+        .spawn();
+}
 
 /// 바탕화면('Desktop')·시작 메뉴('Programs')에 바로가기를 만든다 → 오류 문구('' 이면 성공)
 #[cfg(windows)]
@@ -262,7 +262,7 @@ fn make_shortcuts(places: &[&str]) -> String {
     let Ok(exe) = std::env::current_exe() else {
         return "실행 파일 위치를 알 수 없음".into();
     };
-    let q = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    let q = crate::sys::quote;
     let (exe_s, dir_s) = (
         exe.to_string_lossy().into_owned(),
         exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -274,7 +274,7 @@ fn make_shortcuts(places: &[&str]) -> String {
         q(&dir_s),
         q(&format!("{exe_s},0"))
     );
-    match hidden("powershell").args(["-NoProfile", "-Command", &cmd]).output() {
+    match crate::sys::tool("powershell.exe").args(["-NoProfile", "-Command", &cmd]).output() {
         Ok(o) if o.status.success() => String::new(),
         Ok(o) => {
             let t = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -294,7 +294,7 @@ pub fn state_shortcut(name: &str, file: &std::path::Path) -> String {
     let Ok(exe) = std::env::current_exe() else {
         return "실행 파일 위치를 알 수 없음".into();
     };
-    let q = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    let q = crate::sys::quote;
     let (exe_s, dir_s) = (
         exe.to_string_lossy().into_owned(),
         exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -308,7 +308,7 @@ pub fn state_shortcut(name: &str, file: &std::path::Path) -> String {
         q(&dir_s),
         q(&format!("{exe_s},0"))
     );
-    match hidden("powershell").args(["-NoProfile", "-Command", &cmd]).output() {
+    match crate::sys::tool("powershell.exe").args(["-NoProfile", "-Command", &cmd]).output() {
         Ok(o) if o.status.success() => String::new(),
         Ok(o) => {
             let t = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -425,6 +425,20 @@ mod text_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    #[test]
+    fn removes_folder_later() {
+        let d = crate::walk::temp("지울 폴더");
+        std::fs::write(d.join("a.txt"), "1").unwrap();
+        remove_later(&d);
+        assert!(d.exists());
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if !d.exists() {
+                return;
+            }
+        }
+        panic!("15초가 지나도 남아 있음");
+    }
     #[test]
     fn place_replaces_old_folder() {
         let d = std::env::temp_dir().join(format!("ndir_setup_{}", std::process::id()));

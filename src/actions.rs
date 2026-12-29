@@ -8,11 +8,6 @@ impl App {
                 let dir = self.cur_dir(self.active).filter(|d| d.is_dir()).unwrap_or_else(home);
                 let exe = std::env::current_exe().ok();
                 let spawn = |c: &mut std::process::Command| {
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        c.creation_flags(0x08000000);
-                    }
                     let _ = c.spawn();
                 };
                 match k {
@@ -22,36 +17,31 @@ impl App {
                         }
                     }
                     1 => {
-                        if cfg!(windows) {
-                            spawn(
-                                std::process::Command::new("cmd")
-                                    .args(["/c", "start", "cmd"])
-                                    .current_dir(&dir),
-                            );
-                        } else if cfg!(target_os = "macos") {
+                        #[cfg(windows)]
+                        sys::console("cmd.exe", &dir);
+                        if cfg!(target_os = "macos") {
                             let _ = std::process::Command::new("open").args(["-a", "Terminal"]).arg(&dir).spawn();
                         }
                     }
                     2 => {
-                        spawn(
-                            std::process::Command::new("cmd")
-                                .args(["/c", "start", "powershell"])
-                                .current_dir(&dir),
-                        );
+                        #[cfg(windows)]
+                        sys::console("powershell.exe", &dir);
                     }
                     3 => {
-                        spawn(std::process::Command::new("rundll32.exe").arg("shell32.dll,#61"));
+                        spawn(sys::tool("rundll32.exe").arg("shell32.dll,#61"));
                     }
                     4 | 5 => {
                         self.save_state();
                         if let Some(e) = exe {
+                            #[cfg(windows)]
                             if k == 5 {
-                                spawn(std::process::Command::new("powershell").args([
+                                spawn(sys::tool("powershell.exe").args([
                                     "-NoProfile",
                                     "-Command",
-                                    &format!("Start-Process -FilePath '{}' -Verb RunAs", e.display()),
+                                    &format!("Start-Process -FilePath {} -Verb RunAs", sys::quote(&e.to_string_lossy())),
                                 ]));
-                            } else {
+                            }
+                            if k == 4 {
                                 let _ = std::process::Command::new(e).spawn();
                             }
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -59,35 +49,35 @@ impl App {
                     }
                     6 => {
                         spawn(
-                            std::process::Command::new("rundll32.exe")
+                            sys::tool("rundll32.exe")
                                 .arg("shell32.dll,SHHelpShortcuts_RunDLL")
                                 .arg("Connect"),
                         );
                     }
                     7 => {
                         self.save_state();
-                        let _ = open::that_detached(data_dir().join("state3.json"));
+                        sys::open(data_dir().join("state3.json"));
                     }
                     8 => {
                         let v = self.selection(self.active);
                         let t = v.first().cloned().unwrap_or(dir.clone());
                         if cfg!(windows) {
-                            let _ = std::process::Command::new("explorer")
+                            let _ = sys::tool("explorer.exe")
                                 .arg(format!("/select,{}", t.display()))
                                 .spawn();
                         } else if cfg!(target_os = "macos") {
                             let _ = std::process::Command::new("open").arg("-R").arg(&t).spawn();
                         } else {
-                            let _ = open::that_detached(&dir);
+                            sys::open(&dir);
                         }
                     }
                     _ => {
                         if let Some(e) = exe {
                             let on = autostart_on();
                             if on {
-                                spawn(std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", "N-dir", "/f"]));
+                                spawn(sys::tool("reg.exe").args(["delete", RUN_KEY, "/v", "N-dir", "/f"]));
                             } else {
-                                spawn(std::process::Command::new("reg").args([
+                                spawn(sys::tool("reg.exe").args([
                                     "add",
                                     RUN_KEY,
                                     "/v",
@@ -204,7 +194,7 @@ impl App {
                 });
             }
             Act::MailTo(subj) => {
-                let _ = open::that_detached(format!(
+                sys::open(format!(
                     "mailto:{CONTACT}?subject=N-dir%20{VERSION}%20{}",
                     subj.replace(' ', "%20")
                 ));
@@ -271,7 +261,7 @@ impl App {
             }
             Act::Magnify => {
                 if cfg!(windows) {
-                    let _ = std::process::Command::new("magnify.exe").spawn();
+                    let _ = sys::tool("magnify.exe").spawn();
                 } else {
                     self.notice = Some(Notice {
                         text: "화면 돋보기는 Windows 에서만 됩니다".into(),
@@ -520,7 +510,7 @@ impl App {
             Act::LayoutFolder => {
                 let d = layout_dir();
                 let _ = std::fs::create_dir_all(&d);
-                let _ = open::that_detached(d);
+                sys::open(d);
             }
             Act::ToggleSync => {
                 self.sync = !self.sync;
@@ -634,7 +624,7 @@ impl App {
                     ));
                     match std::fs::write(&f, extra::list_text(&title, &rows, kind)) {
                         Ok(_) => {
-                            let _ = open::that_detached(&f);
+                            sys::open(&f);
                             self.notice = Some(Notice {
                                 text: format!("목록을 저장함: {}", f.display()),
                                 bad: false,
@@ -1229,7 +1219,7 @@ impl App {
                 let v = self.selection(self.active);
                 let d = v.iter().find_map(|p| folder_of(p)).or_else(|| self.cur_dir(self.active)); // 폴더 바로가기는 가리키는 폴더로
                 if let Some(d) = d.filter(|d| d != Path::new(fsx::PC)) {
-                    let _ = open::that_detached(d);
+                    sys::open(d);
                 }
             }
             Act::NewTabAt => {
@@ -1245,7 +1235,7 @@ impl App {
                 }
             }
             Act::Mail => {
-                let _ = open::that_detached(format!("mailto:{CONTACT}?subject=N-dir%20{VERSION}"));
+                sys::open(format!("mailto:{CONTACT}?subject=N-dir%20{VERSION}"));
             }
             Act::Split(p, side) => {
                 if let Some(path) = self.cur_dir(p) {
@@ -1676,18 +1666,28 @@ impl App {
                 }
                 // ZIP 은 폴더처럼 들어감
                 else if !path.exists() && fsx::split_zip(&path).is_some() {
-                    match fsx::zip_extract_one(&path) {
-                        Ok(tmp) => {
-                            open_file(tmp);
+                    // 큰 파일은 푸는 데 오래 걸리므로 다른 스레드에서 풀어 연다
+                    let (tx, c2) = (self.op_tx.clone(), ctx.clone());
+                    self.running += 1;
+                    let ctl = Arc::new(ops::Ctl::default());
+                    ctl.uncounted.store(true, Ordering::Relaxed);
+                    self.ctl = Some(ctl.clone());
+                    self.ctls.push(ctl.clone());
+                    std::thread::spawn(move || {
+                        let mut out = ops::Outcome::default();
+                        match fsx::zip_extract_one(&path, &ctl) {
+                            Ok(tmp) => open_file(tmp),
+                            Err(_) if ctl.cancel.load(Ordering::Relaxed) => out.cancelled = true,
+                            Err(e) => out.failed.push((path, e)),
                         }
-                        Err(e) => {
-                            self.notice = Some(Notice {
-                                text: format!("ZIP 안의 파일을 열지 못했습니다: {e}"),
-                                bad: true,
-                                retry: None,
-                            })
-                        }
-                    }
+                        let _ = tx.send(OpDone {
+                            cut: None,
+                            what: OPEN_ZIPPED,
+                            dest: None,
+                            out,
+                        });
+                        c2.request_repaint();
+                    });
                 } else {
                     open_file(path);
                 }

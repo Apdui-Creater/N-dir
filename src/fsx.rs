@@ -55,6 +55,13 @@ pub fn split_zip(p: &Path) -> Option<(PathBuf, String)> {
         cur = cur.parent()?;
     }
 }
+/// 경로를 / 로 이은 글자로
+fn slashed(p: &Path) -> String {
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
 /// ZIP 안의 한 폴더 목록 (읽기 전용)
 fn scan_zip(zf: &Path, inner: &str, shown_as: &Path) -> Result<Vec<Entry>, String> {
     let mut za = zip::ZipArchive::new(std::fs::File::open(zf).map_err(|e| e.to_string())?)
@@ -67,23 +74,17 @@ fn scan_zip(zf: &Path, inner: &str, shown_as: &Path) -> Result<Vec<Entry>, Strin
     let mut seen: std::collections::BTreeMap<String, Entry> = Default::default();
     for i in 0..za.len() {
         let Ok(f) = za.by_index_raw(i) else { continue };
-        let Some(full) = f.enclosed_name().map(|p| {
-            p.components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/")
-        }) else {
-            continue;
-        };
+        let Some((rel, is_dir)) = crate::zips::place_of(&f) else { continue };
+        let full = slashed(&rel);
         let Some(rest) = full.strip_prefix(&prefix) else { continue };
         if rest.is_empty() {
             continue;
         }
         let (name, deeper) = match rest.split_once('/') {
-            Some((n, more)) => (n.to_string(), !more.is_empty() || f.is_dir()),
+            Some((n, more)) => (n.to_string(), !more.is_empty() || is_dir),
             None => (rest.to_string(), false),
         };
-        let dir = deeper || f.is_dir();
+        let dir = deeper || is_dir;
         let ext = if dir {
             String::new()
         } else {
@@ -105,10 +106,19 @@ fn scan_zip(zf: &Path, inner: &str, shown_as: &Path) -> Result<Vec<Entry>, Strin
     Ok(seen.into_values().collect())
 }
 /// ZIP 안의 파일 하나를 임시 폴더에 풀어 그 경로를 돌려줌 (열어 보기용)
-pub fn zip_extract_one(p: &Path) -> Result<PathBuf, String> {
+pub fn zip_extract_one(p: &Path, ctl: &crate::ops::Ctl) -> Result<PathBuf, String> {
     let (zf, inner) = split_zip(p).ok_or("ZIP 안의 파일이 아님")?;
     let mut za = zip::ZipArchive::new(std::fs::File::open(&zf).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let mut f = za.by_name(&inner).map_err(|e| e.to_string())?;
+    // 목록에 보인 이름(글자를 바꾼 이름)으로 찾는다. 같은 이름이 또 있으면 목록에 나온 앞의 것
+    let at = (0..za.len())
+        .find(|&i| {
+            za.by_index_raw(i)
+                .ok()
+                .and_then(|f| crate::zips::place_of(&f))
+                .is_some_and(|(rel, dir)| !dir && slashed(&rel) == inner)
+        })
+        .ok_or("ZIP 안에서 파일을 찾지 못함")?;
+    let mut f = za.by_index(at).map_err(|e| e.to_string())?;
     let size = f.size();
     if size > 2 * 1024 * 1024 * 1024 {
         return Err("2GB 가 넘는 파일은 ZIP 안에서 바로 열 수 없습니다. 압축을 푼 뒤 여세요".into());
@@ -134,11 +144,20 @@ pub fn zip_extract_one(p: &Path) -> Result<PathBuf, String> {
         .create_new(true)
         .open(&out)
         .map_err(|e| e.to_string())?;
-    let n = std::io::copy(&mut std::io::Read::take(&mut f, size.saturating_add(1)), &mut o).map_err(|e| e.to_string())?;
-    if n > size {
+    let n = crate::ops::copy_cancel(&mut std::io::Read::take(&mut f, size.saturating_add(1)), &mut o, ctl);
+    if !n.as_ref().is_ok_and(|n| *n <= size) {
         drop(o);
-        let _ = std::fs::remove_file(&out);
-        return Err("ZIP 에 적힌 크기보다 많이 풀려 중단했습니다".into());
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(match n {
+            Ok(_) => "ZIP 에 적힌 크기보다 많이 풀려 중단했습니다".into(),
+            Err(e) => e.to_string(),
+        });
+    }
+    if let Some(m) = crate::zips::mark(&zf) {
+        crate::zips::set_mark(&out, &m);
+    }
+    if let Some(t) = crate::zips::time_of(&f) {
+        let _ = o.set_modified(t);
     }
     Ok(out)
 }
@@ -643,7 +662,7 @@ mod tests {
             assert_eq!(sub.len(), 1);
             assert_eq!(sub[0].size, 2);
             assert_eq!(
-                std::fs::read_to_string(zip_extract_one(&zf.join("안").join("b.txt")).unwrap()).unwrap(),
+                std::fs::read_to_string(zip_extract_one(&zf.join("안").join("b.txt"), &Default::default()).unwrap()).unwrap(),
                 "BB"
             );
             assert!(split_zip(&d).is_none());

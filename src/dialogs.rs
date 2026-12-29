@@ -62,11 +62,11 @@ impl App {
                 ui.horizontal(|ui| {
                     if let Some(v) = newer {
                         if ui.button(format!("{v} 바로 내려받기")).clicked() {
-                            let _ = open::that_detached(update::file_url());
+                            sys::open(update::file_url());
                         }
                     }
                     if ui.button("다운로드 페이지 열기").clicked() {
-                        let _ = open::that_detached(update::PAGE);
+                        sys::open(update::PAGE);
                     }
                 });
                 ui.add_space(6.0);
@@ -82,7 +82,7 @@ impl App {
                 if ui.button("전체 목록과 라이선스 전문 열기").clicked() {
                     let f = std::env::temp_dir().join("N-dir_오픈소스_라이선스.txt");
                     if std::fs::write(&f, NOTICES).is_ok() {
-                        let _ = open::that_detached(&f);
+                        sys::open(&f);
                     }
                 }
                 ui.add_space(4.0);

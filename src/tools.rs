@@ -414,7 +414,7 @@ fn send_to_bin(ctx: &egui::Context, v: Vec<dups::Stamp>) -> Sent {
 /// 휴지통이나 Windows 저장소 설정을 연다
 fn open_place(what: &str) {
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer.exe").arg(what).spawn();
+    let _ = crate::sys::tool("explorer.exe").arg(what).spawn();
     #[cfg(target_os = "macos")]
     if let Some(h) = std::env::var_os("HOME") {
         let _ = what;

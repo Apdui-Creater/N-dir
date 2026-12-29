@@ -17,6 +17,7 @@ mod panels;
 mod pick;
 mod setup;
 mod state;
+mod sys;
 mod tasks;
 mod tools;
 mod update;
@@ -25,6 +26,7 @@ mod walk;
 mod widgets;
 #[cfg(windows)]
 mod win;
+mod zips;
 mod zone;
 
 use eframe::egui::{
@@ -184,6 +186,8 @@ struct OpDone {
     dest: Option<PathBuf>,
     out: ops::Outcome,
 }
+/// ZIP 안의 파일을 풀어 여는 일의 이름 (끝나면 알림 없이 열기만 한다)
+const OPEN_ZIPPED: &str = "ZIP 안의 파일 열기";
 struct Notice {
     text: String,
     bad: bool,
@@ -778,14 +782,10 @@ fn autostart_on() -> bool {
     if !cfg!(windows) {
         return false;
     }
-    let mut c = std::process::Command::new("reg");
-    c.args(["query", RUN_KEY, "/v", "N-dir"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000);
-    }
-    c.output().map(|o| o.status.success()).unwrap_or(false)
+    sys::tool("reg.exe")
+        .args(["query", RUN_KEY, "/v", "N-dir"])
+        .output()
+        .map(|o| o.status.success()).unwrap_or(false)
 }
 /// 그 폴더가 있는 디스크의 여유 공간 (알 수 없으면 None)
 #[cfg(windows)]
@@ -894,12 +894,12 @@ fn folder_of(p: &Path) -> Option<PathBuf> {
 }
 /// 파일·폴더를 연결된 프로그램으로 엶
 fn open_file(p: impl AsRef<Path>) {
-    // Windows: rundll32 에게 맡겨 엶(win::shell_open 설명 참고). 그렇게 못 했을 때만 아래의 예비 방식(PowerShell 경유)
+    // Windows: rundll32 에게 맡겨 엶(win::shell_open 설명 참고). 그렇게 못 했을 때(폴더 등)만 아래의 방식
     #[cfg(windows)]
     if win::shell_open(p.as_ref()) {
         return;
     }
-    let _ = open::that_detached(p.as_ref());
+    sys::open(p.as_ref());
 }
 /// 그림 열기. 풀었을 때 지나치게 큰 그림(6천만 화소 초과)은 메모리를 다 쓰지 않도록 열지 않음
 fn open_image(p: &Path) -> Result<image::DynamicImage, String> {

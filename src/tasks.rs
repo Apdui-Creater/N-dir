@@ -191,6 +191,23 @@ impl App {
             if let Some(i) = self.dests.iter().position(|x| d.dest.as_ref() == Some(x)) {
                 self.dests.swap_remove(i);
             }
+            if d.what == OPEN_ZIPPED {
+                if self.running == 0 {
+                    self.ctl = None;
+                    self.ctls.clear();
+                }
+                let why = match d.out.failed.first() {
+                    Some((_, e)) => format!("ZIP 안의 파일을 열지 못했습니다: {e}"),
+                    None if d.out.cancelled => "ZIP 안의 파일 열기를 취소했습니다".into(),
+                    None => continue,
+                };
+                self.notice = Some(Notice {
+                    text: why,
+                    bad: true,
+                    retry: None,
+                });
+                continue;
+            }
             // 잘라낸 목록은 "실제로 옮겨진 것"만 뺀다. 그 사이 사용자가 새로 복사했으면(번호가 다르면) 건드리지 않는다
             if let (Some(seq), Some(c)) = (d.cut, &mut self.clip) {
                 if c.cut && c.seq == seq {
