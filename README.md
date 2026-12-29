@@ -28,8 +28,8 @@
 
 오류 보고·개선 제안: ndir.supply@gmail.com
 
-## 라이선스
+## 사용 조건
+
+소스 코드는 읽어 볼 수 있게만 공개한 것이며 오픈소스가 아닙니다. 허락 없이 복사하거나 고치거나 다시 배포할 수 없습니다. 자세한 것은 [LICENSE.md](LICENSE.md)에 있습니다.
 
 N-dir 3.x 는 egui / eframe 등 MIT · Apache-2.0 계열 라이선스의 오픈소스 소프트웨어를 사용합니다. 전체 목록과 라이선스·저작권 고지 원문은 [`licenses/THIRD-PARTY-NOTICES.txt`](licenses/THIRD-PARTY-NOTICES.txt) 와 프로그램의 '정보 → 오픈소스 라이선스' 에 있습니다. 이전 2.x 버전이 쓰던 Qt for Python(PySide6, LGPL v3) 의 고지와 라이선스 전문은 [`licenses/2.x`](licenses/2.x) 폴더에 있습니다.
-
-N-dir 자체의 코드는 열람용으로 공개되어 있으며, 별도 허락 없이 수정본을 배포하거나 판매할 수 없습니다.
