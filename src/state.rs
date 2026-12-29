@@ -10,6 +10,7 @@ fn read_state(d: &Path) -> (Option<Saved>, Option<&'static str>) {
         let t = std::fs::read(p)?;
         Ok::<_, std::io::Error>(serde_json::from_slice::<Saved>(&t).ok().map(|s| (s, t)))
     };
+    let mut broken = false;
     match read(&f) {
         Ok(Some((s, t))) => {
             let _ = std::fs::write(&bak, t);
@@ -17,6 +18,7 @@ fn read_state(d: &Path) -> (Option<Saved>, Option<&'static str>) {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None),
         Ok(None) => {
+            broken = true;
             let _ = std::fs::rename(&f, d.join("state3.bad.json"));
         }
         // 읽지 못했을 뿐 깨졌는지는 모르므로 그대로 두고 한 벌만 남긴다
@@ -25,7 +27,13 @@ fn read_state(d: &Path) -> (Option<Saved>, Option<&'static str>) {
         }
     }
     match read(&bak) {
-        Ok(Some((s, _))) => (Some(s), Some("설정 파일이 손상되어 지난번에 켰을 때의 설정으로 열었습니다")),
+        Ok(Some((s, t))) => {
+            // 바로 적어 둔다: 저장은 끝낼 때 하므로, 그 전에 꺼지면 다음에 빈 설정으로 열린다
+            if broken {
+                let _ = std::fs::write(&f, t);
+            }
+            (Some(s), Some("설정 파일이 손상되어 지난번에 켰을 때의 설정으로 열었습니다"))
+        }
         _ => (
             None,
             Some("설정 파일이 손상되어 처음 상태로 열었습니다. 손상된 파일은 설정 폴더에 state3.bad.json 으로 남겨 두었습니다"),
@@ -544,7 +552,10 @@ mod tests {
         std::fs::write(&f, "").unwrap(); // 정전으로 빈 파일이 된 경우
         let (s, note) = read_state(&d);
         assert_eq!(s.unwrap().favorites, [PathBuf::from("/즐겨")]);
-        assert!(note.is_some() && bad.exists() && !f.exists());
+        assert!(note.is_some() && bad.exists());
+        // 되찾은 뒤 정상으로 끝내지 못해도 다음에 그대로 열린다
+        let (s, note) = read_state(&d);
+        assert!(note.is_none() && s.unwrap().favorites == [PathBuf::from("/즐겨")]);
         std::fs::write(&f, "{깨짐").unwrap();
         std::fs::write(d.join("state3.bak.json"), "{").unwrap();
         let (s, note) = read_state(&d);

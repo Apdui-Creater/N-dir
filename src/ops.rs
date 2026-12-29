@@ -350,7 +350,10 @@ pub fn bad_name(n: &str, windows: bool) -> bool {
     }
     windows && {
         let stem = n.split('.').next().unwrap_or("").trim_end().to_uppercase();
-        let port = |p: &str| stem.strip_prefix(p).is_some_and(|x| x.len() == 1 && x.as_bytes()[0].is_ascii_digit() && x != "0");
+        let port = |p: &str| {
+            stem.strip_prefix(p)
+                .is_some_and(|x| x.len() == 1 && x.as_bytes()[0].is_ascii_digit() && x != "0")
+        };
         n.contains(['<', '>', ':', '"', '|', '?', '*'])
             || n.contains(|c: char| c < ' ')
             || n.ends_with('.')
@@ -358,6 +361,13 @@ pub fn bad_name(n: &str, windows: bool) -> bool {
             || port("COM")
             || port("LPT")
     }
+}
+/// ZIP 안의 경로에 Windows 가 만들 수 없는 이름(? * | 등, CON)이 있는가. 끝의 마침표와 빈칸은 Windows 가 떼고 만든다
+fn unusable(rel: &Path, windows: bool) -> bool {
+    windows
+        && rel
+            .iter()
+            .any(|c| bad_name(c.to_string_lossy().trim_end_matches(['.', ' ']), true))
 }
 /// 같은 이름인지 견줄 때 쓰는 글자. Windows 와 Mac 은 대소문자를 가리지 않는다
 pub fn name_key(n: &str) -> String {
@@ -370,38 +380,35 @@ pub fn name_key(n: &str) -> String {
 /// 여러 개의 이름을 바꾼다. "1 → 2, 2 → 3" 처럼 새 이름을 아직 바꾸지 않은 다른 항목이 쓰고 있으면 그것부터 바꾼다.
 /// 돌려주는 값: 바뀐 새 경로들, 바꾸지 못한 것의 차례와 까닭
 pub fn rename_all(jobs: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<(usize, String)>) {
+    use std::collections::{HashMap, HashSet, VecDeque};
     let (mut made, mut bad) = (vec![], vec![]);
-    let mut left: Vec<usize> = (0..jobs.len()).collect();
-    loop {
-        let n = left.len();
-        let mut names: std::collections::HashSet<(Option<&Path>, String)> = left
-            .iter()
-            .map(|&i| {
-                let p = &jobs[i].0;
-                (p.parent(), name_key(&p.file_name().unwrap_or_default().to_string_lossy()))
-            })
-            .collect();
-        let mut wait = vec![];
-        for i in left {
-            let (p, new) = &jobs[i];
-            let own = name_key(&p.file_name().unwrap_or_default().to_string_lossy());
-            let key = name_key(new);
-            if key != own && names.contains(&(p.parent(), key)) {
-                wait.push(i);
-                continue;
-            }
+    let own = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // 아직 바꾸지 않은 항목들이 쓰는 이름과, 그 이름이 비기를 기다리는 항목들
+    let mut names: HashSet<(Option<&Path>, String)> = jobs.iter().map(|(p, _)| (p.parent(), name_key(&own(p)))).collect();
+    let mut wait: HashMap<(Option<&Path>, String), Vec<usize>> = HashMap::new();
+    let mut todo: VecDeque<usize> = (0..jobs.len()).collect();
+    while let Some(i) = todo.pop_front() {
+        let (p, new) = &jobs[i];
+        let (old, key) = ((p.parent(), name_key(&own(p))), (p.parent(), name_key(new)));
+        if key != old && names.contains(&key) {
+            wait.entry(key).or_default().push(i);
+            continue;
+        }
+        if *new == own(p) {
+            made.push(p.clone()); // 그대로인 것은 건드리지 않는다 (이름 앞뒤의 빈칸도)
+        } else {
             match rename(p, new) {
                 Ok(to) => made.push(to),
                 Err(e) => bad.push((i, e)),
             }
-            names.remove(&(p.parent(), own));
         }
-        left = wait;
-        if left.is_empty() || left.len() == n {
-            break;
+        names.remove(&old);
+        for w in wait.remove(&old).unwrap_or_default().into_iter().rev() {
+            todo.push_front(w);
         }
     }
-    bad.extend(left.into_iter().map(|i| (i, "서로의 이름으로는 한 번에 바꿀 수 없음".to_string())));
+    let left = wait.into_values().flatten();
+    bad.extend(left.map(|i| (i, "서로의 이름으로는 한 번에 바꿀 수 없음".to_string())));
     bad.sort_by_key(|b| b.0);
     (made, bad)
 }
@@ -604,9 +611,10 @@ pub fn zip_extract_free(zipf: &Path, dir: &Path, ctl: &Ctl, free: Option<u64>) -
                 return Err("취소됨 — 풀던 폴더는 지웠습니다".into());
             }
             let mut f = za.by_index(i).map_err(|e| e.to_string())?;
-            let Some((rel, is_dir)) = crate::zips::place_of(&f) else {
+            let place = crate::zips::place_of(&f).filter(|(rel, _)| !unusable(rel, cfg!(windows)));
+            let Some((rel, is_dir)) = place else {
                 if let Ok(mut n) = ctl.notes.lock() {
-                    let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
+                    let name = crate::zips::name_of(&f).unwrap_or_default();
                     n.push(format!("폴더 밖을 가리키거나 쓸 수 없는 이름이라 풀지 않음: {name}"));
                 }
                 continue;
@@ -863,6 +871,10 @@ mod tests {
         assert_eq!(top.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["계약서"]);
         let one = crate::fsx::zip_extract_one(&z.join("계약서/보고서 최종.txt"), &Ctl::default()).unwrap();
         let out = zip_extract(&z, &d, &Ctl::default()).unwrap().join("계약서/보고서 최종.txt");
+        assert!(!unusable(Path::new("계약서/보고서 1..txt"), true) && !unusable(Path::new("폴더./a"), true));
+        for bad in ["a/b?.txt", "a*b/c.txt", "a|b", "CON", "a/nul.txt"] {
+            assert!(unusable(Path::new(bad), true) && !unusable(Path::new(bad), false), "{bad}");
+        }
         for f in [&one, &out] {
             assert_eq!(std::fs::read_to_string(f).unwrap(), "내용");
             let m = std::fs::metadata(f).unwrap().modified().unwrap();
@@ -915,7 +927,23 @@ mod tests {
         assert_eq!((read("2"), read("3"), read("4")), ("1".into(), "2".into(), "3".into()));
         let (made, bad) = rename_all(&[job("2", "3"), job("3", "2"), job("4", "x"), job("x", "x")]);
         assert_eq!(bad.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 1, 2], "{made:?}");
-        assert_eq!((read("2"), read("3"), read("4"), read("x")), ("1".into(), "2".into(), "3".into(), "x".into()));
+        assert_eq!(
+            (read("2"), read("3"), read("4"), read("x")),
+            ("1".into(), "2".into(), "3".into(), "x".into())
+        );
+        // 그대로인 이름은 앞의 빈칸도 떼지 않는다
+        std::fs::write(d.join(" 빈칸.txt"), "").unwrap();
+        assert_eq!(rename_all(&[job(" 빈칸.txt", " 빈칸.txt")]).0, [d.join(" 빈칸.txt")]);
+        assert!(d.join(" 빈칸.txt").exists());
+        // 길게 이어지는 것도 바로 끝난다
+        let many: Vec<_> = (0..5000).map(|i| job(&format!("n{i}"), &format!("n{}", i + 1))).collect();
+        for (p, _) in &many {
+            std::fs::write(p, p.file_name().unwrap().to_str().unwrap()).unwrap();
+        }
+        let t = std::time::Instant::now();
+        assert_eq!(rename_all(&many).0.len(), 5000);
+        println!("5000개 {:?}", t.elapsed());
+        assert_eq!((read("n1"), read("n5000")), ("n0".into(), "n4999".into()));
         for n in ["a?.txt", "a.", "CON", "con.txt", "Lpt1.log", "a:b", "", "..", "a/b"] {
             assert!(bad_name(n, true), "{n}");
         }

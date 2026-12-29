@@ -33,9 +33,13 @@ fn inside(name: &str) -> Option<PathBuf> {
     }
     (!out.as_os_str().is_empty()).then_some(out)
 }
+/// 글자로 바꾼 이름
+pub fn name_of<R: std::io::Read + ?Sized>(f: &zip::read::ZipFile<'_, R>) -> Option<String> {
+    decode(f.name_raw()).or_else(|| f.name().ok().map(|n| n.into_owned()))
+}
 /// (풀 자리, 폴더인가)
 pub fn place_of<R: std::io::Read + ?Sized>(f: &zip::read::ZipFile<'_, R>) -> Option<(PathBuf, bool)> {
-    let name = decode(f.name_raw()).or_else(|| f.name().ok().map(|n| n.into_owned()))?;
+    let name = name_of(f)?;
     let dir = name.ends_with(['/', '\\']);
     Some((inside(&name)?, dir))
 }
@@ -86,7 +90,11 @@ pub fn time_of<R: std::io::Read>(f: &zip::read::ZipFile<'_, R>) -> Option<System
 pub fn mark(p: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut v = vec![];
-    std::fs::File::open(stream(p)).ok()?.take(64 * 1024).read_to_end(&mut v).ok()?;
+    std::fs::File::open(stream(p))
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut v)
+        .ok()?;
     (!v.is_empty()).then_some(v)
 }
 /// 표시를 옮겨 적는다. 표시를 적을 수 없는 디스크(USB 의 FAT 등)에서는 그냥 넘어간다: 탐색기도 그렇다
@@ -114,9 +122,16 @@ mod tests {
     #[test]
     fn names() {
         let cp = |s: &str| encoding_rs::EUC_KR.encode(s).0.into_owned();
-        assert_eq!(decode(&cp("계약서/보고서 최종.txt")).as_deref(), Some("계약서/보고서 최종.txt"));
+        assert_eq!(
+            decode(&cp("계약서/보고서 최종.txt")).as_deref(),
+            Some("계약서/보고서 최종.txt")
+        );
         assert_eq!(decode("계약서/a.txt".as_bytes()).as_deref(), Some("계약서/a.txt"));
-        assert_eq!(decode(&cp("똠방각하.txt")).as_deref(), Some("똠방각하.txt"), "CP949 에만 있는 글자");
+        assert_eq!(
+            decode(&cp("똠방각하.txt")).as_deref(),
+            Some("똠방각하.txt"),
+            "CP949 에만 있는 글자"
+        );
         assert_eq!(decode(b"caf\x82"), None);
         assert_eq!(inside("a/./b.txt"), Some(PathBuf::from("a/b.txt")));
         assert_eq!(inside("a\\b.txt"), Some(PathBuf::from("a/b.txt")));
