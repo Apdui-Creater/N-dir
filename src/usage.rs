@@ -588,7 +588,7 @@ mod tests {
     }
     #[test]
     fn many_files_in_one_folder() {
-        let d = walk::temp("usage_many");
+        let d = walk::temp("usage_one");
         // 읽는 차례와 상관없이 큰 것부터 TOP 개가 남고, 합계에는 모두 들어간다
         for i in 1..=450usize {
             let f = std::fs::File::create(d.join(format!("{i}.{}", if i % 2 == 0 { "txt" } else { "mp3" }))).unwrap();
