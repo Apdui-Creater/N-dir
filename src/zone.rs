@@ -171,11 +171,11 @@ pub struct Fact {
     /// bin 처럼 프로그램의 일부가 들어가는 이름
     bin: bool,
 }
-pub fn fact(p: &Path, files: &[&str], subs: &[&str]) -> Fact {
+pub fn fact<S: AsRef<str>>(p: &Path, files: &[S], subs: &[S]) -> Fact {
     let v = parts(p);
     let ext = |any: &[&str]| {
         files.iter().any(|f| {
-            Path::new(f)
+            Path::new(f.as_ref())
                 .extension()
                 .is_some_and(|x| any.iter().any(|e| x.eq_ignore_ascii_case(e)))
         })
@@ -188,7 +188,7 @@ pub fn fact(p: &Path, files: &[&str], subs: &[&str]) -> Fact {
         loose: v.is_empty()
             || is(&v, 0, &["users"]) && v.len() <= 2
             || v.last().is_some_and(|n| dups::home_sub(n))
-            || subs.iter().any(|s| dups::home_sub(s)),
+            || subs.iter().any(|s| dups::home_sub(s.as_ref())),
         bin: v.last().is_some_and(|n| part_name(n)),
     }
 }

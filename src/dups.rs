@@ -206,12 +206,12 @@ pub fn home_sub(name: &str) -> bool {
 }
 /// 안에 든 이름을 보고 프로그램을 개발하는 폴더인지 가린다.
 /// 드라이브 맨 위나 사용자 폴더, 다운로드 폴더 등에 이런 파일이 어쩌다 하나 있다고 그 아래를 모두 빼지는 않는다
-pub fn dev_dir(dir: &Path, files: &[&str], subs: &[&str]) -> bool {
+pub fn dev_dir<S: AsRef<str>>(dir: &Path, files: &[S], subs: &[S]) -> bool {
     let own = dir.file_name().is_some_and(|n| home_sub(&n.to_string_lossy()));
     dir.parent().is_some()
         && !own
-        && !subs.iter().any(|s| home_sub(s))
-        && (subs.contains(&".git") || files.iter().any(|f| dev_file(f)))
+        && !subs.iter().any(|s| home_sub(s.as_ref()))
+        && (subs.iter().any(|s| s.as_ref() == ".git") || files.iter().any(|f| dev_file(f.as_ref())))
 }
 /// 이 폴더가 개발 폴더이거나 그 안에 있으면 그 개발 폴더
 pub fn in_dev(p: &Path) -> Option<PathBuf> {
@@ -994,7 +994,10 @@ mod tests {
         assert_eq!(g.items.iter().map(|x| x.pick).collect::<Vec<_>>(), [false, true, true]);
         g.items = vec![it("Downloads/사진.jpg", 5), it("일/프로젝트 A/자료/사진.jpg", 5)];
         g.keep_one(true);
-        assert!(g.items[0].pick && !g.items[1].pick, "날짜가 같으면 다운로드 폴더 것을 남기지 않는다");
+        assert!(
+            g.items[0].pick && !g.items[1].pick,
+            "날짜가 같으면 다운로드 폴더 것을 남기지 않는다"
+        );
         g.items[0].mtime = 6;
         g.keep_one(true);
         assert!(!g.items[0].pick, "날짜가 다르면 날짜대로");
