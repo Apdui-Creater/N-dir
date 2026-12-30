@@ -152,7 +152,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn mark_moves() {
-        let d = crate::walk::temp("mark");
+        let d = crate::walk::temp("zone_mark");
         let (a, b) = (d.join("a.txt"), d.join("b.txt"));
         std::fs::write(&a, "1").unwrap();
         std::fs::write(&b, "2").unwrap();
