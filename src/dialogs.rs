@@ -408,10 +408,10 @@ impl App {
                 // 줄마다 바꿀 수 없는 까닭: 같은 이름이 둘 / 쓸 수 없는 글자 / 고르지 않은 파일의 이름
                 let mut count: HashMap<String, usize> = HashMap::new();
                 for x in &names {
-                    *count.entry(ops::name_key(&x.1)).or_default() += 1;
+                    *count.entry(ops::name_key(&x.1, b.fold)).or_default() += 1;
                 }
                 let why = |o: &str, n: &str| {
-                    let k = ops::name_key(n);
+                    let k = ops::name_key(n, b.fold);
                     if count.get(&k).is_some_and(|c| *c > 1) {
                         Some("같은 이름이 둘 이상 생깁니다")
                     } else if o != n && ops::bad_name(n, cfg!(windows)) {

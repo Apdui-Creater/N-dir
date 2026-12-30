@@ -47,7 +47,7 @@ fn key(rel: &Path, fold: bool) -> PathBuf {
     key_as(rel, fold, cfg!(target_os = "macos"))
 }
 /// join: 자모가 나뉜 한글 이름을 모은 이름과 같게 본다. Mac 은 어느 꼴로 적어도 같은 파일로 연다
-fn key_as(rel: &Path, fold: bool, join: bool) -> PathBuf {
+pub fn key_as(rel: &Path, fold: bool, join: bool) -> PathBuf {
     if join {
         let s = rel.to_string_lossy();
         let s = crate::index::nfc_hangul(&s);
@@ -61,7 +61,7 @@ fn key_as(rel: &Path, fold: bool, join: bool) -> PathBuf {
 /// 이 폴더가 대소문자만 다른 이름을 서로 다른 파일로 보는가. 운영체제가 아니라 폴더에 물어본다
 /// (대소문자 구분 APFS, 대소문자를 구분하게 해 둔 Windows 폴더). 알 수 없으면 아니라고 본다
 #[cfg(windows)]
-fn case_sensitive(p: &Path) -> bool {
+pub fn case_sensitive(p: &Path) -> bool {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem as fs;
     let Ok(f) = std::fs::OpenOptions::new()
@@ -83,13 +83,13 @@ fn case_sensitive(p: &Path) -> bool {
     ok != 0 && i.Flags & 1 != 0
 }
 #[cfg(target_os = "macos")]
-fn case_sensitive(p: &Path) -> bool {
+pub fn case_sensitive(p: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     std::ffi::CString::new(p.as_os_str().as_bytes())
         .is_ok_and(|c| unsafe { libc::pathconf(c.as_ptr(), libc::_PC_CASE_SENSITIVE) } == 1)
 }
 #[cfg(not(any(windows, target_os = "macos")))]
-fn case_sensitive(_p: &Path) -> bool {
+pub fn case_sensitive(_p: &Path) -> bool {
     true
 }
 

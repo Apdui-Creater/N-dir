@@ -927,6 +927,8 @@ struct Batch {
     items: Vec<(PathBuf, bool, usize)>,
     /// 같은 폴더의 고르지 않은 항목들이 쓰는 이름 (ops::name_key)
     taken: std::collections::HashSet<String>,
+    /// 대소문자만 다른 이름을 같은 이름으로 보는 폴더인가
+    fold: bool,
     /// 바꾸지 못한 것이 있어 창을 닫지 않았을 때의 까닭
     failed: String,
     find: String,

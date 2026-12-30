@@ -74,7 +74,9 @@ fn scan_zip(zf: &Path, inner: &str, shown_as: &Path) -> Result<Vec<Entry>, Strin
     let mut seen: std::collections::BTreeMap<String, Entry> = Default::default();
     for i in 0..za.len() {
         let Ok(f) = za.by_index_raw(i) else { continue };
-        let Some((rel, is_dir)) = crate::zips::place_of(&f) else { continue };
+        let Some((rel, is_dir)) = crate::zips::place_of(&f) else {
+            continue;
+        };
         let full = slashed(&rel);
         let Some(rest) = full.strip_prefix(&prefix) else { continue };
         if rest.is_empty() {
@@ -145,11 +147,11 @@ pub fn zip_extract_one(p: &Path, ctl: &crate::ops::Ctl) -> Result<PathBuf, Strin
         .open(&out)
         .map_err(|e| e.to_string())?;
     let n = crate::ops::copy_cancel(&mut std::io::Read::take(&mut f, size.saturating_add(1)), &mut o, ctl);
-    if !n.as_ref().is_ok_and(|n| *n <= size) {
+    if !n.as_ref().is_ok_and(|n| *n == size) {
         drop(o);
         let _ = std::fs::remove_dir_all(&dir);
         return Err(match n {
-            Ok(_) => "ZIP 에 적힌 크기보다 많이 풀려 중단했습니다".into(),
+            Ok(_) => "풀린 크기가 ZIP 에 적힌 크기와 달라 중단했습니다 (손상되었거나 비정상 ZIP)".into(),
             Err(e) => e.to_string(),
         });
     }
@@ -451,7 +453,8 @@ pub fn kind_name(dir: bool, ext: &str) -> String {
     if ext.is_empty() {
         return "파일".into();
     }
-    static SEEN: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
     if let Some(n) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(ext) {
         return n.clone();
     }
@@ -460,7 +463,9 @@ pub fn kind_name(dir: bool, ext: &str) -> String {
     #[cfg(not(windows))]
     let known: Option<String> = None;
     let n = known.unwrap_or_else(|| format!("{} 파일", ext.to_uppercase()));
-    SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(ext.to_string(), n.clone());
+    SEEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(ext.to_string(), n.clone());
     n
 }
 

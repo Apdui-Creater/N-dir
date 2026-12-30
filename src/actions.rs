@@ -1,16 +1,19 @@
 //! 동작 처리: 화면과 단축키가 요청한 동작(Act)을 실제로 수행
 use super::*;
 
-/// 이름을 바꿀 항목과 같은 폴더에 있는, 고르지 않은 항목들의 이름
-fn names_beside(items: &[(PathBuf, bool, usize)]) -> std::collections::HashSet<String> {
+/// 이름을 바꿀 항목들의 폴더가 대소문자를 가리지 않는가, 그 폴더에 있는 고르지 않은 항목들의 이름
+fn names_beside(items: &[(PathBuf, bool, usize)]) -> (bool, std::collections::HashSet<String>) {
     let own: std::collections::HashSet<&Path> = items.iter().map(|x| x.0.as_path()).collect();
     let dirs: BTreeSet<&Path> = items.iter().filter_map(|x| x.0.parent()).collect();
-    dirs.iter()
+    let fold = dirs.iter().any(|d| ops::folds(d));
+    let names = dirs
+        .iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
         .flat_map(|r| r.flatten())
         .filter(|e| !own.contains(e.path().as_path()))
-        .map(|e| ops::name_key(&e.file_name().to_string_lossy()))
-        .collect()
+        .map(|e| ops::name_key(&e.file_name().to_string_lossy(), fold))
+        .collect();
+    (fold, names)
 }
 
 impl App {
@@ -74,9 +77,7 @@ impl App {
                         let v = self.selection(self.active);
                         let t = v.first().cloned().unwrap_or(dir.clone());
                         if cfg!(windows) {
-                            let _ = sys::tool("explorer.exe")
-                                .arg(format!("/select,{}", t.display()))
-                                .spawn();
+                            let _ = sys::tool("explorer.exe").arg(format!("/select,{}", t.display())).spawn();
                         } else if cfg!(target_os = "macos") {
                             let _ = std::process::Command::new("open").arg("-R").arg(&t).spawn();
                         } else {
@@ -567,8 +568,10 @@ impl App {
                             (p, d, i)
                         })
                         .collect();
+                    let (fold, taken) = names_beside(&items);
                     self.batch = Some(Batch {
-                        taken: names_beside(&items),
+                        fold,
+                        taken,
                         items,
                         failed: String::new(),
                         find: String::new(),
@@ -611,7 +614,7 @@ impl App {
                         // 바꾸지 못한 것만 남겨 창을 그대로 둔다: 적어 넣은 것을 고쳐 다시 할 수 있게
                         let keep: Vec<usize> = bad.iter().map(|x| x.0).collect();
                         b.items = keep.into_iter().map(|i| b.items[i].clone()).collect();
-                        b.taken = names_beside(&b.items);
+                        (b.fold, b.taken) = names_beside(&b.items);
                         b.failed = text.clone();
                         self.batch = Some(b);
                     }
@@ -1572,10 +1575,10 @@ impl App {
                 } else {
                     if v.len() > 10 {
                         self.notice = Some(Notice {
-                        text: format!("한 번에 10개까지만 엽니다. 고른 {}개 가운데 앞의 10개를 열었습니다", v.len()),
-                        bad: true,
-                        retry: None,
-                    });
+                            text: format!("한 번에 10개까지만 엽니다. 고른 {}개 가운데 앞의 10개를 열었습니다", v.len()),
+                            bad: true,
+                            retry: None,
+                        });
                     }
                     for p in v.into_iter().take(10) {
                         open_file(p);

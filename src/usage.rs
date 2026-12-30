@@ -115,11 +115,11 @@ impl Top {
             floor: 0,
         }
     }
-    fn push(&mut self, c: &Cand) {
+    fn push(&mut self, c: Cand) {
         if c.size < self.floor {
             return;
         }
-        self.v.push(c.clone());
+        self.v.push(c);
         if self.v.len() >= self.cap * 2 {
             self.v.select_nth_unstable_by(self.cap - 1, |a, b| b.size.cmp(&a.size));
             self.v.truncate(self.cap);
@@ -157,7 +157,7 @@ impl Bigs {
             maybe: Top::new(SPARE),
         }
     }
-    fn push(&mut self, c: &Cand) {
+    fn push(&mut self, c: Cand) {
         // 문서·사진처럼 가까이에 실행 파일이 있어도 내 파일인 것
         let sure = c.zones[1] == Zone::Mine;
         if sure { &mut self.sure } else { &mut self.maybe }.push(c);
@@ -201,6 +201,7 @@ struct Raw {
 const SPARE: usize = 5000;
 /// 서로 다른 확장자를 따로 세는 최대 수. 넘으면 '그 밖의 확장자'로 묶는다
 const EXTS: usize = 20_000;
+const REST: &str = "그 밖의 확장자";
 
 pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage {
     struct Acc {
@@ -240,8 +241,17 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
             let at = zone::place_names(f.dir);
             let mut cloud = 0;
             // 이름을 살피는 일은 여러 스레드가 따로 하고, 더하는 일만 차례로 한다
-            let mut seen: Vec<(Cand, Option<Why>, String)> = vec![];
-            for (x, name) in f.files.iter().zip(&names) {
+            // 파일이 수십만 개인 폴더도 있으므로 이름과 확장자는 베끼지 않고, 몇 번째 파일인지와 답만 적는다
+            struct Seen {
+                i: u32,
+                ext: u32,
+                zones: Guess,
+                why: Option<Why>,
+                near_ok: bool,
+            }
+            let mut seen: Vec<Seen> = vec![];
+            let mut exts: HashMap<String, u32> = HashMap::new();
+            for (i, (x, name)) in f.files.iter().zip(&names).enumerate() {
                 if x.cloud {
                     cloud += 1;
                     continue;
@@ -282,22 +292,34 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                     .extension()
                     .map(|e| e.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
-                let c = Cand {
-                    size: x.size,
-                    mtime: x.mtime,
-                    dir: f.id,
-                    name: x.name.clone(),
-                    zones,
-                    near_ok: why.is_some() && advise(true) == why,
+                let ext = if exts.len() < EXTS || kind_of(&ext) != "그 밖" || exts.contains_key(&ext) {
+                    ext
+                } else {
+                    REST.into()
                 };
-                seen.push((c, why, ext));
+                let n = exts.len() as u32;
+                seen.push(Seen {
+                    i: i as u32,
+                    ext: *exts.entry(ext).or_insert(n),
+                    zones,
+                    why,
+                    near_ok: why.is_some() && advise(true) == why,
+                });
             }
             // 한 폴더에서 목록에 오를 수 있는 것은 큰 것부터 TOP 개까지다. 그만큼만 후보로 보내,
             // 큰 게임 자료가 수만 개 있는 폴더 하나가 다른 폴더의 후보를 밀어내지 않게 한다
-            seen.sort_by(|a, b| b.0.size.cmp(&a.0.size).then_with(|| a.0.name.cmp(&b.0.name)));
+            let file = |s: &Seen| &f.files[s.i as usize];
+            seen.sort_unstable_by(|a, b| {
+                let (a, b) = (file(a), file(b));
+                b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name))
+            });
+            let mut ext_names = vec![String::new(); exts.len()];
+            for (e, i) in exts {
+                ext_names[i as usize] = e;
+            }
             let mut sent = [[0usize; 4]; 2];
-            let mut room = |c: &Cand, list: usize| {
-                let n = &mut sent[(c.zones[1] == Zone::Mine) as usize][list];
+            let mut room = |zones: Guess, list: usize| {
+                let n = &mut sent[(zones[1] == Zone::Mine) as usize][list];
                 *n += 1;
                 *n <= TOP
             };
@@ -309,25 +331,37 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                 a.zones[place as usize].0 += r.size;
                 a.zones[place as usize].1 += r.files;
             }
-            for (c, why, ext) in seen {
-                let zones = c.zones;
-                if let Some(w) = why {
-                    a.tips.entry(w).or_insert_with(|| Top::new(SPARE)).push(&c);
-                    match r.tips.iter_mut().find(|t| (t.0, t.1) == (w, c.near_ok)) {
-                        Some(t) => (t.2, t.3) = (t.2 + 1, t.3 + c.size),
-                        None => r.tips.push((w, c.near_ok, 1, c.size)),
+            for s in &seen {
+                let (x, zones, near_ok) = (file(s), s.zones, s.near_ok);
+                let cand = || Cand {
+                    size: x.size,
+                    mtime: x.mtime,
+                    dir: f.id,
+                    name: x.name.clone(),
+                    zones,
+                    near_ok,
+                };
+                if let Some(w) = s.why {
+                    let t = a.tips.entry(w).or_insert_with(|| Top::new(SPARE));
+                    if x.size >= t.floor {
+                        t.push(cand());
+                    }
+                    match r.tips.iter_mut().find(|t| (t.0, t.1) == (w, near_ok)) {
+                        Some(t) => (t.2, t.3) = (t.2 + 1, t.3 + x.size),
+                        None => r.tips.push((w, near_ok, 1, x.size)),
                     }
                 }
                 if place != Zone::Mine {
                     continue;
                 }
-                let ext = match a.ids.get(&ext) {
+                let ext = &ext_names[s.ext as usize];
+                let ext = match a.ids.get(ext) {
                     Some(i) => *i,
                     None => {
-                        let ext = if a.ids.len() < EXTS || kind_of(&ext) != "그 밖" {
-                            ext
+                        let ext = if a.ids.len() < EXTS || kind_of(ext) != "그 밖" {
+                            ext.clone()
                         } else {
-                            "그 밖의 확장자".into()
+                            REST.into()
                         };
                         let n = a.ids.len() as u32;
                         *a.ids.entry(ext).or_insert(n)
@@ -345,20 +379,20 @@ pub fn measure(root: &Path, now: i64, cancel: &AtomicBool, prog: &Prog) -> Usage
                 });
                 let s = &mut r.sums[i];
                 s.n += 1;
-                s.size += c.size;
+                s.size += x.size;
                 // 어떻게 정해져도 내 파일이 아니면 목록에 넣지 않는다
                 if !zones.contains(&Zone::Mine) {
                     continue;
                 }
-                if room(&c, 3) {
-                    a.big.push(&c);
+                if room(zones, 3) {
+                    a.big.push(cand());
                 }
                 for k in 0..3 {
-                    if c.mtime > 0 && now - c.mtime > YEAR * (k as i64 + 1) {
+                    if x.mtime > 0 && now - x.mtime > YEAR * (k as i64 + 1) {
                         let o = &mut s.old.get_or_insert_default()[k];
-                        *o = (o.0 + 1, o.1 + c.size);
-                        if room(&c, k) {
-                            a.old[k].push(&c);
+                        *o = (o.0 + 1, o.1 + x.size);
+                        if room(zones, k) {
+                            a.old[k].push(cand());
                         }
                     }
                 }
@@ -623,7 +657,7 @@ mod tests {
     fn top_keeps_the_largest() {
         let mut t = Top::new(10);
         for i in 0..1000u64 {
-            t.push(&Cand {
+            t.push(Cand {
                 size: i * 7919 % 1000,
                 mtime: 0,
                 dir: 0,

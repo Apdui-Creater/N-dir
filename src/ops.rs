@@ -369,13 +369,15 @@ fn unusable(rel: &Path, windows: bool) -> bool {
             .iter()
             .any(|c| bad_name(c.to_string_lossy().trim_end_matches(['.', ' ']), true))
 }
-/// 같은 이름인지 견줄 때 쓰는 글자. Windows 와 Mac 은 대소문자를 가리지 않는다
-pub fn name_key(n: &str) -> String {
-    if cfg!(any(windows, target_os = "macos")) {
-        n.trim().to_lowercase()
-    } else {
-        n.trim().to_string()
-    }
+/// 같은 이름인지 견줄 때 쓰는 글자. fold: 대소문자를 가리지 않는 폴더인가 (folds)
+pub fn name_key(n: &str, fold: bool) -> String {
+    let n = Path::new(n.trim());
+    let k = crate::diff::key_as(n, fold, cfg!(target_os = "macos"));
+    k.to_string_lossy().into_owned()
+}
+/// 이 폴더가 대소문자만 다른 이름을 같은 이름으로 보는가. 운영체제가 아니라 폴더에 물어본다
+pub fn folds(dir: &Path) -> bool {
+    !crate::diff::case_sensitive(dir)
 }
 /// 여러 개의 이름을 바꾼다. "1 → 2, 2 → 3" 처럼 새 이름을 아직 바꾸지 않은 다른 항목이 쓰고 있으면 그것부터 바꾼다.
 /// 돌려주는 값: 바뀐 새 경로들, 바꾸지 못한 것의 차례와 까닭
@@ -384,14 +386,19 @@ pub fn rename_all(jobs: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<(usize, Stri
     let (mut made, mut bad) = (vec![], vec![]);
     let own = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     // 아직 바꾸지 않은 항목들이 쓰는 이름과, 그 이름이 비기를 기다리는 항목들
-    let mut names: HashSet<(Option<&Path>, String)> = jobs.iter().map(|(p, _)| (p.parent(), name_key(&own(p)))).collect();
+    let mut fold: HashMap<Option<&Path>, bool> = HashMap::new();
+    for (p, _) in jobs {
+        fold.entry(p.parent()).or_insert_with(|| p.parent().is_none_or(folds));
+    }
+    let key = |p: &Path, n: &str| name_key(n, fold[&p.parent()]);
+    let mut names: HashSet<(Option<&Path>, String)> = jobs.iter().map(|(p, _)| (p.parent(), key(p, &own(p)))).collect();
     let mut wait: HashMap<(Option<&Path>, String), Vec<usize>> = HashMap::new();
     let mut todo: VecDeque<usize> = (0..jobs.len()).collect();
     while let Some(i) = todo.pop_front() {
         let (p, new) = &jobs[i];
-        let (old, key) = ((p.parent(), name_key(&own(p))), (p.parent(), name_key(new)));
-        if key != old && names.contains(&key) {
-            wait.entry(key).or_default().push(i);
+        let (old, want) = ((p.parent(), key(p, &own(p))), (p.parent(), key(p, new)));
+        if want != old && names.contains(&want) {
+            wait.entry(want).or_default().push(i);
             continue;
         }
         if *new == own(p) {
@@ -651,8 +658,8 @@ pub fn zip_extract_free(zipf: &Path, dir: &Path, ctl: &Ctl, free: Option<u64>) -
                     e.to_string()
                 }
             })?;
-            if n > size {
-                return Err("ZIP 에 적힌 크기보다 많이 풀려 중단했습니다 (손상되었거나 비정상 ZIP)".into());
+            if n != size {
+                return Err("풀린 크기가 ZIP 에 적힌 크기와 달라 중단했습니다 (손상되었거나 비정상 ZIP)".into());
             }
             if let Some(m) = &mark {
                 crate::zips::set_mark(&to, m);
@@ -819,6 +826,46 @@ mod tests {
             "취소하면 풀던 폴더를 남기지 않음"
         );
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "ZIP 과 처음 푼 폴더만 있어야 함");
+    }
+    #[test]
+    fn zip_wrong_size_is_refused() {
+        use std::io::Write;
+        let d = tmp("zipsize");
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("a.txt", o).unwrap();
+        w.write_all(&[b'a'; 1000]).unwrap();
+        let b = w.finish().unwrap().into_inner();
+        // 목차(PK 1 2)의 24번째 바이트부터가 원래 크기
+        let at = b.windows(4).position(|x| x == b"PK\x01\x02").unwrap() + 24;
+        for (n, ok) in [(1000u32, true), (1001, false), (999, false)] {
+            let mut b = b.clone();
+            b[at..at + 4].copy_from_slice(&n.to_le_bytes());
+            let z = d.join(format!("{n}.zip"));
+            std::fs::write(&z, b).unwrap();
+            assert_eq!(zip_extract(&z, &d, &Ctl::default()).is_ok(), ok, "{n}");
+            assert_eq!(d.join(n.to_string()).exists(), ok, "실패하면 풀던 폴더를 남기지 않음");
+            assert_eq!(
+                crate::fsx::zip_extract_one(&z.join("a.txt"), &Ctl::default()).is_ok(),
+                ok,
+                "{n}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn case_rename_all_asks_the_folder() {
+        let d = tmp("caseren");
+        assert_eq!((name_key("Ab", true), name_key("Ab", false)), ("ab".into(), "Ab".into()));
+        let job = |a: &str, b: &str| (d.join(a), b.to_string());
+        std::fs::write(d.join("Report.txt"), "1").unwrap();
+        std::fs::write(d.join("b.txt"), "2").unwrap();
+        // 대소문자를 가리는 폴더에서는 Report.txt 가 있어도 report.txt 를 만들 수 있다
+        let (_, bad) = rename_all(&[job("Report.txt", "Report.txt"), job("b.txt", "report.txt")]);
+        assert_eq!(bad.is_empty(), !folds(&d), "{bad:?}");
+        assert_eq!(std::fs::read_to_string(d.join("Report.txt")).unwrap(), "1", "덮어쓰지 않는다");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
     fn never_replaces_existing() {
