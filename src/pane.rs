@@ -679,7 +679,14 @@ pub(crate) fn pane_ui(ui: &mut egui::Ui, pid: PaneId, rect: Rect, pane: &mut Pan
                     zones.push((r.intersect(list), e.path.clone()));
                 }
                 let resp = ui.interact(r, ui.scope_id().with((pid, tab_id, "it", vi)), Sense::click_and_drag());
-                let resp = if tile { resp.on_hover_text(&e.name) } else { resp };
+                // 이름 위에 마우스를 멈추면 전체 이름을 보인다 (자세히 보기: 이름 열에서만). 끌거나 이름을 바꾸는 중에는 가리지 않게 뺀다
+                let on_name = tile || ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| q.x < r.min.x + name_w - 4.0);
+                let still = dragging.is_none() && marquee.is_none() && rename.is_none();
+                let resp = if on_name && still && resp.hovered() {
+                    resp.on_hover_text_at_pointer(&e.name)
+                } else {
+                    resp
+                };
                 let selected = t.sel.contains(&e.path);
                 if resp.drag_started() && rename.is_none() {
                     // 탐색기처럼: 이름 글자·아이콘 위에서 끌면 파일을 끌고, 그 바깥(자세히 보기: 이름 오른쪽·날짜·크기·유형 칸,
