@@ -106,20 +106,21 @@ impl eframe::App for App {
         });
         let undo = undo.filter(|u| left.is_some() && self.running == 0 && !u.pairs.is_empty()).map(|u| {
             let n = u.pairs.len();
+            let key = if u.tried { "" } else { " (Ctrl+Z)" };
             let mut t = if u.rename {
-                format!("방금 바꾼 이름 {n}개를 원래대로 (Ctrl+Z)")
+                format!("방금 바꾼 이름 {n}개를 원래대로 되돌립니다{key}")
             } else {
-                format!("방금 옮긴 {n}개를 원래 자리로 (Ctrl+Z)")
+                format!("방금 옮긴 {n}개를 원래 자리로 되돌립니다{key}")
             };
             if u.skipped > 0 {
                 t += &format!("\n기존 파일을 바꾸거나 합쳐진 {}개는 되돌리지 않습니다", u.skipped);
             }
-            t
+            (if u.rename { "이름 되돌리기" } else { "이동 되돌리기" }, t)
         });
         if let Some(d) = left.filter(|_| undo.is_some()) {
             ctx.request_repaint_after(d + std::time::Duration::from_millis(50));
         }
-        let ops_w = if retry { 135.0 } else { 0.0 } + if undo.is_some() { 75.0 } else { 0.0 } + if self.running > 0 { 200.0 } else { 0.0 };
+        let ops_w = if retry { 135.0 } else { 0.0 } + if undo.is_some() { 102.0 } else { 0.0 } + if self.running > 0 { 200.0 } else { 0.0 };
         let menu_end = egui::Id::new("menu-end");
         let end: f32 = ctx.data(|d| d.get_temp(menu_end)).unwrap_or(0.0);
         let second = ops_w > 0.0 && end + ops_w + 8.0 > full.max.x;
@@ -671,8 +672,8 @@ impl eframe::App for App {
             {
                 acts.push(Act::Retry);
             }
-            if let Some(t) = &undo
-                && ui.small_button("되돌리기").on_hover_text(t).clicked()
+            if let Some((name, t)) = &undo
+                && ui.small_button(*name).on_hover_text(t).clicked()
             {
                 acts.push(Act::UndoFiles);
             }

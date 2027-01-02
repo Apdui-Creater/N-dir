@@ -1776,10 +1776,13 @@ impl App {
                 let at = self.undo.iter().rposition(|u| matches!(u, Undo::Files(_)));
                 if let Some(u) = at.map(|i| self.undo.remove(i)) {
                     self.undo.push(u);
-                    self.apply(ctx, Act::Undo);
+                    self.undo_files(ctx);
                 }
             }
             Act::Undo => {
+                while self.undo.pop_if(|u| matches!(u, Undo::Files(f) if f.tried)).is_some() {
+                    self.undo_show = None;
+                }
                 if matches!(self.undo.last(), Some(Undo::Files(_))) {
                     self.undo_files(ctx);
                     return;

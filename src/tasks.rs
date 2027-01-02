@@ -151,6 +151,7 @@ impl App {
                 pairs,
                 rename: true,
                 skipped: 0,
+                tried: false,
             });
         }
     }
@@ -171,11 +172,7 @@ impl App {
             } else {
                 "되돌릴 수 없는 작업입니다"
             };
-            let more = if self.undo.is_empty() {
-                ""
-            } else {
-                ". Ctrl+Z 를 한 번 더 누르면 그 전에 한 일을 되돌립니다"
-            };
+            let more = self.undo_more();
             self.notice = note(format!("{}: {why}{more}", u.what), true);
             return;
         }
@@ -219,17 +216,17 @@ impl App {
             None => note(format!("{}개의 이름을 되돌렸습니다", made.len()), false),
             Some((i, e)) => note(
                 format!(
-                    "이름 {}개를 되돌림, {}개 실패 — {}: {e}",
-                    made.len(),
-                    bad.len(),
-                    jobs[*i].0.file_name().unwrap_or_default().to_string_lossy()
+                    "{} — {}: {e}{}",
+                    not_undone(made.len(), bad.len()),
+                    jobs[*i].0.file_name().unwrap_or_default().to_string_lossy(),
+                    self.undo_more()
                 ),
                 true,
             ),
         };
         if !bad.is_empty() {
             u.pairs = bad.iter().map(|b| u.pairs[b.0].clone()).collect();
-            self.undo.push(Undo::Files(u));
+            self.keep_undo(u, true);
         }
     }
     /// 파일 작업은 다른 스레드에서. 끝나면 항목별 결과가 돌아온다
@@ -299,7 +296,7 @@ impl App {
                 if let Some(mut u) = self.undoing.take() {
                     u.pairs.retain(|p| !d.out.done.contains(&p.1));
                     if !u.pairs.is_empty() {
-                        self.undo.push(Undo::Files(u));
+                        self.keep_undo(u, !d.out.cancelled);
                     }
                 }
             } else if d.what == "이동" && d.cut != Some(u64::MAX) {
@@ -310,6 +307,7 @@ impl App {
                         skipped: real.saturating_sub(d.out.moved.len()),
                         pairs: std::mem::take(&mut d.out.moved),
                         rename: false,
+                        tried: false,
                     });
                 }
             } else if !d.out.done.is_empty() {
@@ -395,12 +393,16 @@ impl App {
                 let why = &d.out.failed[0];
                 let name = why.0.file_name().unwrap_or_default().to_string_lossy();
                 Notice {
-                    text: format!(
-                        "{} {ok}개 완료, {ng}개 실패 — {name}: {}{}",
-                        d.what,
-                        why.1,
-                        if ng > 1 { " 외" } else { "" }
-                    ),
+                    text: if d.what == UNDO_MOVE {
+                        format!("{} — {name}: {}{}", not_undone(ok, ng), why.1, self.undo_more())
+                    } else {
+                        format!(
+                            "{} {ok}개 완료, {ng}개 실패 — {name}: {}{}",
+                            d.what,
+                            why.1,
+                            if ng > 1 { " 외" } else { "" }
+                        )
+                    },
                     bad: true,
                     retry: again(&d),
                 }
@@ -722,4 +724,12 @@ pub(crate) fn all_drives() -> Vec<PathBuf> {
     let (mut fast, slow) = search_drives();
     fast.extend(slow);
     fast
+}
+/// 되돌리지 못한 것이 있을 때의 말
+fn not_undone(ok: usize, ng: usize) -> String {
+    match (ok, ng) {
+        (0, 1) => "되돌리지 못했습니다".into(),
+        (0, _) => format!("{ng}개를 되돌리지 못했습니다"),
+        _ => format!("{ok}개는 되돌리고 {ng}개는 되돌리지 못했습니다"),
+    }
 }

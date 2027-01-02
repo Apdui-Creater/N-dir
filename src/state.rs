@@ -522,7 +522,22 @@ impl App {
             pairs: vec![],
             rename: false,
             skipped: 0,
+            tried: false,
         });
+    }
+    /// 되돌리지 못하고 남은 것을 적는다. 단추는 다시 보이고, 실패한 것이면 Ctrl+Z 는 건너뛴다
+    pub(crate) fn keep_undo(&mut self, mut u: FileUndo, failed: bool) {
+        u.tried = failed;
+        self.undo_show = Some(std::time::Instant::now());
+        self.undo.push(Undo::Files(u));
+    }
+    /// 되돌리지 못했을 때, 그 전에 한 일이 있으면 덧붙일 말
+    pub(crate) fn undo_more(&self) -> &'static str {
+        if self.undo.iter().any(|u| !matches!(u, Undo::Files(f) if f.tried)) {
+            ". Ctrl+Z 를 한 번 더 누르면 그 전에 한 일을 되돌립니다"
+        } else {
+            ""
+        }
     }
     /// 창 배치와 파일 작업을 20개씩만 남긴다
     fn trim_undo(&mut self) {

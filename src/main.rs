@@ -206,6 +206,9 @@ struct FileUndo {
     rename: bool,
     /// 기존 파일을 바꾸거나 폴더가 합쳐져 되돌릴 수 없는 항목의 수
     skipped: usize,
+    /// 되돌리려다 실패하고 남은 것인가. 단추로는 다시 할 수 있지만 Ctrl+Z 는 건너뛴다:
+    /// 같은 실패만 되풀이해 그 전에 한 일로 못 가지 않게
+    tried: bool,
 }
 struct Notice {
     text: String,
