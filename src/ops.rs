@@ -445,6 +445,22 @@ pub fn folds(dir: &Path) -> bool {
 /// 여러 개의 이름을 바꾼다. "1 → 2, 2 → 3" 처럼 새 이름을 아직 바꾸지 않은 다른 항목이 쓰고 있으면 그것부터 바꾼다.
 /// 돌려주는 값: 바뀐 새 경로들, 바꾸지 못한 것의 차례와 까닭
 pub fn rename_all(jobs: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<(usize, String)>) {
+    rename_each(jobs, rename)
+}
+/// 바꾼 이름을 되돌린다. 원래 있던 이름이므로 앞뒤의 빈칸까지 그대로 쓴다
+pub fn rename_back(jobs: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<(usize, String)>) {
+    rename_each(jobs, |p, n| {
+        if p.symlink_metadata().is_err() {
+            return Err("지워졌거나 다른 곳으로 옮겨짐".into());
+        }
+        let to = p.parent().ok_or("위치를 알 수 없음")?.join(n);
+        rename_to(p, to)
+    })
+}
+fn rename_each(
+    jobs: &[(PathBuf, String)],
+    rename: impl Fn(&Path, &str) -> Result<PathBuf, String>,
+) -> (Vec<PathBuf>, Vec<(usize, String)>) {
     use std::collections::{HashMap, HashSet, VecDeque};
     let (mut made, mut bad) = (vec![], vec![]);
     let own = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -488,7 +504,9 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if bad_name(n, cfg!(windows)) {
         return Err("쓸 수 없는 이름".into());
     }
-    let to = path.parent().ok_or("위치를 알 수 없음")?.join(n);
+    rename_to(path, path.parent().ok_or("위치를 알 수 없음")?.join(n))
+}
+fn rename_to(path: &Path, to: PathBuf) -> Result<PathBuf, String> {
     if to == path {
         return Ok(to);
     }
@@ -1097,6 +1115,10 @@ mod tests {
         // 그대로인 이름은 앞의 빈칸도 떼지 않는다
         std::fs::write(d.join(" 빈칸.txt"), "").unwrap();
         assert_eq!(rename_all(&[job(" 빈칸.txt", " 빈칸.txt")]).0, [d.join(" 빈칸.txt")]);
+        // 되돌릴 때는 앞의 빈칸까지 살린다
+        rename(&d.join(" 빈칸.txt"), "새.txt").unwrap();
+        assert_eq!(rename_back(&[job("새.txt", " 빈칸.txt")]).0, [d.join(" 빈칸.txt")]);
+        assert!(d.join(" 빈칸.txt").exists() && !d.join("빈칸.txt").exists());
         assert!(d.join(" 빈칸.txt").exists());
         // 길게 이어지는 것도 바로 끝난다
         let many: Vec<_> = (0..5000).map(|i| job(&format!("n{i}"), &format!("n{}", i + 1))).collect();

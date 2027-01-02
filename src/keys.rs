@@ -63,8 +63,14 @@ impl App {
             if i.consume_key(ctrl, Key::W) {
                 acts.push(Act::CloseTab(a, usize::MAX));
             }
-            if i.consume_key(ctrl, Key::Z) && !typing {
-                acts.push(Act::Undo);
+            // 글자를 쓰는 중이면 그 칸의 되돌리기에 맡긴다
+            if !typing {
+                // 다시 하기가 없으므로, 길게 눌러도 한 번만 되돌린다
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Key { key: Key::Z, repeat: true, modifiers, .. } if modifiers.command));
+                if i.consume_key(ctrl, Key::Z) {
+                    acts.push(Act::Undo);
+                }
             }
             for (k, n) in [(Key::Num1, 0), (Key::Num2, 1), (Key::Num3, 3), (Key::Num4, 5)] {
                 if i.consume_key(ctrl, k) {

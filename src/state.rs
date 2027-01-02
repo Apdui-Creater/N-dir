@@ -527,6 +527,11 @@ impl App {
     }
     /// 되돌리지 못하고 남은 것을 적는다. 단추는 다시 보이고, 실패한 것이면 Ctrl+Z 는 건너뛴다
     pub(crate) fn keep_undo(&mut self, mut u: FileUndo, failed: bool) {
+        // 그 사이 지워졌거나 다른 데로 간 것은 다시 해도 안 되므로 버린다
+        u.pairs.retain(|p| p.1.symlink_metadata().is_ok());
+        if u.pairs.is_empty() {
+            return;
+        }
         u.tried = failed;
         self.undo_show = Some(std::time::Instant::now());
         self.undo.push(Undo::Files(u));

@@ -207,7 +207,7 @@ impl App {
                 )
             })
             .collect();
-        let (made, bad) = ops::rename_all(&jobs);
+        let (made, bad) = ops::rename_back(&jobs);
         let mut dirs: Vec<PathBuf> = jobs.iter().filter_map(|j| j.0.parent().map(Path::to_path_buf)).collect();
         dirs.sort();
         dirs.dedup();
@@ -291,13 +291,13 @@ impl App {
                 });
                 continue;
             }
+            // 다 끝난 것이 없어도 폴더 안의 일부는 옮겨졌을 수 있다
+            let stuck = !d.out.failed.is_empty() || !d.out.left.is_empty();
             if d.what == UNDO_MOVE {
                 // 되돌리지 못하고 남은 것은 다시 해 볼 수 있게 둔다
                 if let Some(mut u) = self.undoing.take() {
                     u.pairs.retain(|p| !d.out.done.contains(&p.1));
-                    if !u.pairs.is_empty() {
-                        self.keep_undo(u, !d.out.cancelled);
-                    }
+                    self.keep_undo(u, !d.out.cancelled);
                 }
             } else if d.what == "이동" && d.cut != Some(u64::MAX) {
                 let real = d.out.done.iter().filter(|p| p.parent() != d.dest.as_deref()).count();
@@ -309,8 +309,10 @@ impl App {
                         rename: false,
                         tried: false,
                     });
+                } else if stuck {
+                    self.no_undo(d.what);
                 }
-            } else if !d.out.done.is_empty() {
+            } else if stuck || !d.out.done.is_empty() {
                 self.no_undo(if d.what == "이동" { "끌어 넣기" } else { d.what });
             }
             // 잘라낸 목록은 "실제로 옮겨진 것"만 뺀다. 그 사이 사용자가 새로 복사했으면(번호가 다르면) 건드리지 않는다

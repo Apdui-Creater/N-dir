@@ -314,6 +314,7 @@ impl App {
                     // Windows: 탐색기와 똑같은 확인 창을 Windows 가 띄움
                     #[cfg(windows)]
                     {
+                        self.no_undo("완전 삭제");
                         if !win::shell_delete(&v, false) {
                             self.notice = Some(Notice {
                                 text: "삭제를 취소했거나 일부를 지우지 못했습니다 — 남은 항목은 그대로 있습니다".into(),
