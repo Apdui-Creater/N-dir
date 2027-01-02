@@ -20,6 +20,8 @@ pub struct Ctl {
 pub struct Outcome {
     pub done: Vec<PathBuf>,
     pub made: Vec<PathBuf>,
+    /// 되돌릴 수 있는 이동: 원래 경로와 옮긴 경로
+    pub moved: Vec<(PathBuf, PathBuf)>,
     pub failed: Vec<(PathBuf, String)>,
     pub left: Vec<PathBuf>,
     pub cancelled: bool,
@@ -286,6 +288,9 @@ pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &Ctl) -> Outcome 
         match r {
             Ok(to) => {
                 o.done.push(s.clone());
+                if cut {
+                    o.moved.push((s.clone(), to.clone()));
+                }
                 o.made.push(to);
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
@@ -297,6 +302,64 @@ pub fn transfer(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &Ctl) -> Outcome 
         }
     }
     ctl.done.store(srcs.len() - o.left.len(), Ordering::Relaxed);
+    if let Ok(mut n) = ctl.notes.lock() {
+        o.notes.append(&mut n);
+    }
+    o
+}
+
+/// 옮긴 것을 원래 자리로. pairs 는 (원래 경로, 지금 경로). 결과의 done·failed·left 는 지금 경로, made 는 원래 경로다.
+/// 원래 자리에 무엇이 있으면 덮어쓰지 않고 실패로 남긴다
+pub fn move_back(pairs: &[(PathBuf, PathBuf)], ctl: &Ctl) -> Outcome {
+    let mut o = Outcome::default();
+    ctl.total.store(pairs.len(), Ordering::Relaxed);
+    for (i, (old, now)) in pairs.iter().enumerate() {
+        if ctl.cancel.load(Ordering::Relaxed) {
+            o.cancelled = true;
+            o.left.extend(pairs[i..].iter().map(|p| p.1.clone()));
+            break;
+        }
+        ctl.done.store(i, Ordering::Relaxed);
+        let r = if now.symlink_metadata().is_err() {
+            Err(std::io::Error::other("옮긴 자리에 없음 (그 뒤에 옮기거나 지움)"))
+        } else if !old.parent().is_some_and(|p| p.is_dir()) {
+            Err(std::io::Error::other("원래 폴더가 없음"))
+        } else if old.starts_with(now) {
+            Err(std::io::Error::other("자기 자신 안으로는 넣을 수 없음"))
+        } else if old.symlink_metadata().is_ok() {
+            Err(std::io::Error::other("원래 자리에 같은 이름이 있음"))
+        } else {
+            // 다른 디스크일 때만 복사하고 지운다. 열려 있어 옮기지 못하는 파일까지 복사하면 양쪽에 다 남는다
+            rename_here(now, old).or_else(|e| match e.kind() {
+                std::io::ErrorKind::CrossesDevices => copy_tree(now, old, ctl).and_then(|_| {
+                    (if now.is_dir() {
+                        std::fs::remove_dir_all(now)
+                    } else {
+                        std::fs::remove_file(now)
+                    })
+                    .map_err(|e| {
+                        std::io::Error::other(format!(
+                            "원래 자리로 복사는 끝났지만 옮긴 쪽을 지우지 못함 (양쪽에 다 있음): {e}"
+                        ))
+                    })
+                }),
+                _ => Err(e),
+            })
+        };
+        match r {
+            Ok(()) => {
+                o.done.push(now.clone());
+                o.made.push(old.clone());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                o.cancelled = true;
+                o.left.extend(pairs[i..].iter().map(|p| p.1.clone()));
+                break;
+            }
+            Err(e) => o.failed.push((now.clone(), e.to_string())),
+        }
+    }
+    ctl.done.store(pairs.len() - o.left.len(), Ordering::Relaxed);
     if let Ok(mut n) = ctl.notes.lock() {
         o.notes.append(&mut n);
     }
@@ -433,15 +496,19 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if only_case(path, &to) {
         return std::fs::rename(path, &to).map(|_| to).map_err(|e| e.to_string());
     }
-    let r = rename_noreplace(path, &to);
+    rename_here(path, &to).map(|_| to).map_err(|e| e.to_string())
+}
+/// 같은 디스크 안에서 옮기거나 이름을 바꾼다. 같은 이름이 있으면 실패한다
+fn rename_here(path: &Path, to: &Path) -> std::io::Result<()> {
+    let r = rename_noreplace(path, to);
     // 한 번에 확인하며 바꾸는 기능이 없는 디스크(일부 USB·네트워크 드라이브)에서는 먼저 보고 바꾼다
     #[cfg(unix)]
     let r = r.or_else(|e| match e.raw_os_error() {
-        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) if to.symlink_metadata().is_err() => std::fs::rename(path, &to),
+        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) if to.symlink_metadata().is_err() => std::fs::rename(path, to),
         Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) => Err(std::io::Error::other("같은 이름이 이미 있음")),
         _ => Err(e),
     });
-    r.map(|_| to).map_err(|e| e.to_string())
+    r
 }
 
 /// 대소문자만 바꾸는 것인가 (대소문자를 가리지 않는 Mac 디스크에서는 새 이름도 같은 파일로 보인다)
@@ -826,6 +893,55 @@ mod tests {
             "취소하면 풀던 폴더를 남기지 않음"
         );
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "ZIP 과 처음 푼 폴더만 있어야 함");
+    }
+    #[test]
+    fn move_back_never_overwrites() {
+        let d = tmp("undo");
+        // 다른 디스크가 있으면 그쪽으로 (리눅스는 /dev/shm, Windows 자동 시험은 D:)
+        let far = if cfg!(target_os = "linux") {
+            PathBuf::from(format!("/dev/shm/ndir_undo_{}", std::process::id()))
+        } else {
+            std::env::current_dir()
+                .unwrap()
+                .join("target")
+                .join(format!("ndir_undo_{}", std::process::id()))
+        };
+        for to in [d.join("받는 곳"), far] {
+            let (a, ctl) = (d.join("원래"), Ctl::default());
+            let _ = std::fs::remove_dir_all(&a);
+            std::fs::create_dir_all(a.join("폴더/안")).unwrap();
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(a.join("1.txt"), "1").unwrap();
+            std::fs::write(a.join("2.txt"), "2").unwrap();
+            std::fs::write(a.join("폴더/안/3.txt"), "3").unwrap();
+            let o = crate::transfer_os(&[a.join("1.txt"), a.join("2.txt"), a.join("폴더")], &to, true, &ctl);
+            assert_eq!((o.done.len(), o.moved.len()), (3, 3), "{o:?}");
+            assert!(!a.join("1.txt").exists() && to.join("폴더/안/3.txt").exists());
+            // 그사이 원래 자리에 같은 이름이 생겼으면 그것만 남긴다
+            std::fs::write(a.join("2.txt"), "새것").unwrap();
+            let r = move_back(&o.moved, &ctl);
+            assert_eq!((r.done.len(), r.failed.len()), (2, 1), "{r:?}");
+            assert_eq!(std::fs::read_to_string(a.join("2.txt")).unwrap(), "새것");
+            assert_eq!(std::fs::read_to_string(to.join("2.txt")).unwrap(), "2");
+            assert_eq!(std::fs::read_to_string(a.join("폴더/안/3.txt")).unwrap(), "3");
+            assert!(a.join("1.txt").exists() && !to.join("1.txt").exists() && !to.join("폴더").exists());
+            // 비운 뒤 다시 하면 된다. 이미 되돌린 것을 또 되돌리지는 않는다
+            std::fs::remove_file(a.join("2.txt")).unwrap();
+            let r = move_back(&o.moved, &ctl);
+            assert_eq!((r.done.len(), r.failed.len()), (1, 2), "{r:?}");
+            assert_eq!(std::fs::read_to_string(a.join("2.txt")).unwrap(), "2");
+            // 원래 폴더가 없어졌으면 만들지 않고 그대로 둔다
+            let o = crate::transfer_os(&[a.join("1.txt")], &to, true, &ctl);
+            std::fs::remove_dir_all(&a).unwrap();
+            assert_eq!(move_back(&o.moved, &ctl).failed.len(), 1);
+            assert!(to.join("1.txt").exists());
+            // 복사와 같은 자리로의 이동은 적지 않는다
+            assert!(crate::transfer_os(&[to.join("1.txt")], &d, false, &ctl).moved.is_empty());
+            assert!(crate::transfer_os(&[to.join("1.txt")], &to, true, &ctl).moved.is_empty());
+            let _ = std::fs::remove_file(d.join("1.txt"));
+            let _ = std::fs::remove_dir_all(&to);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
     fn zip_wrong_size_is_refused() {

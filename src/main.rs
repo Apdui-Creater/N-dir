@@ -188,6 +188,25 @@ struct OpDone {
 }
 /// ZIP 안의 파일을 풀어 여는 일의 이름 (끝나면 알림 없이 열기만 한다)
 const OPEN_ZIPPED: &str = "ZIP 안의 파일 열기";
+/// 이동을 되돌리는 일의 이름
+const UNDO_MOVE: &str = "되돌리기";
+/// 파일 작업이 끝난 뒤 [되돌리기] 단추를 보이는 시간(초)
+const UNDO_SHOW: u64 = 30;
+/// Ctrl+Z 로 되돌릴 것. 창 배치와 파일 작업을 한 줄로 세워, 나중에 한 것부터 되돌린다
+enum Undo {
+    Layout(Node, Vec<PaneId>, PaneId),
+    Files(FileUndo),
+}
+struct FileUndo {
+    what: &'static str,
+    /// 원래 경로, 지금 경로. 되돌릴 수 없는 작업(복사·삭제 등)은 비어 있다:
+    /// 그것을 되돌리려고 누른 Ctrl+Z 가 그보다 전에 한 이동을 말없이 되돌리지 않게 자리만 차지한다
+    pairs: Vec<(PathBuf, PathBuf)>,
+    /// 이름 바꾸기인가 (아니면 이동)
+    rename: bool,
+    /// 기존 파일을 바꾸거나 폴더가 합쳐져 되돌릴 수 없는 항목의 수
+    skipped: usize,
+}
 struct Notice {
     text: String,
     bad: bool,
@@ -525,6 +544,8 @@ enum Act {
     Refilter(PaneId),
     Preset(usize),
     Undo,
+    /// 창 배치가 그 뒤에 바뀌었어도 마지막 파일 작업을 되돌린다 ([되돌리기] 단추)
+    UndoFiles,
     ClearErr(PaneId),
 }
 
@@ -585,7 +606,11 @@ struct App {
     panes: HashMap<PaneId, Pane>,
     hidden: Vec<PaneId>,
     saved_tree: Option<Node>,
-    undo: Vec<(Node, Vec<PaneId>, PaneId)>,
+    undo: Vec<Undo>,
+    /// [되돌리기] 단추를 보이기 시작한 때 (UNDO_SHOW 초 동안만 보인다)
+    undo_show: Option<std::time::Instant>,
+    /// 지금 되돌리는 중인 이동
+    undoing: Option<FileUndo>,
     active: PaneId,
     next_pane: PaneId,
     next_tab: u64,
@@ -827,6 +852,14 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
         .collect();
     ctl.uncounted.store(true, Ordering::Relaxed);
     let (ok, aborted) = win::shell_transfer(srcs, dest, cut, !cut && same);
+    // 같은 이름을 둘 이상 옮기면 어느 것이 어느 이름이 됐는지 알 수 없다
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for s in srcs {
+        *names
+            .entry(s.file_name().unwrap_or_default().to_string_lossy().to_lowercase())
+            .or_default() += 1;
+    }
+    let only = |s: &Path| names.get(&s.file_name().unwrap_or_default().to_string_lossy().to_lowercase()) == Some(&1);
     let mut o = ops::Outcome::default();
     for (s, was) in srcs.iter().zip(before) {
         let there = s.file_name().map(|n| dest.join(n));
@@ -842,6 +875,13 @@ fn transfer_os(srcs: &[PathBuf], dest: &Path, cut: bool, ctl: &ops::Ctl) -> ops:
         let finished = ok || if cut { !s.exists() } else { !same && changed };
         if finished {
             o.done.push(s.clone());
+            // 받는 자리에 없던 이름이 새로 생기고 원본이 없어진 것만 되돌릴 수 있다 (바꾸기·합치기·둘 다 유지를 고른 것은 뺀다)
+            if let (true, None, Some(_), Some(t)) = (cut, &was, &now, &there)
+                && only(s)
+                && std::fs::symlink_metadata(s).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                o.moved.push((s.clone(), t.clone()));
+            }
             if let Some(t) = there.filter(|t| !same && t.exists()) {
                 o.made.push(t);
             }
@@ -1019,7 +1059,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+Tab / Ctrl+Shift+Tab", "다음 탭 / 이전 탭"),
     ("Tab / Shift+Tab", "다음 창 / 이전 창"),
     ("Ctrl+1 / 2 / 3 / 4", "1창 / 2창 좌우 / 3창 (좌 1 + 우 2) / 4창"),
-    ("Ctrl+Z", "창 배치 되돌리기 (파일 작업은 되돌리지 않음)"),
+    ("Ctrl+Z", "되돌리기: 파일 이동, 이름 바꾸기, 창 배치 (나중에 한 것부터. 복사·삭제는 되돌리지 않음)"),
     ("손잡이 끌기", "창을 다른 자리로 옮기기"),
     ("구분선 끌기 / Shift+끌기", "맞춰진 구분선 함께 / 그 줄만"),
     ("Alt+← / Alt+→ / Alt+↑", "뒤로 / 앞으로 / 상위 폴더"),

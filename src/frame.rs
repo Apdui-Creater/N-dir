@@ -97,7 +97,29 @@ impl eframe::App for App {
         }
         // 진행 표시·[취소]·[다시 시도]의 너비. 메뉴 옆에 다 들어가지 않으면 그 아래에 한 줄을 더 둔다
         let retry = self.shown.as_ref().is_some_and(|s| s.0.retry.is_some());
-        let ops_w = if retry { 135.0 } else { 0.0 } + if self.running > 0 { 200.0 } else { 0.0 };
+        let left = self
+            .undo_show
+            .and_then(|t| std::time::Duration::from_secs(UNDO_SHOW).checked_sub(t.elapsed()));
+        let undo = self.undo.iter().rev().find_map(|u| match u {
+            Undo::Files(f) => Some(f),
+            _ => None,
+        });
+        let undo = undo.filter(|u| left.is_some() && self.running == 0 && !u.pairs.is_empty()).map(|u| {
+            let n = u.pairs.len();
+            let mut t = if u.rename {
+                format!("방금 바꾼 이름 {n}개를 원래대로 (Ctrl+Z)")
+            } else {
+                format!("방금 옮긴 {n}개를 원래 자리로 (Ctrl+Z)")
+            };
+            if u.skipped > 0 {
+                t += &format!("\n기존 파일을 바꾸거나 합쳐진 {}개는 되돌리지 않습니다", u.skipped);
+            }
+            t
+        });
+        if let Some(d) = left.filter(|_| undo.is_some()) {
+            ctx.request_repaint_after(d + std::time::Duration::from_millis(50));
+        }
+        let ops_w = if retry { 135.0 } else { 0.0 } + if undo.is_some() { 75.0 } else { 0.0 } + if self.running > 0 { 200.0 } else { 0.0 };
         let menu_end = egui::Id::new("menu-end");
         let end: f32 = ctx.data(|d| d.get_temp(menu_end)).unwrap_or(0.0);
         let second = ops_w > 0.0 && end + ops_w + 8.0 > full.max.x;
@@ -221,7 +243,7 @@ impl eframe::App for App {
                 self.menu_slot(ui, &mr, 'F', &mut bar);
                 let mr = ui
                     .menu_button("편집(E)", |ui| {
-                        if mi(ui, "창 옮기기·창 닫기 되돌리기", "Ctrl+Z") {
+                        if mi(ui, "되돌리기 (파일 이동·이름·창 배치)", "Ctrl+Z") {
                             acts.push(Act::Undo);
                         }
                         ui.separator();
@@ -648,6 +670,11 @@ impl eframe::App for App {
                 && ui.small_button("남은 것만 다시 시도").on_hover_text(&n.text).clicked()
             {
                 acts.push(Act::Retry);
+            }
+            if let Some(t) = &undo
+                && ui.small_button("되돌리기").on_hover_text(t).clicked()
+            {
+                acts.push(Act::UndoFiles);
             }
             if self.running > 0 {
                 let prog = self
@@ -1215,6 +1242,7 @@ impl eframe::App for App {
                         }
                     }
                     "sort" => self.apply(&ctx, Act::SortBy(a, arg.parse().unwrap_or(0))),
+                    "undofiles" => self.apply(&ctx, Act::UndoFiles),
                     "undo" => self.apply(&ctx, Act::Undo),
                     "split" => self.apply(&ctx, Act::Split(a, arg == "r")),
                     "addedge" => self.apply(&ctx, Act::AddEdge(arg == "r")),

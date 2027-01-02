@@ -142,6 +142,96 @@ impl App {
             })
             .unwrap_or_default()
     }
+    /// 바꾼 이름을 되돌릴 수 있게 적는다 (그대로인 것은 뺀다)
+    pub(crate) fn renamed_undo(&mut self, mut pairs: Vec<(PathBuf, PathBuf)>) {
+        pairs.retain(|p| p.0 != p.1);
+        if !pairs.is_empty() {
+            self.push_files_undo(FileUndo {
+                what: "이름 바꾸기",
+                pairs,
+                rename: true,
+                skipped: 0,
+            });
+        }
+    }
+    /// 맨 위에 있는 파일 작업을 되돌린다
+    pub(crate) fn undo_files(&mut self, ctx: &egui::Context) {
+        let note = |text: String, bad| Some(Notice { text, bad, retry: None });
+        if self.running > 0 {
+            self.notice = note("하던 작업이 끝난 뒤에 되돌릴 수 있습니다".into(), true);
+            return;
+        }
+        let Some(Undo::Files(mut u)) = self.undo.pop_if(|u| matches!(u, Undo::Files(_))) else {
+            return;
+        };
+        self.undo_show = None;
+        if u.pairs.is_empty() {
+            let why = if u.skipped > 0 {
+                "기존 파일을 바꾸거나 폴더가 합쳐져 되돌릴 수 없습니다"
+            } else {
+                "되돌릴 수 없는 작업입니다"
+            };
+            let more = if self.undo.is_empty() {
+                ""
+            } else {
+                ". Ctrl+Z 를 한 번 더 누르면 그 전에 한 일을 되돌립니다"
+            };
+            self.notice = note(format!("{}: {why}{more}", u.what), true);
+            return;
+        }
+        if !u.rename {
+            let (tx, ctx) = (self.op_tx.clone(), ctx.clone());
+            self.running += 1;
+            drives::set_busy(true);
+            let ctl = Arc::new(ops::Ctl::default());
+            self.ctl = Some(ctl.clone());
+            self.ctls.push(ctl.clone());
+            let pairs = u.pairs.clone();
+            self.undoing = Some(u);
+            std::thread::spawn(move || {
+                let out = ops::move_back(&pairs, &ctl);
+                let _ = tx.send(OpDone {
+                    cut: None,
+                    what: UNDO_MOVE,
+                    dest: None,
+                    out,
+                });
+                ctx.request_repaint();
+            });
+            return;
+        }
+        let jobs: Vec<(PathBuf, String)> = u
+            .pairs
+            .iter()
+            .map(|(old, now)| {
+                (
+                    now.clone(),
+                    old.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let (made, bad) = ops::rename_all(&jobs);
+        let mut dirs: Vec<PathBuf> = jobs.iter().filter_map(|j| j.0.parent().map(Path::to_path_buf)).collect();
+        dirs.sort();
+        dirs.dedup();
+        self.reload_dirs(ctx, &dirs, &made);
+        self.notice = match bad.first() {
+            None => note(format!("{}개의 이름을 되돌렸습니다", made.len()), false),
+            Some((i, e)) => note(
+                format!(
+                    "이름 {}개를 되돌림, {}개 실패 — {}: {e}",
+                    made.len(),
+                    bad.len(),
+                    jobs[*i].0.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                true,
+            ),
+        };
+        if !bad.is_empty() {
+            u.pairs = bad.iter().map(|b| u.pairs[b.0].clone()).collect();
+            self.undo.push(Undo::Files(u));
+        }
+    }
     /// 파일 작업은 다른 스레드에서. 끝나면 항목별 결과가 돌아온다
     pub(crate) fn run_transfer(
         &mut self,
@@ -180,7 +270,7 @@ impl App {
         });
     }
     pub(crate) fn ops_done(&mut self, ctx: &egui::Context) {
-        while let Ok(d) = self.op_rx.try_recv() {
+        while let Ok(mut d) = self.op_rx.try_recv() {
             self.running = self.running.saturating_sub(1);
             drives::set_busy(self.running > 0);
             ctx.request_repaint(); // 작업 중이라 미뤄 둔 아이콘과 여유 공간을 읽게
@@ -204,6 +294,27 @@ impl App {
                 });
                 continue;
             }
+            if d.what == UNDO_MOVE {
+                // 되돌리지 못하고 남은 것은 다시 해 볼 수 있게 둔다
+                if let Some(mut u) = self.undoing.take() {
+                    u.pairs.retain(|p| !d.out.done.contains(&p.1));
+                    if !u.pairs.is_empty() {
+                        self.undo.push(Undo::Files(u));
+                    }
+                }
+            } else if d.what == "이동" && d.cut != Some(u64::MAX) {
+                let real = d.out.done.iter().filter(|p| p.parent() != d.dest.as_deref()).count();
+                if real > 0 {
+                    self.push_files_undo(FileUndo {
+                        what: d.what,
+                        skipped: real.saturating_sub(d.out.moved.len()),
+                        pairs: std::mem::take(&mut d.out.moved),
+                        rename: false,
+                    });
+                }
+            } else if !d.out.done.is_empty() {
+                self.no_undo(if d.what == "이동" { "끌어 넣기" } else { d.what });
+            }
             // 잘라낸 목록은 "실제로 옮겨진 것"만 뺀다. 그 사이 사용자가 새로 복사했으면(번호가 다르면) 건드리지 않는다
             if let (Some(seq), Some(c)) = (d.cut, &mut self.clip) {
                 if c.cut && c.seq == seq {
@@ -219,7 +330,8 @@ impl App {
                 }
             }
             let mut dirs: Vec<PathBuf> = d.dest.iter().cloned().collect();
-            for p in d.out.done.iter().chain(d.out.failed.iter().map(|f| &f.0)) {
+            let back = d.out.made.iter().filter(|_| d.what == UNDO_MOVE);
+            for p in d.out.done.iter().chain(d.out.failed.iter().map(|f| &f.0)).chain(back) {
                 if let Some(par) = p.parent() {
                     if !dirs.contains(&par.to_path_buf()) {
                         dirs.push(par.to_path_buf());
@@ -271,7 +383,11 @@ impl App {
                 }
             } else if ng == 0 {
                 Notice {
-                    text: format!("{ok}개 {} 완료", d.what),
+                    text: if d.what == UNDO_MOVE {
+                        format!("{ok}개를 원래 자리로 되돌렸습니다")
+                    } else {
+                        format!("{ok}개 {} 완료", d.what)
+                    },
                     bad: false,
                     retry: None,
                 }

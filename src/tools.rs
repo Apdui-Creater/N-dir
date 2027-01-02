@@ -641,11 +641,13 @@ impl App {
                 front("ndir-dups");
             }
             ToolAct::DupsDelete(v) => {
+                self.no_undo("휴지통으로 보내기");
                 if let Some(d) = &mut self.tools.dups {
                     d.del = Some(send_to_bin(ctx, v));
                 }
             }
             ToolAct::UsageGone(gone, left) => {
+                self.no_undo("휴지통으로 보내기");
                 if let Some(w) = &mut self.tools.usage {
                     let size = w.got.as_mut().map_or(0, |u| u.moved(&gone));
                     w.pick.retain(|p| !gone.contains(p));

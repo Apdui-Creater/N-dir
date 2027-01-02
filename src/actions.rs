@@ -136,6 +136,7 @@ impl App {
                     let f = ops::free_name(&dir, "새 텍스트 문서.txt", "");
                     match std::fs::write(&f, "") {
                         Ok(_) => {
+                            self.no_undo("새로 만들기");
                             self.reload_dirs(ctx, &[dir], &[f.clone()]);
                             self.rename = Some(Rename {
                                 tab: self.tab_id(),
@@ -606,6 +607,14 @@ impl App {
                     dirs.sort();
                     dirs.dedup();
                     self.reload_dirs(ctx, &dirs, &made);
+                    let pairs: Vec<_> = jobs
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, j)| name(&j.0) != j.1 && !bad.iter().any(|b| b.0 == *i))
+                        .map(|(_, j)| (j.0.clone(), j.0.with_file_name(j.1.trim())))
+                        .filter(|p| p.0 != p.1)
+                        .collect();
+                    self.renamed_undo(pairs);
                     let text = match bad.first() {
                         None => format!("{ok}개 이름 바꿈"),
                         Some((i, e)) => format!("{ok}개 이름 바꿈, {}개 실패 — {}: {e}", bad.len(), name(&jobs[*i].0)),
@@ -1398,6 +1407,7 @@ impl App {
             Act::Delete => {
                 let v = self.selection(self.active);
                 if !v.is_empty() {
+                    self.no_undo("삭제");
                     if !win::shell_delete(&v, true) {
                         self.notice = Some(Notice {
                             text: "삭제를 취소했거나 일부를 지우지 못했습니다 — 남은 항목은 그대로 있습니다".into(),
@@ -1451,6 +1461,7 @@ impl App {
                     Ok(to) => {
                         self.renamed = None;
                         self.rename_ok();
+                        self.renamed_undo(vec![(path.clone(), to.clone())]);
                         // 활성 창이 그사이 바뀌었을 수 있으므로(탭 전환, 다른 창 누르기) 그 파일을 고르고 있던 탭을 찾아 고친다
                         for t in self.panes.values_mut().flat_map(|p| p.tabs.iter_mut()) {
                             if t.sel.remove(&path) {
@@ -1490,6 +1501,7 @@ impl App {
                 match ops::rename(&path, &text) {
                     Ok(to) => {
                         self.rename_ok();
+                        self.renamed_undo(vec![(path.clone(), to.clone())]);
                         let Some(t) = self.panes.get_mut(&self.active).map(|p| p.tab()) else {
                             return;
                         };
@@ -1525,6 +1537,7 @@ impl App {
                 if let Some(dir) = self.cur_dir(self.active).filter(|d| d != Path::new(fsx::PC)) {
                     match ops::new_folder(&dir) {
                         Ok(p) => {
+                            self.no_undo("새로 만들기");
                             self.reload_dirs(ctx, &[dir], &[p.clone()]);
                             self.rename = Some(Rename {
                                 tab: self.tab_id(),
@@ -1759,15 +1772,25 @@ impl App {
                 }
             }
             Act::Preset(k) => self.preset(k),
+            Act::UndoFiles => {
+                let at = self.undo.iter().rposition(|u| matches!(u, Undo::Files(_)));
+                if let Some(u) = at.map(|i| self.undo.remove(i)) {
+                    self.undo.push(u);
+                    self.apply(ctx, Act::Undo);
+                }
+            }
             Act::Undo => {
-                // 파일을 옮긴 뒤 누르는 사람도 있으므로, 되돌린 것이 파일이 아님을 알린다
-                let text = if let Some((t, h, a)) = self.undo.pop() {
+                if matches!(self.undo.last(), Some(Undo::Files(_))) {
+                    self.undo_files(ctx);
+                    return;
+                }
+                let text = if let Some(Undo::Layout(t, h, a)) = self.undo.pop() {
                     self.tree = t;
                     self.hidden = h;
                     self.active = a;
-                    "창 배치를 되돌렸습니다. 파일 작업은 되돌리지 않습니다"
+                    "창 배치를 되돌렸습니다"
                 } else {
-                    "되돌릴 창 배치가 없습니다. 파일 작업은 되돌리지 않습니다"
+                    "되돌릴 것이 없습니다"
                 };
                 self.notice = Some(Notice {
                     text: text.into(),

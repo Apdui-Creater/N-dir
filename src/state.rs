@@ -55,6 +55,8 @@ impl App {
             hidden: vec![],
             saved_tree: None,
             undo: vec![],
+            undo_show: None,
+            undoing: None,
             active: 0,
             next_pane: 0,
             next_tab: 0,
@@ -497,9 +499,40 @@ impl App {
     }
 
     pub(crate) fn push_undo(&mut self) {
-        self.undo.push((self.tree.clone(), self.hidden.clone(), self.active));
-        if self.undo.len() > 20 {
-            self.undo.remove(0);
+        self.undo
+            .push(Undo::Layout(self.tree.clone(), self.hidden.clone(), self.active));
+        self.trim_undo();
+    }
+    /// 되돌릴 파일 작업을 적는다. pairs 가 비었으면 되돌릴 수 없는 작업이다
+    pub(crate) fn push_files_undo(&mut self, u: FileUndo) {
+        if u.pairs.is_empty() {
+            self.undo_show = None;
+            // 되돌릴 수 없는 것이 이어지면 마지막 하나만 적는다: 여러 번 복사해도 앞의 이동이 밀려나지 않게
+            self.undo.pop_if(|x| matches!(x, Undo::Files(f) if f.pairs.is_empty()));
+        } else {
+            self.undo_show = Some(std::time::Instant::now());
+        }
+        self.undo.push(Undo::Files(u));
+        self.trim_undo();
+    }
+    /// 되돌릴 수 없는 작업을 했다고 적는다
+    pub(crate) fn no_undo(&mut self, what: &'static str) {
+        self.push_files_undo(FileUndo {
+            what,
+            pairs: vec![],
+            rename: false,
+            skipped: 0,
+        });
+    }
+    /// 창 배치와 파일 작업을 20개씩만 남긴다
+    fn trim_undo(&mut self) {
+        for files in [false, true] {
+            let same = |u: &Undo| matches!(u, Undo::Files(_)) == files;
+            if self.undo.iter().filter(|u| same(u)).count() > 20
+                && let Some(i) = self.undo.iter().position(same)
+            {
+                self.undo.remove(i);
+            }
         }
     }
     pub(crate) fn preset(&mut self, kind: usize) {
@@ -546,7 +579,11 @@ mod tests {
         let d = walk::temp("state");
         let (f, bad) = (d.join(STATE), d.join("state3.bad.json"));
         assert!(matches!(read_state(&d), (None, None)), "처음 켤 때는 알림이 없다");
-        std::fs::write(&f, r#"{"tree":{"Pane":0},"hidden":[],"active":0,"panes":[],"show_hidden":false,"favorites":["/즐겨"],"show_tree":true}"#).unwrap();
+        std::fs::write(
+            &f,
+            r#"{"tree":{"Pane":0},"hidden":[],"active":0,"panes":[],"show_hidden":false,"favorites":["/즐겨"],"show_tree":true}"#,
+        )
+        .unwrap();
         let (s, note) = read_state(&d);
         assert!(note.is_none() && s.unwrap().favorites == [PathBuf::from("/즐겨")]);
         std::fs::write(&f, "").unwrap(); // 정전으로 빈 파일이 된 경우
